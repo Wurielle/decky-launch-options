@@ -418,6 +418,56 @@ window.dispatchEvent(new CustomEvent('dlo-add-launch-options', {
 }));
 ```
 
+### Switch launch options for an app
+
+Once the user has accepted your launch options, your plugin can switch them on or off for one app, the same way the
+user does on the app's page. Dispatch `dlo-set-app-launch-options` with the app ID and a map of launch option IDs to
+`true` or `false`:
+
+```typescript
+window.dispatchEvent(new CustomEvent('dlo-set-app-launch-options', {
+    detail: {
+        appid: 1091500,
+        state: { 'mangohud-command': true, 'mangohud-config-preset-4': true },
+        onResult: (result) => console.log(result),
+    }
+}));
+```
+
+Dispatch `dlo-get-app-launch-options` with `appid` and `onResult` to read the current state without changing anything.
+Both events answer through `onResult`:
+
+```typescript
+type AppLaunchOptionsResult =
+    | {
+        ok: true
+        appid: number
+        // true when the app's Steam launch options run through Decky Launch Options
+        managed: boolean
+        launchOptions: {
+            id: string, name: string, valueName: string, on: string, off: string, enabled: boolean
+        }[]
+    }
+    | { ok: false, error: string }
+```
+
+* Only existing launch options can be switched. If any ID is unknown, nothing changes and `onResult` receives an
+  error. New commands always go through `dlo-add-launch-options` or `dlo-add-recipe`, where the user reviews them.
+* Switching a dropdown value on selects it; switching it off disables the whole dropdown for that app. A globally
+  enabled launch option outside a dropdown, switched back on, follows the global default again.
+* `appid` is a number or a string of digits. Unknown apps are refused before anything is saved.
+* After saving, Decky Launch Options puts its command in the app's Steam launch options, as opening the app's page
+  does. If the user turned off automatic management for that app or that kind of app, the Steam launch options are left
+  alone and `managed` tells you whether the change will take effect.
+* Requests are handled one at a time, in the order they were dispatched.
+* Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
+  itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
+  `dlo-get-app-launch-options` also returns each option's `on` and `off` commands, so you can find an equivalent
+  option the user created by hand and switch it instead of adding a duplicate.
+
+Check `window.deckyLaunchOptionsApiVersion` (currently `1`) before using these events. Versions without them do not set
+it.
+
 ## Understanding launch options
 
 > This section is purely educational as this is not really explained by Steam and could help those not familiar with command-line tools.

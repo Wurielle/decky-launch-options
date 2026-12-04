@@ -1,8 +1,10 @@
 import { AppDetails } from "@decky/ui/dist/globals/steam-client/App"
 import { useMutation } from "@tanstack/react-query"
-import { useStore } from "@tanstack/react-store"
-import { get_shortcut_launch_options, has_shell_script } from "../api"
-import { useSettings } from "../hooks"
+import {
+  backup_original_launch_options,
+  get_shortcut_launch_options,
+  has_shell_script,
+} from "../api"
 import { settingsStore } from "../stores"
 import { profileFactory } from "../shared"
 import {
@@ -11,12 +13,7 @@ import {
   normalizeSettings,
   setAppLaunchOptions,
 } from "../utils"
-import {
-  getSettingsQueryOptions,
-  queryClient,
-  useBackupOriginalLaunchOptionsMutation,
-  useSetSettingsMutation,
-} from "./settings"
+import { getSettingsQueryOptions, queryClient, saveSettings } from "./settings"
 
 type SetDloLaunchOptionsData = {
   appid: number
@@ -24,7 +21,9 @@ type SetDloLaunchOptionsData = {
   command: string
 }
 
-type SetDloLaunchOptionsContext = {
+type ApplyLaunchOptionsData = { appid: number; command: string }
+
+export type SetDloLaunchOptionsContext = {
   currentLaunchOptions: string
   originalLaunchOptions: string | null
   hasShellScript: boolean
@@ -52,182 +51,158 @@ function getDloLaunchOptionsContext(
   }
 }
 
-const useDloLaunchOptionsActions = () => {
-  const { getAppOriginalLaunchOptions, getAppDisableAutoManageLaunchOptions } =
-    useSettings()
-  const backupOriginalLaunchOptionsMutation =
-    useBackupOriginalLaunchOptionsMutation()
-  const setSettingsMutation = useSetSettingsMutation()
+function getAppOriginalLaunchOptions(appid: number) {
+  return (
+    queryClient.getQueryData(getSettingsQueryOptions.queryKey)?.profiles[
+      String(appid)
+    ]?.originalLaunchOptions ?? ""
+  )
+}
+
+async function saveOriginalLaunchOptions(
+  appid: number,
+  partialContext: PartialSetDloLaunchOptionsContext,
+  hasShellScript: boolean,
+): Promise<SetDloLaunchOptionsContext> {
+  const originalLaunchOptions = partialContext.originalLaunchOptions
+  if (
+    originalLaunchOptions !== null &&
+    (hasShellScript || originalLaunchOptions.trim())
+  ) {
+    if (originalLaunchOptions.trim())
+      backup_original_launch_options(
+        String(appid),
+        originalLaunchOptions,
+      ).catch(() => undefined)
+    const settings = normalizeSettings(
+      await queryClient.ensureQueryData(getSettingsQueryOptions),
+    )
+    await saveSettings({
+      ...settings,
+      profiles: {
+        ...settings.profiles,
+        [appid]: profileFactory({
+          ...settings.profiles[String(appid)],
+          originalLaunchOptions,
+        }),
+      },
+    })
+  }
 
   return {
-    getAppDisableAutoManageLaunchOptions,
-    async saveOriginalLaunchOptions(
-      appid: number,
-      partialContext: PartialSetDloLaunchOptionsContext,
-      hasShellScript: boolean,
-    ): Promise<SetDloLaunchOptionsContext> {
-      const originalLaunchOptions = partialContext.originalLaunchOptions
-      if (
-        originalLaunchOptions !== null &&
-        (hasShellScript || originalLaunchOptions.trim())
-      ) {
-        if (originalLaunchOptions.trim())
-          backupOriginalLaunchOptionsMutation.mutate(
-            {
-              appid: String(appid),
-              command: originalLaunchOptions,
-            },
-            { onError: () => undefined },
-          )
-        const settings = normalizeSettings(
-          await queryClient.ensureQueryData(getSettingsQueryOptions),
-        )
-        await setSettingsMutation.mutateAsync({
-          ...settings,
-          profiles: {
-            ...settings.profiles,
-            [appid]: profileFactory({
-              ...settings.profiles[String(appid)],
-              originalLaunchOptions,
-            }),
-          },
-        })
-      }
-
-      return {
-        ...partialContext,
-        hasShellScript,
-      }
-    },
-    applyDloLaunchOptions(
-      context: SetDloLaunchOptionsContext | void,
-      data: Pick<SetDloLaunchOptionsData, "appid">,
-      missingShellLaunchOptions?: string,
-    ) {
-      if (!context || !launchOptionsLifecycle.active) return
-
-      if (context.hasShellScript) {
-        setAppLaunchOptions(data.appid, context.currentLaunchOptions)
-      } else {
-        setAppLaunchOptions(
-          data.appid,
-          missingShellLaunchOptions ??
-            context.originalLaunchOptions ??
-            getAppOriginalLaunchOptions(String(data.appid)),
-        )
-      }
-    },
+    ...partialContext,
+    hasShellScript,
   }
 }
 
-export const useSetDloLaunchOptionsMutation = () => {
-  const { saveOriginalLaunchOptions, applyDloLaunchOptions } =
-    useDloLaunchOptionsActions()
+function applyDloLaunchOptions(
+  context: SetDloLaunchOptionsContext | void,
+  appid: number,
+  missingShellLaunchOptions?: string,
+) {
+  if (!context || !launchOptionsLifecycle.active) return
 
-  return useMutation<
-    SetDloLaunchOptionsContext,
-    Error,
-    SetDloLaunchOptionsData
-  >({
-    mutationFn(data) {
-      return has_shell_script().then((hasShellScript) =>
-        saveOriginalLaunchOptions(
-          data.appid,
-          getDloLaunchOptionsContext(data.currentLaunchOptions, data.command),
-          hasShellScript,
-        ),
-      )
-    },
-    onSuccess(context, data) {
-      applyDloLaunchOptions(context, data, data.currentLaunchOptions)
-    },
-  })
+  if (context.hasShellScript) {
+    setAppLaunchOptions(appid, context.currentLaunchOptions)
+  } else {
+    setAppLaunchOptions(
+      appid,
+      missingShellLaunchOptions ??
+        context.originalLaunchOptions ??
+        getAppOriginalLaunchOptions(appid),
+    )
+  }
 }
 
-export const useApplyLaunchOptionsMutation = () => {
-  const {
-    getAppDisableAutoManageLaunchOptions,
-    saveOriginalLaunchOptions,
-    applyDloLaunchOptions,
-  } = useDloLaunchOptionsActions()
-  const autoManageLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageLaunchOptions,
+async function setDloLaunchOptions(data: SetDloLaunchOptionsData) {
+  const context = await saveOriginalLaunchOptions(
+    data.appid,
+    getDloLaunchOptionsContext(data.currentLaunchOptions, data.command),
+    await has_shell_script(),
   )
-  const autoManageNonSteamLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageNonSteamLaunchOptions,
-  )
-  return useMutation<
-    SetDloLaunchOptionsContext | void,
-    Error,
-    { appid: number; command: string }
-  >({
-    mutationFn(data) {
-      if (getAppDisableAutoManageLaunchOptions(String(data.appid)))
-        return Promise.resolve()
+  applyDloLaunchOptions(context, data.appid, data.currentLaunchOptions)
+  return context
+}
 
-      return Promise.all([
-        new Promise<PartialSetDloLaunchOptionsContext | null>((resolve) => {
-          const resolveLaunchOptions = (currentLaunchOptions: string) => {
-            resolve(
-              getDloLaunchOptionsContext(currentLaunchOptions, data.command),
-            )
+export const useSetDloLaunchOptionsMutation = () =>
+  useMutation<SetDloLaunchOptionsContext, Error, SetDloLaunchOptionsData>({
+    mutationFn: setDloLaunchOptions,
+  })
+
+/**
+ * Puts the DLO command in an app's launch options, as visiting the app's page
+ * does. Honors the auto-manage settings, so it can be a no-op.
+ */
+export async function applyLaunchOptions(
+  data: ApplyLaunchOptionsData,
+): Promise<SetDloLaunchOptionsContext | void> {
+  const settings = normalizeSettings(
+    await queryClient.ensureQueryData(getSettingsQueryOptions),
+  )
+  if (settings.profiles[String(data.appid)]?.disableAutoManageLaunchOptions)
+    return
+
+  const [partialContext, hasShellScript] = await Promise.all([
+    new Promise<PartialSetDloLaunchOptionsContext | null>((resolve) => {
+      const resolveLaunchOptions = (currentLaunchOptions: string) => {
+        resolve(getDloLaunchOptionsContext(currentLaunchOptions, data.command))
+      }
+
+      const { unregister } = SteamClient.Apps.RegisterForAppDetails(
+        data.appid,
+        (details: AppDetails) => {
+          const appDetails = details as AppDetails & {
+            strLaunchOptions?: string
+            strShortcutExe?: unknown
+          }
+          const currentLaunchOptions = appDetails.strLaunchOptions ?? ""
+          const isNonSteamApp = typeof appDetails.strShortcutExe !== "undefined"
+          const shouldAutoManage = isNonSteamApp
+            ? settingsStore.state.autoManageNonSteamLaunchOptions
+            : settingsStore.state.autoManageLaunchOptions
+
+          if (!shouldAutoManage) {
+            resolve(null)
+            unregister()
+            return
           }
 
-          const { unregister } = SteamClient.Apps.RegisterForAppDetails(
-            data.appid,
-            (details: AppDetails) => {
-              const appDetails = details as AppDetails & {
-                strLaunchOptions?: string
-                strShortcutExe?: unknown
-              }
-              const currentLaunchOptions = appDetails.strLaunchOptions ?? ""
-              const isNonSteamApp =
-                typeof appDetails.strShortcutExe !== "undefined"
-              const shouldAutoManage = isNonSteamApp
-                ? autoManageNonSteamLaunchOptions
-                : autoManageLaunchOptions
+          if (isNonSteamApp) {
+            get_shortcut_launch_options(String(data.appid)).then(
+              (launchOptions) => {
+                if (launchOptions === null) {
+                  resolve(null)
+                  return
+                }
 
-              if (!shouldAutoManage) {
-                resolve(null)
-                unregister()
-                return
-              }
+                resolveLaunchOptions(launchOptions)
+              },
+              () => resolve(null),
+            )
+          } else {
+            resolveLaunchOptions(currentLaunchOptions)
+          }
 
-              if (isNonSteamApp) {
-                get_shortcut_launch_options(String(data.appid)).then(
-                  (launchOptions) => {
-                    if (launchOptions === null) {
-                      resolve(null)
-                      return
-                    }
+          unregister()
+        },
+      )
+    }),
+    has_shell_script(),
+  ])
+  if (!partialContext) return
 
-                    resolveLaunchOptions(launchOptions)
-                  },
-                  () => resolve(null),
-                )
-              } else {
-                resolveLaunchOptions(currentLaunchOptions)
-              }
-
-              unregister()
-            },
-          )
-        }),
-        has_shell_script(),
-      ]).then(([partialContext, hasShellScript]) => {
-        if (!partialContext) return
-
-        return saveOriginalLaunchOptions(
-          data.appid,
-          partialContext,
-          hasShellScript,
-        )
-      })
-    },
-    onSuccess(context, data) {
-      applyDloLaunchOptions(context, data)
-    },
-  })
+  const context = await saveOriginalLaunchOptions(
+    data.appid,
+    partialContext,
+    hasShellScript,
+  )
+  applyDloLaunchOptions(context, data.appid)
+  return context
 }
+
+export const useApplyLaunchOptionsMutation = () =>
+  useMutation<SetDloLaunchOptionsContext | void, Error, ApplyLaunchOptionsData>(
+    {
+      mutationFn: applyLaunchOptions,
+    },
+  )
