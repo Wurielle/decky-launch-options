@@ -8,6 +8,7 @@ from pathlib import Path
 from shared import SETTINGS_FOLDER_PATH, SETTINGS_PATH
 
 LOG_FILE = os.path.join(SETTINGS_FOLDER_PATH, 'debug.log')
+DLO_COMMAND_PATH = os.path.join(SETTINGS_FOLDER_PATH, 'run')
 DEFAULT_ENVIRONMENT_VARIABLE_MERGES = [
     {"name": "WINEDLLOVERRIDES", "delimiter": ";"},
     {"name": "MANGOHUD_CONFIG", "delimiter": ","},
@@ -146,6 +147,11 @@ def split_pre_commands(raw_command):
         return [], raw_command
 
     return chain[:-1], chain[-1]
+
+
+def is_dlo_command(part):
+    """True for DLO's own ~/.dlo/run, however the path is written."""
+    return os.path.realpath(os.path.expanduser(part)) == os.path.realpath(DLO_COMMAND_PATH)
 
 
 def parse_launch_option(raw_command):
@@ -360,6 +366,11 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
                 all_suffix_groups.append(protected_original_args)
         else:
             parsed = parse_launch_option(profile_original_launch_options)
+            # An original saved with DLO's own command in it would start DLO
+            # again from itself, over and over, so the game never starts.
+            parsed['prefix'] = [
+                part for part in parsed['prefix'] if not is_dlo_command(part)
+            ]
             add_env_vars(all_env_var_values, environment_merge_rules, parsed['env_vars'])
             all_pre_commands.extend(parsed['pre_commands'])
             if parsed['prefix']:
