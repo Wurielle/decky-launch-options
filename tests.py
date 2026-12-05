@@ -924,6 +924,19 @@ if __name__ == "__main__":
     assert get_environment_variable_merge_rules({})["WINEDLLOVERRIDES"] == ";"
     print("Legacy and canonical environment variable merge settings: PASS")
 
+    # An original that still holds DLO's own command (saved after another tool
+    # wrapped %command% behind it) must not start DLO again from itself.
+    from run import DLO_COMMAND_PATH
+    for original in (
+        "~/.dlo/run /usr/libexec/armada/armada-game-launch %command%",
+        f"{DLO_COMMAND_PATH} /usr/libexec/armada/armada-game-launch %command%",
+    ):
+        settings = make_settings([], original_launch_options=original)
+        with patch("run.shutil.which", return_value="/usr/bin/fake"):
+            final_args, _ = get_final_args_details(settings, "123")
+        assert final_args == ["/usr/libexec/armada/armada-game-launch", "/path/to/game"], final_args
+    print("Original options without DLO's own command: PASS")
+
     # Restore sys.argv
     sys.argv = original_argv
 
