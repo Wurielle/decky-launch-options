@@ -70,6 +70,7 @@
   "base_branches": [
     "main",
     "dev",
+    "v1.9.x",
     "pre/rc",
     "beta",
     "alpha"
