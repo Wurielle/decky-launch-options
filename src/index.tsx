@@ -5,7 +5,7 @@ import { batchCreateLaunchOptionsEventType, LaunchOption, routes } from './share
 import { LaunchOptionsPage } from './teams/launch-options/views'
 import { AppLaunchOptionsPage } from './teams/launch-options/views/[_appid]'
 import { QueryClientProvider } from '@tanstack/react-query'
-import contextMenuPatch, { LibraryContextMenu } from './patches/context-menu'
+import contextMenuPatch from './patches/context-menu'
 import { getSettingsQueryOptions, queryClient } from './query'
 import { libraryAppPatch } from './patches/library-app'
 import { Content } from "./components/content"
@@ -26,8 +26,7 @@ export default definePlugin(() => {
             </QueryClientProvider>
         )
     })
-    // shamefully stolen from the talented people at SteamGridDB
-    const menuPatches = contextMenuPatch(LibraryContextMenu)
+    const menuPatches = contextMenuPatch()
     const libraryAppPatchResult = libraryAppPatch()
     void queryClient.prefetchQuery(getSettingsQueryOptions)
 
