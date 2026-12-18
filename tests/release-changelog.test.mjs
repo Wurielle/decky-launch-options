@@ -425,3 +425,41 @@ test("release notes retain both ordered variant sections with empty regular note
   assert.match(rendered, /## Regular\n\n\s+- No changes[\s\S]*## With store/)
   assert.match(rendered, /\$\{\{ steps.store_changelog.outputs.changelog \}\}/)
 })
+
+test("v1.9.x compatibility releases stay non-latest and include the store notice", () => {
+  const compatStep = workflow.match(
+    /- name: Update Decky Plugin Store compatibility release[\s\S]*?token: \$\{\{ secrets\.GITHUB_TOKEN \}\}/,
+  )?.[0]
+  assert.ok(compatStep, "compatibility release step exists")
+  assert.match(compatStep, /if: \$\{\{ startsWith\(github\.ref_name, 'v1\.9\.'\) \}\}/)
+  assert.match(compatStep, /makeLatest: false/)
+  assert.match(
+    compatStep,
+    /This is a Decky Plugin Store compatibility release/,
+  )
+  assert.match(
+    compatStep,
+    /It does not include the newer features and fixes from the main branch\. See the \[latest release\]\(https:\/\/github\.com\/Wurielle\/decky-launch-options\/releases\/latest\) for an up-to-date version instead\./,
+  )
+  assert.match(
+    workflow,
+    /release-with-store:[\s\S]*?if: \$\{\{ !contains\(github\.ref_name, '-'\) && !startsWith\(github\.ref_name, 'v1\.9\.'\) \}\}/,
+  )
+  const tagWorkflow = readFileSync(
+    new URL(".github/workflows/tag-release.yml", root),
+    "utf8",
+  )
+  assert.match(tagWorkflow, /^\s+- v1\.9\.x$/m)
+  const releaserc = JSON.parse(
+    readFileSync(new URL(".releaserc.json", root), "utf8"),
+  )
+  assert.ok(
+    releaserc.branches.some(
+      (b) =>
+        typeof b === "object" &&
+        b.name === "v1.9.x" &&
+        b.range === "1.9.x" &&
+        b.channel === "1.9.x",
+    ),
+  )
+})
