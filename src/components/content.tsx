@@ -54,7 +54,7 @@ export function Content() {
                 <ButtonItem
                     layout="below"
                     onClick={ () => {
-                        Navigation.Navigate(routes.launchOptions())
+                        Navigation.Navigate(routes.launchOptionsManagerItem('new'))
                         Navigation.CloseSideMenus()
                     } }
                 >
