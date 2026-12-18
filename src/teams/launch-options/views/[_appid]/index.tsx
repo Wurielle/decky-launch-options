@@ -5,7 +5,6 @@ import {
     DialogHeader,
     Dropdown,
     Field,
-    findModule,
     Focusable,
     ModalRoot,
     PanelSectionRow,
@@ -27,6 +26,15 @@ import { CreateLaunchOptionForm } from "../../../../components/create-launch-opt
 import { LaunchOption } from "../../../../shared"
 import { settingsStore } from "../../../../stores"
 import { useStore } from "@tanstack/react-store"
+
+const tabCountStyle = {
+    marginLeft: 4,
+    padding: "0 6px",
+    borderRadius: 2,
+    background: "rgba(255, 255, 255, 0.2)",
+    fontSize: 12,
+    lineHeight: "18px",
+}
 
 interface HierarchicalLaunchOption {
     launchOption: LaunchOption;
@@ -435,15 +443,6 @@ export function AppLaunchOptionsPage() {
             indentLevel: 0,
         }))
     }, [settings, useHierarchy, isLaunchOptionGlobal])
-    const { TabCount } = findModule((mod) => {
-        if (typeof mod !== 'object') return false
-
-        if (mod.TabCount && mod.TabTitle) {
-            return true
-        }
-
-        return false
-    })
 
     // this fixes weird issues when switching tab by forcing the blur on the active element (no document.activeElement.blur doesn't work)
     const [readyToShow, setReadyToShow] = useState(true)
@@ -551,7 +550,7 @@ export function AppLaunchOptionsPage() {
                             getAppLaunchOptionState,
                             (item) => item.group === group,
                         )
-                        return <span className={ TabCount }>{ count }</span>
+                        return <span style={ tabCountStyle }>{ count }</span>
                     },
                 })),
                 {
@@ -596,7 +595,7 @@ export function AppLaunchOptionsPage() {
                             (item) => !isLaunchOptionGlobal(item) && !item.group,
                         )
                         return <span
-                            className={ TabCount }>{ count+(Number(!!getAppOriginalLaunchOptions(appid))) }</span>
+                            style={ tabCountStyle }>{ count+(Number(!!getAppOriginalLaunchOptions(appid))) }</span>
                     },
                 },
                 {
@@ -634,7 +633,7 @@ export function AppLaunchOptionsPage() {
                             getAppLaunchOptionState,
                             (item) => isLaunchOptionGlobal(item) && !item.group,
                         )
-                        return <span className={ TabCount }>{ count }</span>
+                        return <span style={ tabCountStyle }>{ count }</span>
                     },
                 },
             ] }/>
