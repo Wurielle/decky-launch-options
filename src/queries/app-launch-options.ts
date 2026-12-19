@@ -39,7 +39,14 @@ function getDloLaunchOptionsContext(
   currentLaunchOptions: string,
   command: string,
 ): PartialSetDloLaunchOptionsContext {
-  if (appLaunchOptionsIncludesDloCommand(currentLaunchOptions, command)) {
+  // Another tool may wrap %command% after DLO's command, e.g.
+  // "~/.dlo/run /usr/bin/wrapper %command%": DLO still runs first, so these
+  // are not the app's original options.
+  const dloCommandPath = command.replace(/\s+%command%$/, "")
+  if (
+    appLaunchOptionsIncludesDloCommand(currentLaunchOptions, command) ||
+    currentLaunchOptions.split(/\s+/).includes(dloCommandPath)
+  ) {
     return {
       currentLaunchOptions,
       originalLaunchOptions: null,

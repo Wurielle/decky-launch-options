@@ -281,3 +281,20 @@ test("a missing launcher leaves unwrapped arguments intact", async () => {
   await applying
   assert.equal(fixture.live, "--original")
 })
+
+test("options another tool wrapped behind DLO's command are not saved as the original", async () => {
+  const wrapped = "~/.dlo/run /usr/libexec/armada/armada-game-launch %command%"
+  fixture.live = wrapped
+  fixture.settings.profiles[1] = {
+    state: {},
+    originalLaunchOptions: "/usr/libexec/armada/armada-game-launch %command%",
+  }
+  fixture.release()
+  await applyManual()
+  assert.equal(fixture.saves, 0)
+  assert.equal(
+    fixture.settings.profiles[1].originalLaunchOptions,
+    "/usr/libexec/armada/armada-game-launch %command%",
+  )
+  assert.equal(fixture.live, wrapped)
+})
