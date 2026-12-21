@@ -292,18 +292,16 @@ test("a missing launcher leaves unwrapped arguments intact", async () => {
   assert.equal(fixture.live, "--original")
 })
 
+const getAllEvent = "dlo-get-launch-options"
 const setEvent = "dlo-set-app-launch-options"
 const getEvent = "dlo-get-app-launch-options"
-const request = (type, detail) =>
+const request = (type, detail = {}) =>
   new Promise((resolve) =>
     window.dispatchEvent(
       new CustomEvent(type, { detail: { ...detail, onResult: resolve } }),
     ),
   )
-const enabled = (result) =>
-  Object.fromEntries(
-    result.launchOptions.map((item) => [item.id, item.enabled]),
-  )
+const ids = (result) => result.launchOptions.map((item) => item.id)
 
 function withApiOptions() {
   fixture.release()
@@ -321,6 +319,30 @@ function withApiOptions() {
   return dloApi.registerAppLaunchOptionsApi()
 }
 
+test("get-launch-options returns all configured launch options without writing", async () => {
+  withApiOptions()
+  const result = await request(getAllEvent)
+  assert.equal(result.ok, true)
+  assert.deepEqual(ids(result), ["fsr", "hud", "low", "high"])
+  assert.deepEqual(result.launchOptions[0], {
+    id: "fsr",
+    name: "FSR",
+    on: "PROTON_FSR4_UPGRADE=1",
+    off: "",
+    enableGlobally: false,
+    group: "",
+    valueId: "",
+    valueName: "",
+    fallbackValue: false,
+    priority: 0,
+  })
+  assert.equal(result.launchOptions[1].enableGlobally, true)
+  assert.equal(result.launchOptions[2].valueId, "preset")
+  assert.equal(result.launchOptions[2].valueName, "Low")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
 test("set enables an accepted option and puts DLO in front of the game", async () => {
   withApiOptions()
   fixture.live = "-novid"
@@ -329,21 +351,20 @@ test("set enables an accepted option and puts DLO in front of the game", async (
   assert.equal(result.ok, true)
   assert.equal(result.appid, 620)
   assert.equal(result.managed, true)
-  assert.deepEqual(enabled(result), {
-    fsr: true,
-    hud: true,
-    low: true,
-    high: false,
-  })
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
   assert.deepEqual(
     result.launchOptions.find((item) => item.id === "fsr"),
     {
       id: "fsr",
       name: "FSR",
-      valueName: "",
       on: "PROTON_FSR4_UPGRADE=1",
       off: "",
-      enabled: true,
+      enableGlobally: false,
+      group: "",
+      valueId: "",
+      valueName: "",
+      fallbackValue: false,
+      priority: 0,
     },
   )
   assert.equal(fixture.settings.profiles[620].state.fsr, true)
@@ -362,24 +383,20 @@ test("set uses the app page rules for global options and value groups", async ()
     appid: 620,
     state: { hud: false, high: true },
   })
-  assert.deepEqual(enabled(result), {
-    fsr: false,
-    hud: false,
-    low: false,
-    high: true,
-  })
+  assert.deepEqual(ids(result), ["high"])
   result = await request(setEvent, {
     appid: 620,
     state: { hud: true, low: true },
   })
-  assert.deepEqual(enabled(result), {
-    fsr: false,
-    hud: true,
-    low: true,
-    high: false,
-  })
+  assert.deepEqual(ids(result), ["hud", "low"])
   // A global option switched back on leaves no per-app override behind.
   assert.deepEqual(fixture.settings.profiles[620].state, { low: true })
+  // Turning off a value group option disables the whole group for the app.
+  result = await request(setEvent, {
+    appid: 620,
+    state: { low: false },
+  })
+  assert.deepEqual(ids(result), ["hud"])
   // Like a visit to the app page, an already wrapped game keeps its command.
   assert(fixture.writes.every((value) => value === info.COMMAND))
   assert.equal(fixture.live, info.COMMAND)
@@ -448,7 +465,7 @@ test("set leaves Steam alone when auto-management is off for Steam apps", async 
   assert.equal(fixture.live, "-novid")
 })
 
-test("get reports state and wrapping without writing", async () => {
+test("get reports active options and wrapping without writing", async () => {
   withApiOptions()
   fixture.live = `FOO=1 ${info.COMMAND}`
   fixture.settings.profiles[620] = {
@@ -457,12 +474,7 @@ test("get reports state and wrapping without writing", async () => {
   }
   const result = await request(getEvent, { appid: 620 })
   assert.equal(result.managed, true)
-  assert.deepEqual(enabled(result), {
-    fsr: true,
-    hud: true,
-    low: true,
-    high: false,
-  })
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
   fixture.live = "-novid"
   assert.equal((await request(getEvent, { appid: 620 })).managed, false)
   assert.equal(fixture.saves, 0)
@@ -488,14 +500,19 @@ test("concurrent sets are applied one after another", async () => {
 test("unloading stops the API and refuses late requests", async () => {
   const unregister = withApiOptions()
   launchOptionsLifecycle.active = false
-  const result = await request(getEvent, { appid: 620 })
-  assert.match(result.error, /unloading/)
+  assert.match((await request(getEvent, { appid: 620 })).error, /unloading/)
+  assert.match((await request(getAllEvent)).error, /unloading/)
   unregister()
   assert.equal(window.deckyLaunchOptionsApiVersion, undefined)
   let answered = false
   window.dispatchEvent(
     new CustomEvent(getEvent, {
       detail: { appid: 620, onResult: () => (answered = true) },
+    }),
+  )
+  window.dispatchEvent(
+    new CustomEvent(getAllEvent, {
+      detail: { onResult: () => (answered = true) },
     }),
   )
   await new Promise((resolve) => setTimeout(resolve, 10))

@@ -1,6 +1,8 @@
 import { produce } from "immer"
 import {
   getAppLaunchOptionsEventType,
+  getLaunchOptionsEventType,
+  LaunchOption,
   setAppLaunchOptionsEventType,
 } from "./shared"
 import {
@@ -22,6 +24,17 @@ import {
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */
 export const appLaunchOptionsApiVersion = 1
 
+export type LaunchOptionsRequest = {
+  onResult?: (result: LaunchOptionsResult) => void
+}
+
+export type LaunchOptionsResult =
+  | {
+      ok: true
+      launchOptions: LaunchOption[]
+    }
+  | { ok: false; error: string }
+
 export type AppLaunchOptionsRequest = {
   appid: number | string
   /**
@@ -39,19 +52,31 @@ export type AppLaunchOptionsResult =
       appid: number
       /** True when the app's launch options run through DLO's command. */
       managed: boolean
-      launchOptions: {
-        id: string
-        name: string
-        valueName: string
-        /** Commands, so a plugin can recognise an option the user made by hand. */
-        on: string
-        off: string
-        enabled: boolean
-      }[]
+      /** Launch options currently active for this app. */
+      launchOptions: LaunchOption[]
     }
   | { ok: false; error: string }
 
-const fail = (error: string): AppLaunchOptionsResult => ({ ok: false, error })
+const fail = (error: string): { ok: false; error: string } => ({
+  ok: false,
+  error,
+})
+
+function serializeLaunchOption(item: LaunchOption): LaunchOption {
+  return {
+    id: item.id,
+    // Saved settings may omit empty fields.
+    name: item.name ?? "",
+    on: item.on ?? "",
+    off: item.off ?? "",
+    enableGlobally: !!item.enableGlobally,
+    group: item.group ?? "",
+    valueId: item.valueId ?? "",
+    valueName: item.valueName ?? "",
+    fallbackValue: !!item.fallbackValue,
+    priority: item.priority || 0,
+  }
+}
 
 function parseAppid(value: unknown) {
   const appid =
@@ -74,7 +99,21 @@ function isState(value: unknown): value is Record<string, boolean> {
   )
 }
 
-async function handleRequest(
+async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
+  if (!launchOptionsLifecycle.active)
+    return fail("Decky Launch Options is unloading")
+
+  const settings = normalizeSettings(
+    await queryClient.ensureQueryData(getSettingsQueryOptions),
+  )
+
+  return {
+    ok: true,
+    launchOptions: settings.launchOptions.map(serializeLaunchOption),
+  }
+}
+
+async function handleAppRequest(
   request: AppLaunchOptionsRequest | undefined,
   write: boolean,
 ): Promise<AppLaunchOptionsResult> {
@@ -102,6 +141,8 @@ async function handleRequest(
     )
     if (unknown.length)
       return fail(`unknown launch option ids: ${unknown.join(", ")}`)
+    if (!launchOptionsLifecycle.active)
+      return fail("Decky Launch Options is unloading")
 
     // Same reducer as the app page's toggles, so groups and global options
     // keep their usual rules.
@@ -130,46 +171,57 @@ async function handleRequest(
     ok: true,
     appid,
     managed,
-    launchOptions: settings.launchOptions.map((item) => ({
-      id: item.id,
-      // Saved settings may omit empty fields.
-      name: item.name ?? "",
-      valueName: item.valueName ?? "",
-      on: item.on ?? "",
-      off: item.off ?? "",
-      enabled: getLaunchOptionState(settings, String(appid), item.id),
-    })),
+    launchOptions: settings.launchOptions
+      .filter((item) => getLaunchOptionState(settings, String(appid), item.id))
+      .map(serializeLaunchOption),
   }
 }
 
-/** Listens for the per-app events. Returns the function that stops it. */
+/** Listens for the launch options API events. Returns the function that stops it. */
 export function registerAppLaunchOptionsApi() {
   // Each request reads, changes and saves the whole settings file: run them
   // one at a time so two plugins cannot overwrite each other's change.
   let queue: Promise<unknown> = Promise.resolve()
 
-  const listener = (write: boolean) => (event: Event) => {
-    const request = (event as CustomEvent<AppLaunchOptionsRequest>).detail
-    const result = queue
-      .then(() => handleRequest(request, write))
-      .catch((error) => fail(String(error?.message ?? error)))
-    queue = result
-    void result.then((value) => {
-      try {
-        if (typeof request?.onResult === "function") request.onResult(value)
-      } catch (error) {
-        console.error("DLO: onResult callback failed", error)
-      }
-    })
+  const enqueue = <
+    TRequest extends { onResult?: (result: TResult) => void },
+    TResult,
+  >(
+    handler: (request: TRequest | undefined) => Promise<TResult>,
+  ) => {
+    return (event: Event) => {
+      const request = (event as CustomEvent<TRequest>).detail
+      const result = queue
+        .then(() => handler(request))
+        .catch((error) => fail(String(error?.message ?? error)) as TResult)
+      queue = result
+      void result.then((value) => {
+        try {
+          if (typeof request?.onResult === "function") request.onResult(value)
+        } catch (error) {
+          console.error("DLO: onResult callback failed", error)
+        }
+      })
+    }
   }
-  const onSet = listener(true)
-  const onGet = listener(false)
 
+  const onGetAll = enqueue<LaunchOptionsRequest, LaunchOptionsResult>(
+    handleGetLaunchOptions,
+  )
+  const onSet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
+    (request) => handleAppRequest(request, true),
+  )
+  const onGet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
+    (request) => handleAppRequest(request, false),
+  )
+
+  window.addEventListener(getLaunchOptionsEventType, onGetAll)
   window.addEventListener(setAppLaunchOptionsEventType, onSet)
   window.addEventListener(getAppLaunchOptionsEventType, onGet)
   window.deckyLaunchOptionsApiVersion = appLaunchOptionsApiVersion
 
   return () => {
+    window.removeEventListener(getLaunchOptionsEventType, onGetAll)
     window.removeEventListener(setAppLaunchOptionsEventType, onSet)
     window.removeEventListener(getAppLaunchOptionsEventType, onGet)
     delete window.deckyLaunchOptionsApiVersion

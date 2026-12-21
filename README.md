@@ -434,19 +434,49 @@ window.dispatchEvent(new CustomEvent('dlo-set-app-launch-options', {
 }));
 ```
 
-Dispatch `dlo-get-app-launch-options` with `appid` and `onResult` to read the current state without changing anything.
-Both events answer through `onResult`:
+Dispatch `dlo-get-app-launch-options` with `appid` and `onResult` to read the active launch options for that app
+without changing anything. Both events return only the launch options currently active for that app through `onResult`:
 
 ```typescript
+type LaunchOption = {
+    id: string
+    name: string
+    on: string
+    off: string
+    enableGlobally: boolean
+    group: string
+    valueId: string
+    valueName: string
+    fallbackValue: boolean
+    priority: number
+}
+
 type AppLaunchOptionsResult =
     | {
         ok: true
         appid: number
         // true when the app's Steam launch options run through Decky Launch Options
         managed: boolean
-        launchOptions: {
-            id: string, name: string, valueName: string, on: string, off: string, enabled: boolean
-        }[]
+        // launch options currently active for this app
+        launchOptions: LaunchOption[]
+    }
+    | { ok: false, error: string }
+```
+
+To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
+`dlo-get-launch-options` with `onResult`:
+
+```typescript
+window.dispatchEvent(new CustomEvent('dlo-get-launch-options', {
+    detail: {
+        onResult: (result) => console.log(result),
+    }
+}));
+
+type LaunchOptionsResult =
+    | {
+        ok: true
+        launchOptions: LaunchOption[]
     }
     | { ok: false, error: string }
 ```
@@ -462,7 +492,7 @@ type AppLaunchOptionsResult =
 * Requests are handled one at a time, in the order they were dispatched.
 * Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
   itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
-  `dlo-get-app-launch-options` also returns each option's `on` and `off` commands, so you can find an equivalent
+  `dlo-get-launch-options` returns every configured option's `on` and `off` commands, so you can find an equivalent
   option the user created by hand and switch it instead of adding a duplicate.
 
 Check `window.deckyLaunchOptionsApiVersion` (currently `1`) before using these events. Versions without them do not set
