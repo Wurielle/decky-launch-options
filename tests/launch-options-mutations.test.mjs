@@ -125,6 +125,7 @@ beforeEach(async () => {
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
       if(method==='has_shell_script')return f.hasScript;
+      if(method==='get_info' && f.infoError)throw f.infoError;
       if(method==='get_info')return ${JSON.stringify(info)};
       if(method==='get_settings')return structuredClone(f.settings);
       if(method==='get_shortcut_launch_options')return f.shortcutRead;
@@ -142,7 +143,9 @@ beforeEach(async () => {
     "./platform": platform,
     "./steam": fileURL("src/adapters/decky/steam.ts"),
   })
-  fixture.platform = (await import(adapters)).platformAdapter
+  const { platformAdapter, storeAdapter } = await import(adapters)
+  fixture.platform = platformAdapter
+  fixture.store = storeAdapter
   const shared = fileURL("src/shared.ts")
   const utils = await sourceModule("src/utils/settings.ts", {
     "../shared": shared,
@@ -588,7 +591,9 @@ test("unloading stops the API and refuses late requests", async () => {
 test("applyLaunchOptions handles synchronous cached Steam details and unregisters", async () => {
   withApiOptions()
   let unregistrations = 0
+  let notify
   SteamClient.Apps.RegisterForAppDetails = (_appid, callback) => {
+    notify = callback
     callback({ strLaunchOptions: "-novid" })
     return {
       unregister() {
@@ -596,12 +601,18 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
       },
     }
   }
+  const write = SteamClient.Apps.SetAppLaunchOptions
+  SteamClient.Apps.SetAppLaunchOptions = (id, command) => {
+    write(id, command)
+    notify({ strLaunchOptions: command })
+  }
   const onResult = await request(setEvent, { appid: 620, state: { fsr: true } })
   assert.equal(onResult.ok, true)
   assert.equal(onResult.managed, true)
   assert.equal(fixture.live, info.COMMAND)
   await Promise.resolve()
-  assert.equal(unregistrations, 2)
+  // API read, auto-apply snapshot, and final compare before writing.
+  assert.equal(unregistrations, 3)
 
   fixture.prefs.autoManageByScope.steam = false
   const offResult = await request(setEvent, {
@@ -611,7 +622,7 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
   assert.equal(offResult.ok, true)
   assert.equal(offResult.managed, false)
   await Promise.resolve()
-  assert.equal(unregistrations, 4)
+  assert.equal(unregistrations, 5)
 })
 
 test("a stalled Steam details callback in applyLaunchOptions times out without wedging the queue", async (t) => {
@@ -647,4 +658,81 @@ test("a stalled Steam details callback in applyLaunchOptions times out without w
   assert.equal(unsubscribed, true)
   assert.equal(getAllResult.ok, true)
   assert.deepEqual(ids(getAllResult), ["fsr", "hud", "low", "high"])
+})
+
+test("a successful info retry reclassifies an open page without a new Steam event", async () => {
+  fixture.live = info.COMMAND
+  fixture.infoError = new Error("backend starting")
+  const snapshots = []
+  const stop = fixture.store.subscribeApp("1", (s) => snapshots.push(s))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "unknown")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, false)
+  fixture.infoError = null
+  await fixture.platform.getInfo()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "managed")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+  stop()
+})
+
+test("auto-apply ignores a local notification during an outstanding shortcut read", async () => {
+  fixture.nonSteam = true
+  fixture.live = "--before"
+  let complete
+  fixture.shortcutRead = new Promise((resolve) => {
+    complete = resolve
+  })
+  fixture.release()
+  const applying = actions.applyLaunchOptions({
+    appid: 1,
+    command: info.COMMAND,
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  window.dispatchEvent(
+    new CustomEvent("dlo-app-launch-options-updated", {
+      detail: { appid: 1, launchOptions: "--pending" },
+    }),
+  )
+  complete("--before")
+  assert.equal(await applying, undefined)
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("an edit while a shortcut original is being saved survives automatic apply", async () => {
+  fixture.nonSteam = true
+  fixture.live = fixture.shortcutRead = "--before"
+  const applying = actions.applyLaunchOptions({
+    appid: 1,
+    command: info.COMMAND,
+  })
+  await waitForSave()
+  fixture.live = "--newer"
+  fixture.release()
+  assert.equal(await applying, undefined)
+  assert.equal(fixture.live, "--newer")
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("path mentions and lookalike executables are not managed commands", async () => {
+  withApiOptions()
+  for (const command of [
+    "~/.dlo/run-other %command%",
+    "OTHER=~/.dlo/run %command%",
+    "example --path=/home/deck/.dlo/run %command%",
+    "%command% ~/.dlo/run",
+    'LABEL="use ~/.dlo/run for this" %command%',
+  ]) {
+    fixture.live = command
+    assert.equal(
+      (await request(getEvent, { appid: 620 })).managed,
+      false,
+      command,
+    )
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.managed, true, command)
+    assert.equal(fixture.settings.profiles[620].originalLaunchOptions, command)
+    assert.equal(fixture.live, info.COMMAND)
+  }
 })

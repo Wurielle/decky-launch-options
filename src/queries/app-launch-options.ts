@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query"
 import {
   platformAdapter,
   storeAdapter,
-  appLaunchOptionsIncludesDloCommand,
+  appLaunchOptionsIncludesSupportedDloCommand,
   launchOptionsLifecycle,
 } from "../adapters/decky"
 import type { StoreAppSnapshot } from "../core/adapters"
@@ -33,15 +33,9 @@ type PartialSetDloLaunchOptionsContext = Pick<
 function getDloLaunchOptionsContext(
   currentLaunchOptions: string,
   command: string,
+  managed: boolean,
 ): PartialSetDloLaunchOptionsContext {
-  // Another tool may wrap %command% after DLO's command, e.g.
-  // "~/.dlo/run /usr/bin/wrapper %command%": DLO still runs first, so these
-  // are not the app's original options.
-  const dloCommandPath = command.replace(/\s+%command%$/, "")
-  if (
-    appLaunchOptionsIncludesDloCommand(currentLaunchOptions, command) ||
-    currentLaunchOptions.split(/\s+/).includes(dloCommandPath)
-  ) {
+  if (managed) {
     return {
       currentLaunchOptions,
       originalLaunchOptions: null,
@@ -98,30 +92,28 @@ async function saveOriginalLaunchOptions(
   }
 }
 
-async function applyDloLaunchOptions(
-  context: SetDloLaunchOptionsContext | void,
-  appid: number,
-  missingShellLaunchOptions?: string,
-) {
-  if (!context || !launchOptionsLifecycle.active) return
-
-  await storeAdapter.writeAppCommand(
-    String(appid),
-    context.hasShellScript
-      ? context.currentLaunchOptions
-      : (missingShellLaunchOptions ??
-          context.originalLaunchOptions ??
-          getAppOriginalLaunchOptions(appid)),
-  )
-}
-
 async function setDloLaunchOptions(data: SetDloLaunchOptionsData) {
+  const [info, hasShellScript] = await Promise.all([
+    platformAdapter.getInfo(),
+    storeAdapter.isLauncherReady(),
+  ])
   const context = await saveOriginalLaunchOptions(
     data.appid,
-    getDloLaunchOptionsContext(data.currentLaunchOptions, data.command),
-    await storeAdapter.isLauncherReady(),
+    getDloLaunchOptionsContext(
+      data.currentLaunchOptions,
+      data.command,
+      appLaunchOptionsIncludesSupportedDloCommand(
+        data.currentLaunchOptions,
+        info,
+      ),
+    ),
+    hasShellScript,
   )
-  await applyDloLaunchOptions(context, data.appid, data.currentLaunchOptions)
+  if (launchOptionsLifecycle.active && hasShellScript)
+    await storeAdapter.writeAppCommand(
+      String(data.appid),
+      context.currentLaunchOptions,
+    )
   return context
 }
 
@@ -189,20 +181,29 @@ export async function applyLaunchOptions(
     storeAdapter.isLauncherReady(),
   ])
   if (!snapshot) return
-  const partialContext =
-    snapshot.status === "managed"
-      ? {
-          currentLaunchOptions: snapshot.currentCommand,
-          originalLaunchOptions: null,
-        }
-      : getDloLaunchOptionsContext(snapshot.currentCommand, data.command)
-
   const context = await saveOriginalLaunchOptions(
     data.appid,
-    partialContext,
+    getDloLaunchOptionsContext(
+      snapshot.currentCommand,
+      data.command,
+      snapshot.status === "managed",
+    ),
     hasShellScript,
   )
-  await applyDloLaunchOptions(context, data.appid)
+  if (
+    !launchOptionsLifecycle.active ||
+    !settingsStore.state.autoManageByScope[snapshot.autoManageScopeId]
+  )
+    return
+  const next = hasShellScript
+    ? context.currentLaunchOptions
+    : (context.originalLaunchOptions ?? getAppOriginalLaunchOptions(data.appid))
+  const applied = await storeAdapter.writeAppCommandIfCurrent(
+    appId,
+    snapshot.currentCommand,
+    next,
+  )
+  if (!applied) return
   return context
 }
 

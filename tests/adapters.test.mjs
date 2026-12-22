@@ -103,6 +103,35 @@ test("preferences migrate old switches independently and round-trip additional s
   assert.equal(saved.autoManageLaunchOptions, true)
   assert.equal(saved.autoManageNonSteamLaunchOptions, false)
   assert.equal(saved.autoUpdateLaunchOptions, true)
+
+  // The legacy writer spreads the whole record, including unknown scope keys.
+  storage.set(
+    key,
+    JSON.stringify({
+      ...saved,
+      autoManageLaunchOptions: false,
+      autoManageNonSteamLaunchOptions: true,
+    }),
+  )
+  const downgraded = preferences.load()
+  assert.deepEqual(downgraded.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": true,
+    future: true,
+  })
+  preferences.save(downgraded)
+  storage.set(
+    key,
+    JSON.stringify({
+      ...JSON.parse(storage.get(key)),
+      autoManageNonSteamLaunchOptions: false,
+    }),
+  )
+  assert.deepEqual(preferences.load().autoManageByScope, {
+    steam: false,
+    "steam-non-steam": false,
+    future: true,
+  })
 })
 
 test("Steam snapshots keep profile keys and distinguish exact and wrapped commands", async (t) => {
@@ -140,7 +169,7 @@ test("Steam snapshots keep profile keys and distinguish exact and wrapped comman
   stop()
 })
 
-test("signed shortcut writes supersede pending file reads and stop on unsubscribe", async (t) => {
+test("signed shortcut writes stay provisional until Steam confirms and later edits win", async (t) => {
   let complete
   const { store, callback, snapshots, stop, unregistered } = subscribe(
     t,
@@ -161,12 +190,27 @@ test("signed shortcut writes supersede pending file reads and stop on unsubscrib
   complete("--stale")
   await flush()
   assert.equal(snapshots.at(-1).currentCommand, info.COMMAND)
+  assert.equal(snapshots.at(-1).isAuthoritative, false)
+  assert.equal(snapshots.at(-1).status, "unknown")
+  callback({
+    strShortcutExe: "/bin/game",
+    strShortcutLaunchOptions: info.COMMAND,
+  })
+  await flush()
+  assert.equal(snapshots.at(-1).status, "managed")
   assert.equal(snapshots.at(-1).isAuthoritative, true)
+  callback({
+    strShortcutExe: "/bin/game",
+    strShortcutLaunchOptions: "--external",
+  })
+  await flush()
+  assert.equal(snapshots.at(-1).currentCommand, "--external")
+  assert.equal(snapshots.at(-1).status, "unmanaged")
   stop()
   assert.ok(unregistered())
   await store.writeAppCommand("-1", "late")
   await flush()
-  assert.equal(snapshots.length, 2)
+  assert.equal(snapshots.length, 4)
 })
 
 test("shortcut reads discard stale responses and keep fallback text non-authoritative", async (t) => {

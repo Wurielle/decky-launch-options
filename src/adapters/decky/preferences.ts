@@ -3,6 +3,7 @@ import type { PlatformAdapter, PreferencesState } from "../../core/adapters"
 const key = "decky-launch-options-settings"
 
 type SavedPreferences = Partial<PreferencesState> & {
+  syncedAutoManageByScope?: Record<string, boolean>
   autoManageLaunchOptions?: boolean
   autoManageNonSteamLaunchOptions?: boolean
   autoUpdateLaunchOptions?: boolean
@@ -17,16 +18,24 @@ export const preferences: PlatformAdapter["preferences"] = {
       autoManageNonSteamLaunchOptions,
       autoUpdateLaunchOptions,
       autoManageByScope,
+      syncedAutoManageByScope,
       ...other
     }: SavedPreferences = JSON.parse(raw) ?? {}
 
-    // Prefer explicit scope values, including false. Missing scopes inherit
-    // the store's defaults when the preferences store is created.
+    // Older versions preserve unknown keys but only edit the legacy switches.
+    // Trust those edits if the scope still matches our last synchronized save.
     const scopes = { ...autoManageByScope }
-    const steam = autoManageLaunchOptions ?? autoUpdateLaunchOptions
-    if (typeof steam === "boolean") scopes.steam ??= steam
-    if (typeof autoManageNonSteamLaunchOptions === "boolean")
-      scopes["steam-non-steam"] ??= autoManageNonSteamLaunchOptions
+    const legacy = {
+      steam: autoManageLaunchOptions ?? autoUpdateLaunchOptions,
+      "steam-non-steam": autoManageNonSteamLaunchOptions,
+    }
+    for (const [id, value] of Object.entries(legacy)) {
+      if (
+        typeof value === "boolean" &&
+        (scopes[id] == null || scopes[id] === syncedAutoManageByScope?.[id])
+      )
+        scopes[id] = value
+    }
     return { ...other, autoManageByScope: scopes }
   },
   save(state) {
@@ -35,6 +44,10 @@ export const preferences: PlatformAdapter["preferences"] = {
       key,
       JSON.stringify({
         ...state,
+        syncedAutoManageByScope: {
+          steam: state.autoManageByScope.steam,
+          "steam-non-steam": state.autoManageByScope["steam-non-steam"],
+        },
         autoManageLaunchOptions: state.autoManageByScope.steam,
         autoManageNonSteamLaunchOptions:
           state.autoManageByScope["steam-non-steam"],

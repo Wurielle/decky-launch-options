@@ -32,26 +32,31 @@ export function appLaunchOptionsIsDloCommand(
   return command === info.COMMAND
 }
 
-export function appLaunchOptionsIncludesDloCommand(
-  appLaunchOptions: string,
-  command: string,
-): boolean {
-  return appLaunchOptions.includes(command)
-}
-
+// Launchers can sit on either side of a wrapper, but must be a complete
+// argument before Steam's placeholder. Keep quoted arguments together so a
+// path in an environment value, string literal or game argument doesn't count.
 export function appLaunchOptionsIncludesSupportedDloCommand(
   appLaunchOptions: string,
   info: DloCommandInfo,
 ): boolean {
-  return [
-    info.COMMAND,
-    info.SHORT_SH_COMMAND_PATH,
-    info.FULL_SH_COMMAND_PATH,
-  ].some(
-    (command) =>
-      !!command &&
-      appLaunchOptionsIncludesDloCommand(appLaunchOptions, command),
+  const tokens = appLaunchOptions.match(
+    /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
   )
+  if (!tokens) return false
+  const placeholder = tokens.indexOf("%command%")
+  if (placeholder < 1) return false
+  const paths = [info.SHORT_SH_COMMAND_PATH, info.FULL_SH_COMMAND_PATH]
+  return tokens
+    .slice(0, placeholder)
+    .some((token) =>
+      paths.some(
+        (path) =>
+          path &&
+          (token === path ||
+            token === '"' + path + '"' ||
+            token === "'" + path + "'"),
+      ),
+    )
 }
 
 function setAppLaunchOptions(appid: number, launchOptions: string) {
@@ -65,6 +70,7 @@ function setAppLaunchOptions(appid: number, launchOptions: string) {
 
 interface SteamBackend {
   getInfo(): Promise<DloCommandInfo>
+  onInfoReady?(listener: () => void): () => void
   isLauncherReady(): Promise<boolean>
   readShortcut(appId: string): Promise<string | null>
 }
@@ -124,6 +130,19 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     setAppLaunchOptions(Number(appId), command)
   }
 
+  // Recheck the live field after the asynchronous settings save. Compare
+  // and write in the same Steam callback so an intervening edit wins.
+  async writeAppCommandIfCurrent(
+    appId: string,
+    expected: string,
+    command: string,
+  ) {
+    return updateAppLaunchOptions(Number(appId), (current) => {
+      if (!launchOptionsLifecycle.active || current !== expected) return
+      return command
+    })
+  }
+
   subscribeApp(
     appId: string,
     onSnapshot: (snapshot: StoreAppSnapshot) => void,
@@ -131,8 +150,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     let active = true
     let revision = 0
     let shortcut: boolean | undefined
-    let localCommand: string | undefined
-    const info = this.backend.getInfo().catch(() => undefined)
+    let lastLiveCommand: string | undefined
+    let stopWaitingForInfo: (() => void) | undefined
 
     const publish = async (
       command: string | undefined,
@@ -140,8 +159,16 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       fallback = "",
     ) => {
       const current = revision
-      const metadata = await info
+      const metadata = await this.backend.getInfo().catch(() => undefined)
       if (!active || current !== revision || shortcut === undefined) return
+      stopWaitingForInfo?.()
+      if (!metadata) {
+        // A later successful info query must also refresh an idle app page.
+        stopWaitingForInfo = this.backend.onInfoReady?.(() => {
+          if (active && current === revision)
+            void publish(command, loading, fallback)
+        })
+      }
       const isAuthoritative = typeof command === "string"
       const currentCommand = command ?? fallback
       onSnapshot({
@@ -169,9 +196,11 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     const onWrite = (event: Event) => {
       const { detail } = event as AppLaunchOptionsUpdatedEvent
       if (detail.appid >>> 0 !== Number(appId) >>> 0) return
+      // Only Steam can confirm the write. Never authorize an automatic
+      // replacement using an optimistic UI notification.
+      if (lastLiveCommand === detail.launchOptions) return
       revision++
-      localCommand = detail.launchOptions
-      void publish(localCommand)
+      void publish(undefined, false, detail.launchOptions)
     }
     const registration = SteamClient.Apps.RegisterForAppDetails(
       Number(appId),
@@ -179,13 +208,13 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
         if (!active) return
         const current = ++revision
         shortcut = typeof details.strShortcutExe !== "undefined"
-        if (!shortcut) {
-          void publish(details.strLaunchOptions)
-          return
-        }
-        // shortcuts.vdf can lag behind a local write until Steam flushes it.
-        if (localCommand !== undefined) {
-          void publish(localCommand)
+        lastLiveCommand = shortcut
+          ? details.strShortcutLaunchOptions
+          : details.strLaunchOptions
+        // Use the file for the initial shortcut read. Subsequent Steam
+        // notifications can confirm a write before the file is flushed.
+        if (!shortcut || (current > 1 && typeof lastLiveCommand === "string")) {
+          void publish(lastLiveCommand)
           return
         }
         void publish(undefined, true)
@@ -195,7 +224,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           .then((command) => {
             if (active && current === revision)
               void publish(
-                command ?? undefined,
+                command === null ? undefined : (lastLiveCommand ?? command),
                 false,
                 details.strLaunchOptions,
               )
@@ -205,6 +234,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     window.addEventListener(appLaunchOptionsUpdatedEventType, onWrite)
     return () => {
       active = false
+      stopWaitingForInfo?.()
       window.removeEventListener(appLaunchOptionsUpdatedEventType, onWrite)
       registration.unregister()
     }
@@ -216,19 +246,19 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
 function updateAppLaunchOptions(
   appid: number,
   update: (current: string, isNonSteamApp: boolean) => string | undefined,
-): Promise<void> {
+): Promise<boolean> {
   return new Promise((resolve, reject) => {
     let registration: { unregister(): void } | undefined
     let finished = false
     let expected: string | undefined
-    const finish = () => {
+    const finish = (confirmed = false) => {
       finished = true
       clearTimeout(timeout)
       // RegisterForAppDetails can also deliver a cached result synchronously.
       queueMicrotask(() => registration?.unregister())
-      resolve()
+      resolve(confirmed)
     }
-    const timeout = setTimeout(finish, 5000)
+    const timeout = setTimeout(() => finish(), 5000)
     try {
       registration = SteamClient.Apps.RegisterForAppDetails(
         appid,
@@ -242,12 +272,13 @@ function updateAppLaunchOptions(
             // The setter returns before Steam publishes the change. Keep the
             // subscription until it does, so startup cannot read the old value.
             if (expected !== undefined) {
-              if (current === expected) finish()
+              if (current === expected) finish(true)
               return
             }
             if (typeof current === "string") {
               const next = update(current, isNonSteamApp)
-              if (next !== undefined && next !== current) {
+              if (next === current) return finish(true)
+              if (next !== undefined) {
                 expected = next
                 setAppLaunchOptions(appid, next)
                 return
@@ -297,14 +328,14 @@ export async function restoreAppLaunchOptions(
   return restored
 }
 
-export function applyProfileLaunchOptions(
+export async function applyProfileLaunchOptions(
   appid: number,
   profile: Profile,
   info: DloCommandInfo,
   autoManageByScope: Record<string, boolean>,
   restored?: RestoredAppLaunchOptions,
 ): Promise<void> {
-  return updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
+  await updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
     if (!launchOptionsLifecycle.active) return undefined
     // Reload resumes commands that were already applied, including manual
     // Apply with auto-management off. Do not replace edits made since unload.
