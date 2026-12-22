@@ -35,6 +35,44 @@ async function start(t, data = {}) {
   return { ...fixture, ...machine, notifications }
 }
 
+test("a previous review cannot submit or close a replacement preview", async (t) => {
+  const { api, events } = await start(t)
+  api().open(recipe)
+  await settle()
+  const stale = api()
+  stale.cancel()
+  api().open([{ id: "replacement" }])
+  await settle()
+  stale.submit()
+  stale.cancel()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "reviewing")
+  assert.equal(api().launchOptions[0].id, "replacement")
+})
+
+test("an earlier skip-review dialog cannot approve a replacement recipe", async (t) => {
+  const { api, events } = await start(t)
+  api().open(recipe)
+  api().requestAddAllWithoutReview()
+  await settle()
+  const stale = api()
+  stale.cancel()
+  await settle()
+  api().cancel()
+  api().open([{ id: "replacement", name: "Replacement" }])
+  api().requestAddAllWithoutReview()
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "confirmingSkipReview")
+  api().confirm()
+  await settle()
+  assert.deepEqual(events, ["save"])
+})
+
 test("review sorts both lists, generates stable IDs and saves the preview in one write", async (t) => {
   const { api, platform, events, notifications } = await start(t)
   assert.equal(api().state, "closed")
@@ -160,6 +198,7 @@ test("reimport updates by ID without resetting profile or global choices and unr
       ...recipe,
       environmentVariableMerges: [{ ...rule, delimiter: ";" }],
     })
+    await settle()
     api().submit()
     await settle()
   }
@@ -232,6 +271,7 @@ test("unloaded settings and empty recipes cannot be submitted", async (t) => {
   const { settings, events } = setup(t)
   const { api } = startMachine(t, recipeImportMachine, connect, { settings })
   api().open(recipe)
+  await settle()
   api().submit()
   api().requestAddAllWithoutReview()
   await settle()
@@ -243,6 +283,7 @@ test("unloaded settings and empty recipes cannot be submitted", async (t) => {
   assert.equal(api().canSubmit, true)
   api().cancel()
   api().open({})
+  await settle()
   api().submit()
   api().requestAddAllWithoutReview()
   await settle()
@@ -263,6 +304,7 @@ test("a later edit queued by a settings listener cannot mask an import failure",
     settings.actions.setAppOriginalLaunchOptions(profileKey, "--later")
   })
   api().open(recipe)
+  await settle()
   api().submit()
   await settle()
   assert.equal(api().state, "reviewing")

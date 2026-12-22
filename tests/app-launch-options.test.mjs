@@ -32,6 +32,25 @@ async function appMachine(t, options = [], configure = () => {}) {
   return { ...machine, ...fixture, notifications }
 }
 
+test("an old option dialog cannot authorize a purge of all backups", async (t) => {
+  const { api, platform, send } = await appMachine(t, [{ id: "one" }])
+  platform.backups = [{ key: profileKey }]
+  api().requestDeleteOption("one")
+  await settle()
+  const stale = api()
+  stale.cancel()
+  api().requestDeleteAllBackups()
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await send({ type: "CONFIRM" })
+  assert.equal(platform.backups.length, 1)
+  assert.equal(api().pendingConfirmation.type, "deleteAllBackups")
+  api().confirm()
+  await settle()
+  assert.deepEqual(platform.backups, [])
+})
+
 test("app machine waits for settings and keeps the latest matching store snapshot", async (t) => {
   const fixture = setup(t)
   const gate = Promise.withResolvers()
@@ -166,9 +185,11 @@ test("group rename and deletion wait for confirmation, block conflicting actions
   await settle()
   assert.deepEqual(events, [])
   api().renameGroup("C", "")
-  await send({ type: "CONFIRM" })
+  await settle()
+  await send({ type: "CONFIRM", confirmationId: api().confirmationId })
   assert.equal(api().activeTab, "local")
   api().renameGroup("A", "B")
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().activeTab, "B")
@@ -186,7 +207,8 @@ test("group rename and deletion wait for confirmation, block conflicting actions
   assert.equal(api().pendingConfirmation, null)
   assert.deepEqual(api().groups, ["B"])
   api().requestDeleteGroup("B")
-  await send({ type: "CONFIRM" })
+  await settle()
+  await send({ type: "CONFIRM", confirmationId: api().confirmationId })
   assert.equal(api().activeTab, "local")
   assert.deepEqual(api().groups, [])
   assert.equal(api().localItems.length, 1)
@@ -228,6 +250,7 @@ test("option confirmations freeze the requested IDs and remove value siblings an
     ["late", "three"],
   )
   api().requestDeleteOption("three")
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().localItems.length, 1)
@@ -350,6 +373,7 @@ test("delete-all is scoped, cancellable and rechecks backup support on confirm",
   assert.equal(platform.backups.length, 2)
   store.capabilities.backups = true
   api().requestDeleteAllBackups()
+  await settle()
   api().confirm()
   await settle()
   assert.deepEqual(platform.backups, [{ key: "another" }])
@@ -372,6 +396,7 @@ test("failed actions report errors and return to ready without a stale confirmat
     throw new Error("denied")
   }
   api().requestDeleteAllBackups()
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().pendingConfirmation, null)

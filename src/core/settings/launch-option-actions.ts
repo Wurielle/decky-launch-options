@@ -39,6 +39,9 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
     createLaunchOption: (launchOption: LaunchOption) => {
       setSettings((draft) => {
         const nextLaunchOption = launchOptionFactory(launchOption)
+        // A failed optimistic deletion can restore the ID before replay.
+        if (draft.launchOptions.some(({ id }) => id === nextLaunchOption.id))
+          throw new Error("Launch option already exists")
         draft.launchOptions.unshift(nextLaunchOption)
         normalizeFallbackValues(draft)
       })

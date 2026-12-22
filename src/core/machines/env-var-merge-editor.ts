@@ -1,6 +1,11 @@
 import { createMachine, type Params, type Service } from "@zag-js/core"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
 import { createEnvironmentVariableMergeActions } from "../settings/environment-variable-merge-actions.ts"
 import {
   type EnvironmentVariableMerge,
@@ -21,14 +26,16 @@ interface EnvVarMergeEditorSchema {
   }
   state: "idle" | "confirmingDelete"
   context: {
+    confirmationId: number
     data: EnvironmentVariableMerge | null
     submitting: boolean
   }
   event:
     | { type: "CHANGE"; field: Field; value: string }
-    | { type: "SUBMIT" | "DELETE" | "CONFIRM" | "CANCEL" }
+    | { type: "SUBMIT" | "DELETE" }
+    | ConfirmationEvent
     | { type: "SUBMIT_DONE"; success: boolean }
-  action: "setField" | "submit" | "finishSubmit" | "remove"
+  action: "setField" | "submit" | "finishSubmit" | "remove" | "request"
   effect: "subscribe"
   guard: "canDelete"
 }
@@ -84,6 +91,7 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
         ? environmentVariableMergeFactory(prop("defaultValue"))
         : findMerge(prop)
     return {
+      confirmationId: bindable(() => ({ defaultValue: 0 })),
       data: bindable(() => ({ defaultValue: data })),
       submitting: bindable(() => ({ defaultValue: false })),
     }
@@ -98,13 +106,18 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
         DELETE: {
           guard: "canDelete",
           target: "confirmingDelete",
+          actions: ["request"],
         },
       },
     },
     confirmingDelete: {
       on: {
-        CONFIRM: { target: "idle", actions: ["remove"] },
-        CANCEL: { target: "idle" },
+        CONFIRM: {
+          guard: matchesConfirmation,
+          target: "idle",
+          actions: ["remove"],
+        },
+        CANCEL: { guard: matchesConfirmation, target: "idle" },
       },
     },
   },
@@ -123,7 +136,11 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
             return
           const merge = findMerge(prop)
           context.set("data", merge)
-          if (!merge) send({ type: "CANCEL" })
+          if (!merge)
+            send({
+              type: "CANCEL",
+              confirmationId: context.get("confirmationId"),
+            })
         })
       },
     },
@@ -150,17 +167,6 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
         const data = context.get("data")
         if (prop("mode") !== "create" || !data || context.get("submitting"))
           return
-        if (
-          prop("settings").store.state.environmentVariableMerges.some(
-            ({ id }) => id === data.id,
-          )
-        ) {
-          prop("onNotify")?.({
-            tone: "error",
-            title: "Environment variable merge already exists",
-          })
-          return
-        }
         context.set("submitting", true)
         actions(params, "create").createEnvironmentVariableMerge(
           environmentVariableMergeFactory(data),
@@ -174,6 +180,9 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
           prop("onSubmit")?.({ ...data })
           context.set("data", environmentVariableMergeFactory())
         }
+      },
+      request({ context }) {
+        context.set("confirmationId", (id) => id + 1)
       },
       remove(params) {
         const merge = params.context.get("data")
@@ -208,7 +217,6 @@ export function connect({
       send({ type: "CHANGE", field, value }),
     submit: () => send({ type: "SUBMIT" }),
     requestDelete: () => send({ type: "DELETE" }),
-    confirm: () => send({ type: "CONFIRM" }),
-    cancel: () => send({ type: "CANCEL" }),
+    ...connectConfirmation(context.get("confirmationId"), send),
   }
 }

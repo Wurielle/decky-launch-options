@@ -6,6 +6,11 @@ import type {
   PlatformAdapter,
 } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
 import { createProfileActions } from "../settings/profile-actions.ts"
 
 interface BackupsSchema {
@@ -16,14 +21,17 @@ interface BackupsSchema {
     onNotify?: (notification: Notification) => void
   }
   state: "loading" | "ready" | "confirmingDelete"
-  context: { backups: Backup[]; pendingId: string | null }
+  context: {
+    backups: Backup[]
+    pendingId: string | null
+    confirmationId: number
+  }
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
     | { type: "RESTORE"; backupId: string }
     | { type: "COPY"; backupId: string }
     | { type: "REQUEST_DELETE"; backupId: string }
-    | { type: "CONFIRM" }
-    | { type: "CANCEL" }
+    | ConfirmationEvent
     | { type: "NOTIFY"; notification: Notification }
   action:
     | "updateBackups"
@@ -47,6 +55,7 @@ function failure(title: string, error: unknown): Notification {
 export const backupsMachine = createMachine<BackupsSchema>({
   initialState: () => "loading",
   context: ({ bindable }) => ({
+    confirmationId: bindable(() => ({ defaultValue: 0 })),
     backups: bindable<Backup[]>(() => ({ defaultValue: [] })),
     pendingId: bindable<string | null>(() => ({ defaultValue: null })),
   }),
@@ -86,8 +95,12 @@ export const backupsMachine = createMachine<BackupsSchema>({
     },
     confirmingDelete: {
       on: {
-        CONFIRM: { target: "ready", actions: ["deleteBackup"] },
-        CANCEL: { target: "ready" },
+        CONFIRM: {
+          guard: matchesConfirmation,
+          target: "ready",
+          actions: ["deleteBackup"],
+        },
+        CANCEL: { guard: matchesConfirmation, target: "ready" },
       },
     },
   },
@@ -120,6 +133,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
           prop("onNotify")?.(failure("Failed to load backups", event.error))
       },
       select({ context, event }) {
+        context.set("confirmationId", (id) => id + 1)
         if (event.type === "REQUEST_DELETE")
           context.set("pendingId", event.backupId)
       },
@@ -211,7 +225,6 @@ export function connect(service: Service<BackupsSchema>) {
     copy: (backupId: string) => send({ type: "COPY", backupId }),
     requestDelete: (backupId: string) =>
       send({ type: "REQUEST_DELETE", backupId }),
-    confirm: () => send({ type: "CONFIRM" }),
-    cancel: () => send({ type: "CANCEL" }),
+    ...connectConfirmation(context.get("confirmationId"), send),
   }
 }

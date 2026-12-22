@@ -2,6 +2,11 @@ import { createMachine, type Service } from "@zag-js/core"
 import { sortBy } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
 import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
 import {
   environmentVariableMergeFactory,
@@ -34,17 +39,20 @@ interface RecipeImportSchema {
     onNotify?: (notification: Notification) => void
   }
   state: "closed" | "reviewing" | "confirmingSkipReview" | "importing"
-  context: { preview: ReturnType<typeof preview>; loading: boolean }
+  context: {
+    preview: ReturnType<typeof preview>
+    loading: boolean
+    confirmationId: number
+  }
   event:
     | { type: "OPEN"; recipe: RecipeInput }
     | { type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }
-    | { type: "CONFIRM" }
-    | { type: "CANCEL" }
-    | { type: "SUBMIT" }
+    | ConfirmationEvent
+    | { type: "SUBMIT"; confirmationId: number }
     | { type: "IMPORTED" }
     | { type: "FAILED"; error: unknown }
-  action: "prepare" | "clear" | "importRecipe" | "notify"
-  guard: "canImport"
+  action: "prepare" | "clear" | "importRecipe" | "notify" | "nextDialog"
+  guard: "canImport" | "canApprove"
   effect: "watchLoading"
 }
 
@@ -59,6 +67,7 @@ function canImport({ context }: Pick<Service<RecipeImportSchema>, "context">) {
 export const recipeImportMachine = createMachine<RecipeImportSchema>({
   initialState: () => "closed",
   context: ({ bindable, prop }) => ({
+    confirmationId: bindable(() => ({ defaultValue: 0 })),
     preview: bindable(() => ({ defaultValue: preview({}) })),
     loading: bindable(() => ({ defaultValue: !prop("settings").persisted() })),
   }),
@@ -69,19 +78,21 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       on: { OPEN: { target: "reviewing", actions: ["prepare"] } },
     },
     reviewing: {
+      entry: ["nextDialog"],
       on: {
         REQUEST_ADD_ALL_WITHOUT_REVIEW: {
           guard: "canImport",
           target: "confirmingSkipReview",
         },
-        SUBMIT: { guard: "canImport", target: "importing" },
-        CANCEL: { target: "closed" },
+        SUBMIT: { guard: "canApprove", target: "importing" },
+        CANCEL: { guard: matchesConfirmation, target: "closed" },
       },
     },
     confirmingSkipReview: {
+      entry: ["nextDialog"],
       on: {
-        CONFIRM: { guard: "canImport", target: "importing" },
-        CANCEL: { target: "reviewing" },
+        CONFIRM: { guard: "canApprove", target: "importing" },
+        CANCEL: { guard: matchesConfirmation, target: "reviewing" },
       },
     },
     importing: {
@@ -93,7 +104,10 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
     },
   },
   implementations: {
-    guards: { canImport },
+    guards: {
+      canImport,
+      canApprove: (params) => matchesConfirmation(params) && canImport(params),
+    },
     effects: {
       watchLoading({ prop, context }) {
         if (!context.get("loading")) return
@@ -104,6 +118,9 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       },
     },
     actions: {
+      nextDialog({ context }) {
+        context.set("confirmationId", (id) => id + 1)
+      },
       prepare({ context, event }) {
         if (event.type === "OPEN") context.set("preview", preview(event.recipe))
       },
@@ -148,6 +165,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
 
 export function connect(service: Service<RecipeImportSchema>) {
   const { state, context, send } = service
+  const confirmationId = context.get("confirmationId")
   const { launchOptions, environmentVariableMerges } = context.get("preview")
   const both = launchOptions.length > 0 && environmentVariableMerges.length > 0
   const importItems = both
@@ -187,8 +205,7 @@ export function connect(service: Service<RecipeImportSchema>) {
     open: (recipe: RecipeInput) => send({ type: "OPEN", recipe }),
     requestAddAllWithoutReview: () =>
       send({ type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }),
-    submit: () => send({ type: "SUBMIT" }),
-    confirm: () => send({ type: "CONFIRM" }),
-    cancel: () => send({ type: "CANCEL" }),
+    submit: () => send({ type: "SUBMIT", confirmationId }),
+    ...connectConfirmation(confirmationId, send),
   }
 }

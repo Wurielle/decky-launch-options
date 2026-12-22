@@ -31,6 +31,25 @@ async function start(t, backups = [first, empty, unrelated]) {
   return { ...fixture, ...machine, notifications }
 }
 
+test("a removed backup's dialog cannot delete the next backup", async (t) => {
+  const { api, settings, platform } = await start(t)
+  api().requestDelete(first.id)
+  await settle()
+  const stale = api()
+  await settings.deleteBackup(profileKey, first.id)
+  await settle()
+  api().requestDelete(empty.id)
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await settle()
+  assert.deepEqual(platform.backups, [empty, unrelated])
+  assert.equal(api().pendingConfirmation.backupId, empty.id)
+  api().confirm()
+  await settle()
+  assert.deepEqual(platform.backups, [unrelated])
+})
+
 test("the observer tracks only this profile, updates an empty list and releases the query on stop", async (t) => {
   const { api, actor, settings } = await start(t, [unrelated])
   const query = settings.queryClient
@@ -132,6 +151,7 @@ test("only confirmation deletes the selected backup and refreshes the list", asy
   )
   api().cancel()
   api().requestDelete(first.id)
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().state, "ready")
@@ -176,6 +196,7 @@ test("restore and delete failures preserve data and never notify success", async
   await settle()
   assert.equal(settings.actions.getAppOriginalLaunchOptions(profileKey), "")
   api().requestDelete(first.id)
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().state, "ready")

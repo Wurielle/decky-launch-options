@@ -23,6 +23,53 @@ async function editor(t, props = { mode: "edit", id: existing.id }) {
   return { ...fixture, ...machine, notifications }
 }
 
+test("reopening deletion for the same merge requires fresh approval", async (t) => {
+  const { api, events } = await editor(t)
+  api().requestDelete()
+  await settle()
+  const stale = api()
+  stale.cancel()
+  api().requestDelete()
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "confirmingDelete")
+})
+
+test("a failed deletion cannot replay a queued creation with a duplicate ID", async (t) => {
+  const submitted = []
+  const { api, settings, platform, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { id: "path", name: "Replacement" },
+    onSubmit: (item) => submitted.push(item),
+  })
+  const original = settings.store.state.environmentVariableMerges
+  const draft = api().data
+  const save = platform.saveSettings.bind(platform)
+  const gate = Promise.withResolvers()
+  platform.saveSettings = () => gate.promise
+  settings.actions.deleteEnvironmentVariableMerge("path")
+  api().submit()
+  await settle()
+  assert.equal(api().submitting, true)
+  platform.saveSettings = save
+  gate.reject(new Error("delete failed"))
+  await settle()
+  assert.deepEqual(settings.store.state.environmentVariableMerges, original)
+  assert.deepEqual(platform.data.environmentVariableMerges, original)
+  assert.deepEqual(submitted, [])
+  assert.equal(notifications.at(-1).tone, "error")
+  assert.equal(api().submitting, false)
+  assert.deepEqual(api().data, draft)
+  settings.actions.deleteEnvironmentVariableMerge("path")
+  await settings.flush()
+  api().submit()
+  await settle()
+  assert.deepEqual(submitted, [draft])
+})
+
 test("create buffers both fields and resets to a fresh draft after one successful submit", async (t) => {
   const submitted = []
   const { api, send, settings, platform, events, notifications } = await editor(
@@ -127,6 +174,7 @@ test("edit saves live without submit and only deletes on confirmation", async (t
     name: "Unnamed",
   })
   api().setField("name", "ignored")
+  await settle()
   api().cancel()
   await settle()
   assert.equal(api().state, "idle")
@@ -134,6 +182,7 @@ test("edit saves live without submit and only deletes on confirmation", async (t
   assert.deepEqual(platform.data.environmentVariableMerges, [edited])
   assert.equal(deletes, 0)
   api().requestDelete()
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().state, "idle")
@@ -180,6 +229,7 @@ test("edit and delete failures restore the saved record and report each error", 
   await settle()
   assert.deepEqual(api().data, existing)
   api().requestDelete()
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().state, "idle")

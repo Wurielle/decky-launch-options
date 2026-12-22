@@ -6,6 +6,11 @@ import {
 } from "@zag-js/core"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
 import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
 import { type LaunchOption, launchOptionFactory } from "../shared.ts"
 import { getCopyLabel } from "../utils/settings.ts"
@@ -45,6 +50,7 @@ interface EditorSchema {
     | "confirmingDelete"
     | "confirmingDeleteValue"
   context: {
+    confirmationId: number
     draft: LaunchOption | null
     submitting: boolean
     activeId: string | undefined
@@ -59,14 +65,9 @@ interface EditorSchema {
     | { type: "SET_FIELD"; field: Field; value: LaunchOption[Field] }
     | { type: "PRIORITY_INPUT"; value: string }
     | {
-        type:
-          | "BLUR_PRIORITY"
-          | "TOGGLE_ADVANCED"
-          | "SUBMIT"
-          | "REQUEST_DELETE"
-          | "CONFIRM"
-          | "CANCEL"
+        type: "BLUR_PRIORITY" | "TOGGLE_ADVANCED" | "SUBMIT" | "REQUEST_DELETE"
       }
+    | ConfirmationEvent
     | { type: "MOVE_VALUE"; id: string; direction: -1 | 1 }
     | { type: "DUPLICATE_VALUE" | "REQUEST_DELETE_VALUE"; id: string }
     | { type: "SET_FALLBACK"; id: string; value: boolean }
@@ -160,14 +161,19 @@ function valueLabel(item: LaunchOption) {
 
 const confirmation = {
   on: {
-    CONFIRM: { target: "idle", actions: ["confirm"] },
-    CANCEL: { target: "idle", actions: ["cancel"] },
+    CONFIRM: {
+      guard: matchesConfirmation,
+      target: "idle",
+      actions: ["confirm"],
+    },
+    CANCEL: { guard: matchesConfirmation, target: "idle", actions: ["cancel"] },
   },
 } satisfies MachineState<EditorSchema>
 
 export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
   context: ({ prop, bindable }) => ({
+    confirmationId: bindable(() => ({ defaultValue: 0 })),
     draft: bindable(() => ({
       defaultValue:
         prop("mode") === "create"
@@ -269,7 +275,10 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             context.set("priorityInput", null)
           const pending = context.get("pending")
           if (pending && !isCurrent(editor, pending))
-            editor.send({ type: "CANCEL" })
+            editor.send({
+              type: "CANCEL",
+              confirmationId: context.get("confirmationId"),
+            })
         })
       },
     },
@@ -297,17 +306,6 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const { prop, context } = editor
         const draft = context.get("draft")
         if (!draft || context.get("submitting")) return
-        if (
-          prop("settings").store.state.launchOptions.some(
-            (item) => item.id === draft.id,
-          )
-        ) {
-          prop("onNotify")?.({
-            tone: "error",
-            title: "Launch option already exists",
-          })
-          return
-        }
         context.set("submitting", true)
         const option = launchOptionFactory(draft)
         actions(editor, (saved) => {
@@ -321,6 +319,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       },
       request(editor) {
         const { context, event } = editor
+        context.set("confirmationId", (id) => id + 1)
         const { data, siblings } = current(editor)
         if (!data) return
         if (event.type === "REQUEST_DELETE_VALUE") {
@@ -462,7 +461,6 @@ export function connect(service: Service<EditorSchema>) {
     duplicateValue: (id: string) => send({ type: "DUPLICATE_VALUE", id }),
     setFallback: (id: string, value: boolean) =>
       send({ type: "SET_FALLBACK", id, value }),
-    confirm: () => send({ type: "CONFIRM" }),
-    cancel: () => send({ type: "CANCEL" }),
+    ...connectConfirmation(context.get("confirmationId"), send),
   }
 }

@@ -8,6 +8,11 @@ import type {
 import type { createLaunchOptionsSyncService } from "../launch-options-sync-service.ts"
 import type { PreferencesStore } from "../preferences-store.ts"
 import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
 import type { LaunchOption } from "../shared.ts"
 import {
   countActiveLaunchOptions,
@@ -40,6 +45,7 @@ type Schema = {
   state: "loading" | "ready" | "applying"
   guard: "available"
   context: {
+    confirmationId: number
     snapshot: StoreAppSnapshot | null
     revision: number
     tab: string
@@ -58,7 +64,8 @@ type Schema = {
     | { type: "RENAME_GROUP"; group: string; nextGroup: string }
     | { type: "DUPLICATE_OPTION" | "REQUEST_DELETE_OPTION"; id: string }
     | { type: "REQUEST_DELETE_GROUP"; group: string }
-    | { type: "REQUEST_DELETE_ALL_BACKUPS" | "CONFIRM" | "CANCEL" }
+    | { type: "REQUEST_DELETE_ALL_BACKUPS" }
+    | ConfirmationEvent
     | { type: "APPLY" | "REVERT" | "RESET" | "BROWSE_OVERRIDE" }
     | { type: "FINISHED"; notification?: Notification }
     | { type: "ERROR"; notification: Notification }
@@ -312,6 +319,7 @@ function edit(params: Params<Schema>) {
 }
 
 function request({ prop, context, event }: Params<Schema>) {
+  context.set("confirmationId", (id) => id + 1)
   const options = prop("settings").store.state.launchOptions
   if (
     event.type === "RENAME_GROUP" &&
@@ -424,6 +432,7 @@ function execute(params: Params<Schema>) {
 export const appLaunchOptionsMachine = createMachine<Schema>({
   initialState: () => "loading",
   context: ({ bindable }) => ({
+    confirmationId: bindable(() => ({ defaultValue: 0 })),
     snapshot: bindable<StoreAppSnapshot | null>(() => ({ defaultValue: null })),
     revision: bindable(() => ({ defaultValue: 0 })),
     tab: bindable(() => ({ defaultValue: "local" })),
@@ -441,7 +450,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       { target: "ready", actions: ["receive"] },
     ],
     ERROR: { actions: ["notify"] },
-    CANCEL: { actions: ["clear"] },
+    CANCEL: { guard: matchesConfirmation, actions: ["clear"] },
   },
   states: {
     loading: {},
@@ -464,12 +473,13 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         },
         CONFIRM: [
           {
-            guard: ({ context, prop }) =>
-              context.get("pending")?.type === "deleteAllBackups" &&
-              prop("store").capabilities.backups,
+            guard: (params) =>
+              matchesConfirmation(params) &&
+              params.context.get("pending")?.type === "deleteAllBackups" &&
+              params.prop("store").capabilities.backups,
             target: "applying",
           },
-          { actions: ["edit", "clear"] },
+          { guard: matchesConfirmation, actions: ["edit", "clear"] },
         ],
         APPLY: {
           guard: (params) =>
@@ -618,8 +628,7 @@ export function connect(service: Service<Schema>) {
     requestDeleteGroup: (group: string) =>
       send({ type: "REQUEST_DELETE_GROUP", group }),
     requestDeleteAllBackups: () => send({ type: "REQUEST_DELETE_ALL_BACKUPS" }),
-    confirm: () => send({ type: "CONFIRM" }),
-    cancel: () => send({ type: "CANCEL" }),
+    ...connectConfirmation(context.get("confirmationId"), send),
     apply: () => send({ type: "APPLY" }),
     revert: () => send({ type: "REVERT" }),
     reset: () => send({ type: "RESET" }),

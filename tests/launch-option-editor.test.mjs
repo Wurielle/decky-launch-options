@@ -52,6 +52,54 @@ async function editor(
   return { ...fixture, ...machine, notifications, find }
 }
 
+test("a stale global enable dialog cannot approve or dismiss a delete", async (t) => {
+  const { api, events, find } = await editor(t)
+  api().setField("enableGlobally", true)
+  await settle()
+  const stale = api()
+  stale.cancel()
+  api().requestDelete()
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await settle()
+  assert.ok(find("a"))
+  assert.deepEqual(events, [])
+  assert.equal(api().pendingConfirmation.type, "delete")
+})
+
+test("a failed deletion cannot replay a queued creation with a duplicate ID", async (t) => {
+  const submitted = []
+  const { api, settings, platform, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { id: "a", name: "Replacement" },
+    onSubmit: (item) => submitted.push(item),
+  })
+  const original = settings.store.state.launchOptions
+  const draft = api().data
+  const save = platform.saveSettings.bind(platform)
+  const gate = Promise.withResolvers()
+  platform.saveSettings = () => gate.promise
+  settings.actions.deleteLaunchOption("a")
+  api().submit()
+  await settle()
+  assert.equal(api().submitting, true)
+  platform.saveSettings = save
+  gate.reject(new Error("delete failed"))
+  await settle()
+  assert.deepEqual(settings.store.state.launchOptions, original)
+  assert.deepEqual(platform.data.launchOptions, original)
+  assert.deepEqual(submitted, [])
+  assert.equal(notifications.at(-1).tone, "error")
+  assert.equal(api().submitting, false)
+  assert.deepEqual(api().data, draft)
+  settings.actions.deleteLaunchOption("a")
+  await settings.flush()
+  api().submit()
+  await settle()
+  assert.deepEqual(submitted, [draft])
+})
+
 test("create buffers fields, requires confirmation, and submits once before resetting", async (t) => {
   const submitted = []
   const { api, events, find, notifications } = await editor(t, {
@@ -75,6 +123,7 @@ test("create buffers fields, requires confirmation, and submits once before rese
   assert.equal(api().pendingConfirmation, null)
   assert.equal(api().data.enableGlobally, false)
   api().setField("enableGlobally", true)
+  await settle()
   api().confirm()
   api().setPriorityInput("-7")
   await settle()
@@ -97,10 +146,12 @@ test("create buffers fields, requires confirmation, and submits once before rese
 test("live global enable clears profile selections only after confirmation and prefers fallback", async (t) => {
   const { api, settings, find, events } = await editor(t)
   api().setField("enableGlobally", true)
+  await settle()
   api().cancel()
   await settle()
   assert.deepEqual(events, [])
   api().setField("enableGlobally", true)
+  await settle()
   api().confirm()
   await settle()
   assert.equal(find("a").enableGlobally, false)
@@ -145,6 +196,7 @@ test("quick-select tracks current settings while rename, duplicate and group del
   await settle()
   assert.ok(find("a"))
   api().requestDelete()
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().data, undefined)
@@ -222,16 +274,19 @@ test("deleting the active dropdown value retargets fallback, then first remainin
   await settle()
   assert.ok(find("a"))
   api().requestDeleteValue("a")
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().activeId, "b")
   assert.equal(api().priorityInput, "")
   api().requestDeleteValue("b")
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().activeId, "c")
   assert.equal(closed, 0)
   api().requestDeleteValue("c")
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().activeId, undefined)
@@ -309,6 +364,7 @@ test("duplicate create IDs and missing edit targets cannot overwrite another opt
   })
   missing.api().requestDelete()
   missing.api().setField("enableGlobally", true)
+  await settle()
   missing.api().confirm()
   await settle()
   assert.equal(missing.api().state, "idle")
@@ -331,6 +387,7 @@ test("individual edit saves only this option and rejects dropdown actions", asyn
   assert.equal(find("b").name, "Version")
   assert.equal(api().state, "idle")
   api().requestDelete()
+  await settle()
   api().confirm()
   await settle()
   assert.equal(api().data, undefined)
@@ -362,6 +419,7 @@ test("failed create keeps the draft for retry, failed live writes roll back and 
   await settle()
   assert.equal(edit.api().data.name, "Version")
   edit.api().requestDeleteValue("a")
+  await settle()
   edit.api().confirm()
   await settle()
   assert.equal(edit.api().activeId, "a")
