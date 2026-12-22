@@ -6,6 +6,420 @@ import {
   restoreAppLaunchOptions,
 } from "../src/adapters/decky/steam.ts"
 
+import {
+  appLaunchOptionsMachine,
+  connect,
+} from "../src/core/machines/app-launch-options.ts"
+import { launchOptionFactory } from "../src/core/shared.ts"
+import { appId, profileKey, setup } from "./core-fixture.mjs"
+import { settle, startMachine } from "./machine-fixture.mjs"
+
+async function appMachine(t, options = [], configure = () => {}) {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = options.map((option) =>
+    launchOptionFactory({ name: option.id, on: "--" + option.id, ...option }),
+  )
+  configure(fixture)
+  await fixture.settings.load()
+  const notifications = []
+  const machine = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+    onNotify: (notification) => notifications.push(notification),
+  })
+  assert.equal(machine.api().state, "loading")
+  await settle()
+  return { ...machine, ...fixture, notifications }
+}
+
+test("app machine waits for settings and keeps the latest matching store snapshot", async (t) => {
+  const fixture = setup(t)
+  const gate = Promise.withResolvers()
+  fixture.platform.loadSettings = () => gate.promise
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  fixture.store.emit({ autoManageScopeId: "other" })
+  fixture.store.emit({ appId: "stranger" })
+  fixture.store.emit({ profileKey: "stranger" })
+  await settle()
+  assert.equal(api().state, "loading")
+  gate.resolve({})
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.equal(api().scopeLabel, "Other")
+  api().setOriginalLaunchOptions("loaded")
+  await settle()
+  assert.equal(api().originalLaunchOptions, "loaded")
+})
+
+test("live scope and profile updates publish changes and release subscriptions", async (t) => {
+  const { api, actor, store, settings, preferences, events } =
+    await appMachine(t)
+  assert.equal(store.subscriptions, 1)
+  assert.equal(api().showApply, true)
+  assert.equal(api().canManuallyChange, false)
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  let updates = 0
+  actor.subscribe(() => updates++)
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  await settle()
+  assert.ok(updates)
+  assert.equal(api().showInactiveAutoManageWarning, true)
+  assert.equal(api().scopeLabel, "Games")
+  store.emit({ status: "loading" })
+  await settle()
+  assert.equal(api().state, "loading")
+  api().apply()
+  store.emit({ status: "unknown", isAuthoritative: false })
+  await settle()
+  assert.equal(api().showApply, false)
+  assert.equal(api().canManuallyChange, false)
+  api().apply()
+  await settle()
+  assert.deepEqual(events, [])
+  updates = 0
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "changed")
+  await settle()
+  assert.ok(updates)
+  actor.stop()
+  assert.equal(store.subscriptions, 0)
+  const revision = actor.service.context.get("revision")
+  preferences.setState((state) => {
+    state.showCommands = false
+  })
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "")
+  await settle()
+  assert.equal(actor.service.context.get("revision"), revision)
+})
+
+test("app rows use hierarchy and sort preferences, count active commands and select local versus global values", async (t) => {
+  const { api, settings, preferences } = await appMachine(t, [
+    { id: "parent" },
+    { id: "child", name: "parent child", off: "--off" },
+    { id: "shared", enableGlobally: true },
+    { id: "a", group: "Video", valueId: "quality" },
+    { id: "b", group: "Video", valueId: "quality", enableGlobally: true },
+    { id: "c", group: "Video", valueId: "mode" },
+    { id: "d", group: "Video", valueId: "mode" },
+    { id: "silent", group: "Audio" },
+  ])
+  assert.deepEqual(api().groups, ["Audio", "Video"])
+  assert.deepEqual(api().tabCounts, { local: 1, global: 1, Audio: 0, Video: 2 })
+  assert.equal(api().localItems[1].indentLevel, 1)
+  assert.equal(api().localItems[1].displayName, "child")
+  assert.equal(api().globalItems[0].isChecked, true)
+  assert.equal(api().groupedItems.Video.global.length, 1)
+  assert.deepEqual(
+    api().groupedItems.Video.global[0].choices.map((item) => item.id),
+    ["b", "a"],
+  )
+  assert.equal(api().groupedItems.Video.global[0].selectedId, "b")
+  api().selectValueId("quality", "missing")
+  await settle()
+  assert.equal(api().groupedItems.Video.global[0].selectedId, "b")
+  api().toggleOption("parent", true)
+  api().toggleOption("shared", false)
+  api().selectValueId("quality", "a")
+  api().selectValueId("mode", "d")
+  api().setOriginalLaunchOptions("--old")
+  await settle()
+  assert.deepEqual(api().tabCounts, { local: 3, global: 0, Audio: 0, Video: 2 })
+  assert.equal(api().groupedItems.Video.local[0].selectedId, "d")
+  assert.equal(api().groupedItems.Video.global[0].selectedId, "a")
+  assert.equal(settings.actions.getAppLaunchOptionState("other", "a"), true)
+  assert.equal(settings.actions.getAppLaunchOptionState("other", "d"), false)
+  preferences.setState((state) => {
+    state.useHierarchy = false
+    state.showCommands = false
+    state.launchOptionSort = "local-alphabetical"
+  })
+  await settle()
+  assert.deepEqual(api().groupSectionOrder, ["local", "global"])
+  assert.equal(api().showCommands, false)
+  assert.equal(api().localItems[1].indentLevel, 0)
+})
+
+test("group rename and deletion wait for confirmation, block conflicting actions and fall back when a group disappears", async (t) => {
+  const { api, settings, events, send } = await appMachine(t, [
+    { id: "one", group: "A" },
+    { id: "two", group: "B" },
+    { id: "three", group: "C" },
+  ])
+  await send({ type: "SELECT_TAB", tab: "__advanced" })
+  assert.equal(api().activeTab, "__advanced")
+  api().renameGroup("C", "")
+  api().requestDeleteGroup("B")
+  api().apply()
+  api().toggleOption("one", true)
+  await settle()
+  assert.deepEqual(api().pendingConfirmation, {
+    type: "renameGroup",
+    group: "C",
+    nextGroup: "",
+  })
+  api().cancel()
+  api().confirm()
+  await settle()
+  assert.deepEqual(events, [])
+  api().renameGroup("C", "")
+  await send({ type: "CONFIRM" })
+  assert.equal(api().activeTab, "local")
+  api().renameGroup("A", "B")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeTab, "B")
+  assert.deepEqual(api().groups, ["B"])
+  api().requestDeleteGroup("B")
+  await settle()
+  assert.deepEqual(api().pendingConfirmation, {
+    type: "deleteGroup",
+    group: "B",
+    ids: ["one", "two"],
+  })
+  api().cancel()
+  api().confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(api().groups, ["B"])
+  api().requestDeleteGroup("B")
+  await send({ type: "CONFIRM" })
+  assert.equal(api().activeTab, "local")
+  assert.deepEqual(api().groups, [])
+  assert.equal(api().localItems.length, 1)
+  settings.actions.updateLaunchOptionsGroup("", "External")
+  api().selectTab("External")
+  await settle()
+  assert.equal(api().activeTab, "External")
+  settings.actions.updateLaunchOptionsGroup("External", "Moved")
+  settings.actions.updateLaunchOptionsGroup("Moved", "External")
+  await settle()
+  assert.equal(api().activeTab, "local")
+})
+
+test("option confirmations freeze the requested IDs and remove value siblings and profile state", async (t) => {
+  const { api, settings } = await appMachine(t, [
+    { id: "one", valueId: "set" },
+    { id: "two", valueId: "set" },
+    { id: "three" },
+  ])
+  api().requestDeleteOption("unknown")
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  api().requestDeleteOption("three")
+  await settle()
+  assert.equal(api().pendingConfirmation.name, "three")
+  api().cancel()
+  api().selectValueId("set", "two")
+  api().requestDeleteOption("one")
+  await settle()
+  assert.equal(api().pendingConfirmation.type, "deleteOption")
+  assert.deepEqual(api().pendingConfirmation.ids, ["one", "two"])
+  settings.actions.createLaunchOption({ id: "late", valueId: "set" })
+  api().confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(settings.persisted().profiles[profileKey].state, {})
+  assert.deepEqual(
+    settings.persisted().launchOptions.map((item) => item.id),
+    ["late", "three"],
+  )
+  api().requestDeleteOption("three")
+  api().confirm()
+  await settle()
+  assert.equal(api().localItems.length, 1)
+})
+
+test("apply is exclusive and uses sync, revert and reset require manual control", async (t) => {
+  const { api, store, events, notifications } = await appMachine(t)
+  const gate = Promise.withResolvers()
+  store.isLauncherReady = () => gate.promise
+  api().apply()
+  api().apply()
+  await settle()
+  assert.equal(api().state, "applying")
+  store.emit()
+  await settle()
+  assert.equal(api().state, "applying")
+  gate.resolve(true)
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(events, ["backup", "save", "write"])
+  assert.equal(api().originalLaunchOptions, "--custom")
+  assert.equal(notifications[0].body, "launcher")
+  store.emit()
+  api().revert()
+  await settle()
+  assert.equal(api().showRevert, true)
+  assert.equal(store.command, "launcher")
+  api().setDisableAutoManage(true)
+  await settle()
+  api().revert()
+  await settle()
+  assert.equal(store.command, "--custom")
+  assert.equal(notifications.at(-1).body, "--custom")
+  store.command = "launcher --wrapper"
+  store.emit()
+  api().reset()
+  await settle()
+  assert.equal(api().showReset, false)
+  assert.equal(store.command, "launcher --wrapper")
+  store.command = "launcher"
+  store.emit()
+  await settle()
+  assert.equal(api().showReset, true)
+  api().reset()
+  await settle()
+  assert.equal(store.command, "")
+  assert.equal(notifications.at(-1).body, "(empty)")
+})
+
+test("unsupported capabilities hide controls and reject actions even when sent directly", async (t) => {
+  const { api, events, notifications } = await appMachine(
+    t,
+    [],
+    ({ store, platform }) => {
+      for (const key of Object.keys(store.capabilities))
+        store.capabilities[key] = false
+      platform.pickFile = async () => {
+        throw new Error("unexpected picker")
+      }
+    },
+  )
+  assert.equal(api().canManuallyChange, false)
+  assert.equal(api().showApply, false)
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  assert.equal(api().canBrowseOverride, false)
+  api().apply()
+  api().reset()
+  api().revert()
+  api().setDisableAutoManage(true)
+  api().setOriginalLaunchOptions("bad")
+  api().setOverrideCommandEnabled(true)
+  api().setOverrideCommand("bad")
+  api().browseOverride()
+  api().requestDeleteAllBackups()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(events, [])
+  assert.deepEqual(notifications, [])
+})
+
+test("override browsing handles cancel, path formatting and disposal while the picker is open", async (t) => {
+  const { api, actor, platform } = await appMachine(t)
+  platform.pickFile = async () => null
+  api().setOverrideCommandEnabled(true)
+  api().setOverrideCommand("manual")
+  api().browseOverride()
+  await settle()
+  assert.equal(api().overrideCommandEnabled, true)
+  assert.equal(api().overrideCommand, "manual")
+  platform.pickFile = async () => "/a path"
+  platform.formatExecutablePath = (path) => '"' + path + '"'
+  api().browseOverride()
+  await settle()
+  assert.equal(api().overrideCommand, '"/a path"')
+  const gate = Promise.withResolvers()
+  platform.pickFile = () => gate.promise
+  api().browseOverride()
+  await settle()
+  actor.stop()
+  gate.resolve("too late")
+  await settle()
+  assert.equal(api().overrideCommand, '"/a path"')
+})
+
+test("delete-all is scoped, cancellable and rechecks backup support on confirm", async (t) => {
+  const { api, store, platform, notifications } = await appMachine(t)
+  platform.backups = [{ key: profileKey }, { key: "another" }]
+  api().requestDeleteAllBackups()
+  await settle()
+  assert.deepEqual(api().pendingConfirmation, { type: "deleteAllBackups" })
+  api().cancel()
+  api().confirm()
+  await settle()
+  assert.equal(platform.backups.length, 2)
+  api().requestDeleteAllBackups()
+  await settle()
+  store.capabilities.backups = false
+  api().confirm()
+  await settle()
+  assert.equal(platform.backups.length, 2)
+  store.capabilities.backups = true
+  api().requestDeleteAllBackups()
+  api().confirm()
+  await settle()
+  assert.deepEqual(platform.backups, [{ key: "another" }])
+  assert.equal(notifications.at(-1).tone, "success")
+  assert.equal(api().pendingConfirmation, null)
+})
+
+test("failed actions report errors and return to ready without a stale confirmation", async (t) => {
+  const { api, platform, store, notifications } = await appMachine(t)
+  store.isLauncherReady = async () => false
+  api().apply()
+  await settle()
+  assert.equal(store.command, "--custom")
+  assert.match(notifications.at(-1).body, /missing/)
+  store.command = "--external"
+  api().apply()
+  await settle()
+  assert.match(notifications.at(-1).body, /changed/)
+  platform.deleteAllBackups = async () => {
+    throw new Error("denied")
+  }
+  api().requestDeleteAllBackups()
+  api().confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.equal(notifications.at(-1).body, "denied")
+  platform.saveSettings = async () => {
+    throw new Error("disk full")
+  }
+  api().setOriginalLaunchOptions("unsaved")
+  await settle()
+  assert.equal(api().originalLaunchOptions, "--custom")
+  assert.equal(notifications.at(-1).body, "disk full")
+  assert.equal(notifications.length, 4)
+  assert.ok(notifications.every((item) => item.tone === "error"))
+  assert.equal(api().state, "ready")
+})
+
+test("initial settings failure reports the error and a successful reload unlocks editing", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.loadSettings = async () => {
+    throw new Error("offline")
+  }
+  const notifications = []
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+    onNotify: (notification) => notifications.push(notification),
+  })
+  await settle()
+  assert.equal(api().state, "loading")
+  assert.equal(notifications[0].body, "offline")
+  fixture.platform.loadSettings = async () => ({})
+  await fixture.settings.load()
+  await settle()
+  assert.equal(api().state, "ready")
+})
+
+test("external changes invalidate a pending rename before the same name can be reused", async (t) => {
+  const { api, settings } = await appMachine(t, [{ id: "a", group: "old" }])
+  api().renameGroup("old", "new")
+  await settle()
+  settings.actions.updateLaunchOptionsGroup("old", "moved")
+  settings.actions.createLaunchOption({ id: "replacement", group: "old" })
+  api().confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(api().groups, ["moved", "old"])
+})
+
 const info = {
   COMMAND: "~/.dlo/run %command%",
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",

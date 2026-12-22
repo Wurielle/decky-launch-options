@@ -1,0 +1,377 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import {
+  connect,
+  launchOptionEditorMachine,
+} from "../src/core/machines/launch-option-editor.ts"
+import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
+import { setup, profileKey } from "./core-fixture.mjs"
+import { startMachine, settle } from "./machine-fixture.mjs"
+
+async function editor(
+  t,
+  props = {},
+  options = [
+    {
+      id: "a",
+      name: "Version",
+      group: "Tools",
+      valueId: "version",
+      valueName: "First",
+      priority: 4,
+    },
+    { id: "other", name: "Other", group: "Apps", valueId: "channel" },
+    {
+      id: "b",
+      name: "Version",
+      group: "Tools",
+      valueId: "version",
+      fallbackValue: true,
+      on: "--second",
+    },
+    { id: "c", name: "Version", valueId: "version" },
+  ],
+) {
+  const fixture = setup(t)
+  const { platform, settings } = fixture
+  platform.data.launchOptions = options.map(launchOptionFactory)
+  platform.data.profiles = {
+    [profileKey]: profileFactory({ state: { a: true, b: false, other: true } }),
+  }
+  await settings.load()
+  const notifications = []
+  const machine = startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    ...(props.mode === "create" ? {} : { mode: "edit", launchOptionId: "a" }),
+    onNotify: (n) => notifications.push(n),
+    ...props,
+  })
+  const find = (id) =>
+    settings.store.state.launchOptions.find((item) => item.id === id)
+  return { ...fixture, ...machine, notifications, find }
+}
+
+test("create buffers fields, requires confirmation, and submits once before resetting", async (t) => {
+  const submitted = []
+  const { api, events, find, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { group: "Tools" },
+    onSubmit: (option) => submitted.push(option),
+  })
+  const id = api().data.id
+  assert.equal(api().state, "idle")
+  api().requestDelete()
+  api().toggleAdvanced()
+  api().setField("name", "Test")
+  api().setField("enableGlobally", true)
+  api().submit()
+  await settle()
+  assert.equal(api().showAdvanced, true)
+  assert.equal(api().state, "confirmingGlobalEnable")
+  assert.deepEqual(api().pendingConfirmation, { type: "globalEnable", id })
+  api().cancel()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.equal(api().data.enableGlobally, false)
+  api().setField("enableGlobally", true)
+  api().confirm()
+  api().setPriorityInput("-7")
+  await settle()
+  assert.equal(api().data.enableGlobally, true)
+  assert.deepEqual(events, [])
+  api().submit()
+  api().submit()
+  await settle()
+  assert.deepEqual(events, ["save"])
+  assert.deepEqual(submitted, [find(id)])
+  assert.equal(find(id).group, "Tools")
+  assert.equal(find(id).priority, -7)
+  assert.equal(find(id).name, "Test")
+  assert.notEqual(api().data.id, id)
+  assert.equal(api().data.group, "")
+  assert.equal(api().priorityInput, "")
+  assert.equal(notifications[0].tone, "success")
+})
+
+test("live global enable clears profile selections only after confirmation and prefers fallback", async (t) => {
+  const { api, settings, find, events } = await editor(t)
+  api().setField("enableGlobally", true)
+  api().cancel()
+  await settle()
+  assert.deepEqual(events, [])
+  api().setField("enableGlobally", true)
+  api().confirm()
+  await settle()
+  assert.equal(find("a").enableGlobally, false)
+  assert.equal(find("b").enableGlobally, true)
+  assert.equal(api().enableGlobally, true)
+  assert.deepEqual(settings.persisted().profiles[profileKey].state, {
+    other: true,
+  })
+  api().setField("enableGlobally", false)
+  await settle()
+  assert.equal(api().state, "idle")
+  assert.equal(find("b").enableGlobally, false)
+})
+
+test("quick-select tracks current settings while rename, duplicate and group deletion stay scoped", async (t) => {
+  const { api, settings, find } = await editor(t, { deleteByValueId: true })
+  assert.deepEqual(api().groupOptions, ["", "Apps", "Tools"])
+  assert.deepEqual(api().valueIdOptions, ["", "channel", "version"])
+  api().setField("valueId", "channel")
+  await settle()
+  settings.actions.createLaunchOption(
+    launchOptionFactory({ id: "late", valueId: "channel", group: "Games" }),
+  )
+  await settle()
+  assert.deepEqual(api().groupOptions, ["", "Apps", "Games", "Tools"])
+  assert.deepEqual(api().valueIdOptions, ["", "channel"])
+  assert.deepEqual(api().syncedLaunchOptionIds, ["a", "b", "c"])
+  api().duplicateValue("b")
+  api().setField("group", "New")
+  await settle()
+  assert.equal(api().siblings.length, 4)
+  assert.ok(api().siblings.every((item) => item.group === "New"))
+  assert.equal(find("other").group, "Apps")
+  assert.equal(find("late").group, "Games")
+  api().requestDelete()
+  await settle()
+  assert.equal(api().state, "confirmingDelete")
+  assert.equal(api().pendingConfirmation.type, "delete")
+  assert.equal(api().pendingConfirmation.deleteGroup, true)
+  assert.equal(api().pendingConfirmation.ids.length, 4)
+  api().cancel()
+  await settle()
+  assert.ok(find("a"))
+  api().requestDelete()
+  api().confirm()
+  await settle()
+  assert.equal(api().data, undefined)
+  assert.deepEqual(
+    settings.persisted().launchOptions.map((item) => item.id),
+    ["late", "other"],
+  )
+  assert.deepEqual(settings.persisted().profiles[profileKey].state, {
+    other: true,
+  })
+})
+
+test("priority keeps a partial minus, resets on blur, and follows external edits", async (t) => {
+  const { api, settings, find } = await editor(t)
+  assert.equal(api().priorityInput, "4")
+  api().setPriorityInput("-")
+  await settle()
+  assert.equal(api().priorityInput, "-")
+  assert.equal(find("a").priority, 4)
+  api().blurPriority()
+  await settle()
+  assert.equal(api().priorityInput, "")
+  assert.equal(find("b").priority, 0)
+  api().setPriorityInput("bad")
+  api().blurPriority()
+  await settle()
+  assert.equal(api().priorityInput, "")
+  api().setPriorityInput("-2")
+  await settle()
+  assert.equal(find("b").priority, -2)
+  api().setPriorityInput("-")
+  await settle()
+  settings.actions.updateLaunchOption(find("a"), "priority", 9)
+  await settle()
+  assert.equal(api().priorityInput, "9")
+})
+
+test("dropdown uses reverse display order, unique copies, fallback and bounded moves", async (t) => {
+  const { api, events, find } = await editor(t)
+  const ids = () => api().siblings.map((item) => item.id)
+  assert.deepEqual(ids(), ["c", "b", "a"])
+  api().moveValue("c", -1)
+  api().moveValue("a", 1)
+  api().moveValue("other", 1)
+  api().duplicateValue("other")
+  api().requestDeleteValue("other")
+  await settle()
+  assert.deepEqual(events, [])
+  api().moveValue("c", 1)
+  api().setFallback("a", true)
+  await settle()
+  assert.deepEqual(ids(), ["b", "c", "a"])
+  assert.equal(find("a").fallbackValue, true)
+  assert.equal(find("b").fallbackValue, false)
+  api().duplicateValue("b")
+  api().duplicateValue("b")
+  await settle()
+  assert.equal(new Set(ids()).size, 5)
+  assert.deepEqual(
+    api()
+      .siblings.slice(-2)
+      .map((item) => item.valueName),
+    ["--second (Copy)", "--second (Copy 2)"],
+  )
+})
+
+test("deleting the active dropdown value retargets fallback, then first remaining, then closes", async (t) => {
+  let closed = 0
+  const { api, find } = await editor(t, { onDelete: () => closed++ })
+  api().requestDeleteValue("a")
+  await settle()
+  assert.equal(api().state, "confirmingDeleteValue")
+  assert.equal(api().pendingConfirmation.type, "deleteValue")
+  api().cancel()
+  await settle()
+  assert.ok(find("a"))
+  api().requestDeleteValue("a")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeId, "b")
+  assert.equal(api().priorityInput, "")
+  api().requestDeleteValue("b")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeId, "c")
+  assert.equal(closed, 0)
+  api().requestDeleteValue("c")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeId, undefined)
+  assert.equal(closed, 1)
+  assert.ok(find("other"))
+})
+
+test("external removal dismisses a stale value confirmation and stopping unsubscribes", async (t) => {
+  const { api, settings, actor } = await editor(t)
+  api().requestDeleteValue("c")
+  await settle()
+  settings.actions.deleteLaunchOption("c")
+  await settle()
+  assert.equal(api().state, "idle")
+  assert.equal(api().pendingConfirmation, null)
+  actor.stop()
+  settings.actions.deleteLaunchOption("a")
+  await settle()
+  assert.equal(api().activeId, "a")
+})
+
+test("concurrent removal cannot redirect confirmation to the replacement sibling", async (t) => {
+  const { api, settings, find } = await editor(t, { deleteByValueId: true })
+  api().setField("enableGlobally", true)
+  await settle()
+  settings.actions.deleteLaunchOption("a")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeId, "b")
+  assert.equal(find("b").enableGlobally, false)
+  api().requestDelete()
+  await settle()
+  settings.actions.deleteLaunchOption("b")
+  api().confirm()
+  await settle()
+  assert.equal(api().activeId, "c")
+  assert.equal(api().pendingConfirmation, null)
+  assert.ok(find("other"))
+})
+
+test("a standalone option stays independent after joining an existing value ID", async (t) => {
+  const { api, find, events } = await editor(t, { deleteByValueId: true }, [
+    { id: "a" },
+    { id: "b", name: "Existing", valueId: "version" },
+  ])
+  api().setField("id", "b")
+  api().setField("priority", Infinity)
+  api().setField("fallbackValue", true)
+  await settle()
+  assert.deepEqual(events, [])
+  api().setField("valueId", "version")
+  api().setField("name", "Independent")
+  api().requestDelete()
+  await settle()
+  assert.equal(api().pendingConfirmation.deleteGroup, false)
+  assert.deepEqual(api().pendingConfirmation.ids, ["a"])
+  api().confirm()
+  await settle()
+  assert.equal(find("a"), undefined)
+  assert.equal(find("b").name, "Existing")
+})
+
+test("duplicate create IDs and missing edit targets cannot overwrite another option", async (t) => {
+  const { api, settings, events, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { id: "a" },
+  })
+  api().submit()
+  await settle()
+  assert.equal(notifications[0].tone, "error")
+  const missing = startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId: "gone",
+  })
+  missing.api().requestDelete()
+  missing.api().setField("enableGlobally", true)
+  missing.api().confirm()
+  await settle()
+  assert.equal(missing.api().state, "idle")
+  assert.equal(missing.api().canDelete, false)
+  assert.deepEqual(events, [])
+})
+
+test("individual edit saves only this option and rejects dropdown actions", async (t) => {
+  const { api, find } = await editor(t, {
+    commonOnly: false,
+    syncCommonFields: false,
+  })
+  assert.equal(api().hidePerValue, false)
+  api().setField("name", "One")
+  api().setField("on", "--one")
+  api().duplicateValue("b")
+  api().requestDeleteValue("b")
+  await settle()
+  assert.equal(find("a").on, "--one")
+  assert.equal(find("b").name, "Version")
+  assert.equal(api().state, "idle")
+  api().requestDelete()
+  api().confirm()
+  await settle()
+  assert.equal(api().data, undefined)
+  assert.ok(find("b"))
+})
+
+test("failed create keeps the draft for retry, failed live writes roll back and notify", async (t) => {
+  const { api, settings, platform, notifications } = await editor(t, {
+    mode: "create",
+  })
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    throw new Error("disk full")
+  }
+  api().setField("name", "Retry")
+  api().submit()
+  await settle()
+  assert.equal(api().data.name, "Retry")
+  assert.equal(api().submitting, false)
+  assert.equal(notifications[0].tone, "error")
+  assert.equal(notifications[0].body, "disk full")
+  const edit = startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId: "a",
+    onNotify: (n) => notifications.push(n),
+  })
+  edit.api().setField("name", "Unsaved")
+  await settle()
+  assert.equal(edit.api().data.name, "Version")
+  edit.api().requestDeleteValue("a")
+  edit.api().confirm()
+  await settle()
+  assert.equal(edit.api().activeId, "a")
+  assert.deepEqual(
+    notifications.map((n) => n.tone),
+    ["error", "error", "error"],
+  )
+  platform.saveSettings = save
+  api().submit()
+  await settle()
+  assert.equal(settings.persisted().launchOptions[0].name, "Retry")
+  assert.equal(notifications.at(-1).tone, "success")
+})
