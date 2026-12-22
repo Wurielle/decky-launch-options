@@ -535,3 +535,67 @@ test("unloading stops the API and refuses late requests", async () => {
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(answered, false)
 })
+
+test("applyLaunchOptions handles synchronous cached Steam details and unregisters", async () => {
+  withApiOptions()
+  let unregistrations = 0
+  SteamClient.Apps.RegisterForAppDetails = (_appid, callback) => {
+    callback({ strLaunchOptions: "-novid" })
+    return {
+      unregister() {
+        unregistrations++
+      },
+    }
+  }
+  const onResult = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(onResult.ok, true)
+  assert.equal(onResult.managed, true)
+  assert.equal(fixture.live, info.COMMAND)
+  await Promise.resolve()
+  assert.equal(unregistrations, 2)
+
+  fixture.prefs.autoManageLaunchOptions = false
+  const offResult = await request(setEvent, {
+    appid: 400,
+    state: { fsr: true },
+  })
+  assert.equal(offResult.ok, true)
+  assert.equal(offResult.managed, false)
+  await Promise.resolve()
+  assert.equal(unregistrations, 4)
+})
+
+test("a stalled Steam details callback in applyLaunchOptions times out without wedging the queue", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  withApiOptions()
+  let calls = 0
+  let unsubscribed = false
+  let secondSubscribeReady
+  const secondSubscribed = new Promise((resolve) => {
+    secondSubscribeReady = resolve
+  })
+  const originalRegister = SteamClient.Apps.RegisterForAppDetails
+  SteamClient.Apps.RegisterForAppDetails = (appid, callback) => {
+    calls++
+    if (calls === 1) return originalRegister(appid, callback)
+    secondSubscribeReady()
+    return {
+      unregister() {
+        unsubscribed = true
+      },
+    }
+  }
+  const setPromise = request(setEvent, { appid: 620, state: { fsr: true } })
+  const getAllPromise = request(getAllEvent)
+  await secondSubscribed
+  t.mock.timers.tick(5000)
+  const [setResult, getAllResult] = await Promise.all([
+    setPromise,
+    getAllPromise,
+  ])
+  assert.equal(setResult.ok, true)
+  assert.equal(setResult.managed, false)
+  assert.equal(unsubscribed, true)
+  assert.equal(getAllResult.ok, true)
+  assert.deepEqual(ids(getAllResult), ["fsr", "hud", "low", "high"])
+})

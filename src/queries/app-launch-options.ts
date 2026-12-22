@@ -151,48 +151,67 @@ export async function applyLaunchOptions(
 
   const [partialContext, hasShellScript] = await Promise.all([
     new Promise<PartialSetDloLaunchOptionsContext | null>((resolve) => {
-      const resolveLaunchOptions = (currentLaunchOptions: string) => {
-        resolve(getDloLaunchOptionsContext(currentLaunchOptions, data.command))
+      let registration: { unregister(): void } | undefined
+      let finished = false
+      const finish = (value: PartialSetDloLaunchOptionsContext | null) => {
+        if (finished) return
+        finished = true
+        clearTimeout(timeout)
+        // RegisterForAppDetails can deliver cached details synchronously.
+        queueMicrotask(() => registration?.unregister())
+        resolve(value)
       }
+      const timeout = setTimeout(() => finish(null), 5000)
 
-      const { unregister } = SteamClient.Apps.RegisterForAppDetails(
-        data.appid,
-        (details: AppDetails) => {
-          const appDetails = details as AppDetails & {
-            strLaunchOptions?: string
-            strShortcutExe?: unknown
-          }
-          const currentLaunchOptions = appDetails.strLaunchOptions ?? ""
-          const isNonSteamApp = typeof appDetails.strShortcutExe !== "undefined"
-          const shouldAutoManage = isNonSteamApp
-            ? settingsStore.state.autoManageNonSteamLaunchOptions
-            : settingsStore.state.autoManageLaunchOptions
+      try {
+        registration = SteamClient.Apps.RegisterForAppDetails(
+          data.appid,
+          (details: AppDetails) => {
+            if (finished) return
+            const appDetails = details as AppDetails & {
+              strLaunchOptions?: string
+              strShortcutExe?: unknown
+            }
+            const currentLaunchOptions = appDetails.strLaunchOptions ?? ""
+            const isNonSteamApp =
+              typeof appDetails.strShortcutExe !== "undefined"
+            const shouldAutoManage = isNonSteamApp
+              ? settingsStore.state.autoManageNonSteamLaunchOptions
+              : settingsStore.state.autoManageLaunchOptions
 
-          if (!shouldAutoManage) {
-            resolve(null)
-            unregister()
-            return
-          }
+            if (!shouldAutoManage) {
+              finish(null)
+              return
+            }
 
-          if (isNonSteamApp) {
-            get_shortcut_launch_options(String(data.appid)).then(
-              (launchOptions) => {
-                if (launchOptions === null) {
-                  resolve(null)
-                  return
-                }
+            if (isNonSteamApp) {
+              finished = true
+              clearTimeout(timeout)
+              queueMicrotask(() => registration?.unregister())
+              get_shortcut_launch_options(String(data.appid)).then(
+                (launchOptions) => {
+                  if (launchOptions === null) {
+                    resolve(null)
+                    return
+                  }
 
-                resolveLaunchOptions(launchOptions)
-              },
-              () => resolve(null),
+                  resolve(
+                    getDloLaunchOptionsContext(launchOptions, data.command),
+                  )
+                },
+                () => resolve(null),
+              )
+              return
+            }
+
+            finish(
+              getDloLaunchOptionsContext(currentLaunchOptions, data.command),
             )
-          } else {
-            resolveLaunchOptions(currentLaunchOptions)
-          }
-
-          unregister()
-        },
-      )
+          },
+        )
+      } catch {
+        finish(null)
+      }
     }),
     has_shell_script(),
   ])
