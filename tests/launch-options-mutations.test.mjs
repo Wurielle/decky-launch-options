@@ -709,6 +709,7 @@ test("an edit while a shortcut original is being saved survives automatic apply"
   fixture.release()
   assert.equal(await applying, "unconfirmed")
   assert.equal(fixture.live, "--newer")
+  assert.equal(fixture.settings.profiles[1], undefined)
   assert.deepEqual(fixture.writes, [])
 })
 
@@ -778,12 +779,18 @@ test("Set fails if Steam cannot verify the command after a refused write", async
   const result = await setting
   assert.equal(result.ok, false)
   assert.match(result.error, /could not verify launch options/)
+  assert.equal(result.settingsSaved, true)
+  assert.equal(result.managed, null)
+  assert.equal(result.appid, 620)
+  assert.ok(ids(result).includes("fsr"))
+  assert.equal(fixture.settings.profiles[620].state.fsr, true)
   assert.deepEqual(fixture.writes, [])
 })
 
 test("Set checks the live command when Steam misses its write acknowledgement", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   withApiOptions()
+  fixture.live = "--before"
   let wrote
   const written = new Promise((resolve) => {
     wrote = resolve
@@ -798,6 +805,7 @@ test("Set checks the live command when Steam misses its write acknowledgement", 
   const result = await setting
   assert.equal(result.ok, true)
   assert.equal(result.managed, true)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
 })
 
 test("auto-apply preserves DLO invocations in inline shell wrappers and the prior original", async () => {
@@ -808,6 +816,8 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   }
   for (const wrapper of [
     `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'env -u LD_PRELOAD ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec /usr/bin/env -i --unset LD_PRELOAD -C /tmp -- ~/.dlo/run "$@"' -- %command%`,
     `/bin/sh -c 'prepare && exec "/home/deck/.dlo/run" "$@"' -- %command%`,
     `bash -lc 'echo ready; ~/.dlo/run /bin/wrapper "$@"' -- %command%`,
     `sh -c 'echo "$1"; shift; exec ~/.dlo/run "$@"' -- ready %command%`,
@@ -844,6 +854,7 @@ test("path mentions and lookalike executables are not managed commands", async (
     "echo ~/.dlo/run&&wrapper %command%",
     `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run' && %command%`,
+    `bash -c 'env -u LD_PRELOAD echo ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run "$1"; exec "$@"' -- %command%`,
   ]) {
     fixture.live = command
@@ -857,4 +868,62 @@ test("path mentions and lookalike executables are not managed commands", async (
     assert.equal(fixture.settings.profiles[620].originalLaunchOptions, command)
     assert.equal(fixture.live, info.COMMAND)
   }
+})
+
+test("Get and Get All exclude pending UI edits even if the save later fails", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  fixture.platform.saveSettings = () => gate.promise
+  const editing = settings.update((draft) => {
+    draft.launchOptions.push({ id: "pending", enableGlobally: true })
+  })
+  const failed = assert.rejects(editing, /rejected/)
+  const all = await request(getAllEvent)
+  const app = await request(getEvent, { appid: 620 })
+  gate.reject(Error("rejected"))
+  await failed
+  assert.deepEqual(ids(all), ["fsr", "hud", "low", "high"])
+  assert.deepEqual(ids(app), ["hud", "low"])
+})
+
+test("Set reports the confirmed selection while another UI edit is queued", async () => {
+  withApiOptions()
+  fixture.prefs.autoManageByScope.steam = false
+  const { settingsService: settings } = fixture.services
+  const save = fixture.platform.saveSettings
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  fixture.platform.saveSettings = async (data) => {
+    if (data.profiles[620].state.hud === false) await second.promise
+    started.resolve()
+    await release.promise
+    await save(data)
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await started.promise
+  settings.actions.setAppLaunchOptionState("620", "hud", false)
+  release.resolve()
+  const result = await setting
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
+  second.resolve()
+  await settings.flush()
+  assert.deepEqual(ids(await request(getEvent, { appid: 620 })), ["fsr", "low"])
+})
+
+test("a stalled history backup does not block Set or the next unrelated Get", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const backup = Promise.withResolvers()
+  fixture.platform.saveBackup = () => backup.promise
+  const [set, get] = await Promise.all([
+    request(setEvent, { appid: 620, state: { fsr: true } }),
+    request(getEvent, { appid: 400 }),
+  ])
+  assert.equal(set.managed, true)
+  assert.equal(get.ok, true)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
+  backup.resolve()
 })

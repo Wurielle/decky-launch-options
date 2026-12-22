@@ -53,6 +53,28 @@ function shellClauses(command: string): string[][] {
   return clauses
 }
 
+// Skip command prefixes without mistaking an env flag or its operand for
+// the executable. Stop at the first real command, including echo or printf.
+function inlineExecutable(words: string[]) {
+  let index = 0
+  while (index < words.length) {
+    const word = words[index]
+    if (/^(?:exec|command|--)$|^[A-Za-z_]\w*=/.test(word)) {
+      index++
+      continue
+    }
+    if (!/(?:^|\/)env$/.test(word)) break
+    index++
+    while (words[index]?.startsWith("-")) {
+      const flag = words[index++]
+      if (flag === "--") break
+      if (/^(?:-[uCaS]|--unset|--chdir|--argv0|--split-string)$/.test(flag))
+        index++
+    }
+  }
+  return index
+}
+
 export function appLaunchOptionsIncludesSupportedDloCommand(
   appLaunchOptions: string,
   info: DloCommandInfo,
@@ -78,11 +100,8 @@ export function appLaunchOptionsIncludesSupportedDloCommand(
       )
         return false
       return shellClauses(script).some((parts) => {
-        const executable = parts.findIndex(
-          (part) => !/^(?:exec$|env$|command$|--$|[A-Za-z_]\w*=)/.test(part),
-        )
+        const executable = inlineExecutable(parts)
         return (
-          executable >= 0 &&
           isLauncher(parts[executable]) &&
           parts
             .slice(executable + 1)
@@ -175,15 +194,18 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     command: string,
     isEligible: () => boolean,
   ) {
-    return updateAppLaunchOptions(Number(appId), (current) => {
+    let attempted = false
+    const confirmed = await updateAppLaunchOptions(Number(appId), (current) => {
       if (
         !launchOptionsLifecycle.active ||
         current !== expected ||
         !isEligible()
       )
         return
+      attempted = true
       return command
     })
+    return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
 
   subscribeApp(

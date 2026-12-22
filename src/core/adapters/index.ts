@@ -70,13 +70,13 @@ export interface StoreAdapter {
   ): () => void
   writeAppCommand(appId: string, command: string): Promise<void>
 
-  // Stores with live subscriptions can compare and write atomically.
+  // False means no write was issued. An unconfirmed write may have landed.
   writeAppCommandIfCurrent?(
     appId: string,
     expected: string,
     command: string,
     isEligible: () => boolean,
-  ): Promise<boolean>
+  ): Promise<boolean | "unconfirmed">
 
   listApps?(): Promise<StoreAppSummary[]>
   searchApps?(query: string): Promise<StoreAppSummary[]>

@@ -460,8 +460,20 @@ type AppLaunchOptionsResult =
         // launch options currently active for this app
         launchOptions: LaunchOption[]
     }
-    | { ok: false, error: string }
+    | { ok: false, error: string, settingsSaved?: false }
+    | {
+        ok: false
+        error: string
+        settingsSaved: true
+        appid: number
+        managed: null
+        launchOptions: LaunchOption[]
+    }
 ```
+
+Results reflect saved settings. If Set saves the selection but cannot confirm the Steam command, the result includes
+`settingsSaved: true` and `managed: null`. The selection may already affect launches. Read the app again to check
+Steam's status before retrying.
 
 To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
 `dlo-get-launch-options` with `onResult`:

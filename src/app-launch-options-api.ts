@@ -49,7 +49,15 @@ export type AppLaunchOptionsResult =
       /** Launch options currently active for this app. */
       launchOptions: LaunchOption[]
     }
-  | { ok: false; error: string }
+  | { ok: false; error: string; settingsSaved?: false }
+  | {
+      ok: false
+      error: string
+      settingsSaved: true
+      appid: number
+      managed: null
+      launchOptions: LaunchOption[]
+    }
 
 const fail = (error: string): { ok: false; error: string } => ({
   ok: false,
@@ -125,6 +133,11 @@ async function handleAppRequest(
   let settings = await settingsService.load()
   let managed = appLaunchOptionsIncludesSupportedDloCommand(current, info)
 
+  const activeOptions = () =>
+    settings.launchOptions
+      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
+      .map(serializeLaunchOption)
+
   if (write) {
     const state = request!.state!
     const unknown = Object.keys(state).filter(
@@ -137,7 +150,7 @@ async function handleAppRequest(
 
     // Same reducer as the app page's toggles, so groups and global options
     // keep their usual rules.
-    await settingsService.update((draft) => {
+    settings = await settingsService.update((draft) => {
       const { setAppLaunchOptionState } = createProfileActions(
         () => draft,
         (recipe) => recipe(draft),
@@ -145,29 +158,38 @@ async function handleAppRequest(
       for (const [id, enabled] of Object.entries(state))
         setAppLaunchOptionState(profileKey, id, enabled)
     })
-    settings = settingsService.store.state
 
     // Options only take effect through DLO's command. Install it the way a
     // visit to the app's page does, so auto-manage settings still apply.
-    const context = await launchOptionsSyncService.autoApplyIfEligible(
-      String(appid),
-    )
-    if (context === "unconfirmed") {
-      const live = await readAppLaunchOptions(appid)
-      if (live === undefined)
-        return fail(`could not verify launch options for app ${appid}`)
-      managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
-    } else if (context)
-      managed = context.launcherReady && launchOptionsLifecycle.active
+    try {
+      const context = await launchOptionsSyncService.autoApplyIfEligible(
+        String(appid),
+      )
+      if (context === "unconfirmed") {
+        const live = await readAppLaunchOptions(appid)
+        if (live === undefined)
+          throw new Error(`could not verify launch options for app ${appid}`)
+        managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
+      } else if (context)
+        managed = context.launcherReady && launchOptionsLifecycle.active
+    } catch (error) {
+      // Keep the v1 error shape while identifying a committed selection.
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        settingsSaved: true,
+        appid,
+        managed: null,
+        launchOptions: activeOptions(),
+      }
+    }
   }
 
   return {
     ok: true,
     appid,
     managed,
-    launchOptions: settings.launchOptions
-      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
-      .map(serializeLaunchOption),
+    launchOptions: activeOptions(),
   }
 }
 

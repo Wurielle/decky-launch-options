@@ -262,3 +262,136 @@ test("a missing launcher restores the saved command only for a managed app", asy
   await sync.autoApplyIfEligible(appId)
   assert.equal(store.command, "--custom")
 })
+
+test("a rejected edit is removed before queued independent changes are saved", async (t) => {
+  const { platform, settings } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const writes = []
+  platform.saveSettings = async (data) => {
+    writes.push(data)
+    if (writes.length === 1) throw Error("rejected")
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "rejected command")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  settings.actions.setAppOverrideCommand(profileKey, "keep")
+  settings.actions.setAppDisableAutoManageLaunchOptions(profileKey, true)
+  assert.equal(settings.actions.getAppOverrideCommand(profileKey), "keep")
+  await Promise.all([failed, settings.flush()])
+  assert.equal(writes.length, 3)
+  for (const snapshot of writes.slice(1))
+    assert.equal(snapshot.profiles[profileKey].originalLaunchOptions, "")
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "keep")
+  assert.equal(
+    platform.data.profiles[profileKey].disableAutoManageLaunchOptions,
+    true,
+  )
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.match(settings.saveError.state.message, /rejected/)
+})
+
+test("dismount retires queued saves even when the previous RPC resolves after a reload", async (t) => {
+  const { settings, platform } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  platform.saveSettings = async (data) => {
+    await save(data)
+    started.resolve()
+    await finish.promise
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "first")
+  await started.promise
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "queued")
+  const retired = assert.rejects(settings.flush(), /disposed/)
+  settings.dispose()
+  platform.saveSettings = save
+  const replacement = createSettingsService(platform)
+  t.after(() => replacement.dispose())
+  await replacement.load()
+  replacement.actions.setAppOverrideCommand(profileKey, "new owner")
+  await replacement.flush()
+  finish.resolve()
+  await retired
+  await assert.rejects(
+    settings.update(() => {}),
+    /disposed/,
+  )
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "first",
+  )
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "new owner")
+})
+
+test("Revert cannot report success before an overlapping Apply finishes", async (t) => {
+  const { settings, platform, store, sync, preferences, events } = setup(t)
+  preferences.setState((s) => {
+    s.autoManageByScope.games = false
+  })
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    started.resolve()
+    await finish.promise
+    await save(data)
+  }
+  store.writeAppCommandIfCurrent = async (id, expected, next, allowed) => {
+    if (store.command !== expected || !allowed()) return false
+    await store.writeAppCommand(id, next)
+    return true
+  }
+  const snapshot = store.snapshot()
+  const applying = sync.applyManagedCommand(snapshot)
+  await started.promise
+  const reverting = assert.rejects(sync.revertToOriginal(snapshot), /changed/)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(events, ["backup"])
+  finish.resolve()
+  await Promise.all([applying, reverting])
+  assert.equal(store.command, "launcher")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  await sync.revertToOriginal(store.snapshot())
+  assert.equal(store.command, "--custom")
+})
+
+test("an older Apply snapshot cannot replace the original of a newer installation", async (t) => {
+  const { sync, store, platform } = setup(t)
+  const stale = store.snapshot()
+  store.command = "--updated"
+  const current = sync.applyManagedCommand(store.snapshot())
+  const outdated = assert.rejects(sync.applyManagedCommand(stale), /changed/)
+  await Promise.all([current, outdated])
+  assert.equal(store.command, "launcher")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--updated",
+  )
+  assert.deepEqual(
+    platform.backups.map((b) => b.command),
+    ["--updated"],
+  )
+})
+
+test("a refused Apply restores the previous original while retaining intervening edits", async (t) => {
+  const { sync, store, settings, platform } = setup(t)
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--before")
+  await settings.flush()
+  store.writeAppCommandIfCurrent = async () => {
+    settings.actions.setAppOverrideCommand(profileKey, "keep me")
+    return false
+  }
+  assert.equal(await sync.autoApplyIfEligible(appId), "unconfirmed")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--before",
+  )
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "keep me")
+})

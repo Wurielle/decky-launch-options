@@ -29,57 +29,91 @@ export function createSettingsService(
   const persisted = () => queryClient.getQueryData<Settings>(settingsKey)
   const store = new Store<Settings>(persisted() ?? normalizeSettings())
   const saveError = new Store<Error | null>(null)
-  let pending = 0
-  let lastSave = Promise.resolve()
+  let disposed = false
+  const pending: Array<(base: Settings) => Settings> = []
+  let lastSave: Promise<Settings | void> = Promise.resolve()
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (
       event.type !== "updated" ||
       event.action.type !== "success" ||
       event.query.queryKey[0] !== settingsKey[0] ||
-      pending
+      pending.length
     )
       return
     const saved = persisted()
     if (saved) store.setState(() => saved)
   })
 
-  async function load() {
-    await queryClient.fetchQuery(settingsQuery)
-    return store.state
+  // Consumers outside the editor (including the public API) need the data
+  // the launcher can actually read, even while the UI shows pending edits.
+  function load() {
+    return queryClient.fetchQuery(settingsQuery)
   }
 
-  // Edits are visible immediately, but the query cache only contains confirmed
-  // saves. Serialize whole-file writes so a slow save cannot undo a later edit.
-  function update(recipe: Parameters<SetSettings>[0]): Promise<void> {
+  function assertActive() {
+    if (disposed) throw new Error("Settings service has been disposed")
+  }
+
+  // Cache each optimistic result so normal saves never run a recipe twice.
+  // If a predecessor fails, replay just the remaining edits in order.
+  async function update(recipe: Parameters<SetSettings>[0]): Promise<Settings> {
+    assertActive()
     if (!persisted()) throw new Error("Settings have not loaded")
-    const next = produce(store.state, recipe)
-    if (next === store.state) return pending ? lastSave : Promise.resolve()
-    pending++
+    let next = produce(store.state, recipe)
+    if (next === store.state && !pending.length) return next
+    const previousError = saveError.state
+    let replayError: unknown
+    pending.push((base) => {
+      try {
+        next = produce(base, recipe)
+        replayError = undefined
+      } catch (error) {
+        // Reject this edit on its own turn without dropping independent edits.
+        replayError = error
+        next = base
+      }
+      return next
+    })
+
     const save = lastSave
       .catch(() => undefined)
       .then(async () => {
+        let failed = false
         try {
+          assertActive()
+          if (replayError) throw replayError
+          if (next === persisted()) return next
           await queryClient
             .getMutationCache()
             .build(queryClient, {
-              mutationFn: (settings: Settings) =>
-                platform.saveSettings(settings),
+              mutationFn: (settings: Settings) => {
+                // A paused mutation can resume after the plugin has dismounted.
+                assertActive()
+                return platform.saveSettings(settings)
+              },
             })
             .execute(next)
-          // An older external read must not overwrite this confirmed write.
           await queryClient.cancelQueries({ queryKey: settingsKey })
           queryClient.setQueryData(settingsKey, next)
-          saveError.setState(() => null)
+          if (saveError.state === previousError) saveError.setState(() => null)
+          return next
         } catch (error) {
+          failed = true
           saveError.setState(() =>
             error instanceof Error ? error : new Error(String(error)),
           )
           throw error
         } finally {
-          pending--
+          pending.shift()
           const saved = persisted()
-          if (!pending && saved) store.setState(() => saved)
+          if (saved && !disposed && (failed || !pending.length)) {
+            const visible = pending.reduce(
+              (base, replay) => replay(base),
+              saved,
+            )
+            store.setState(() => visible)
+          }
         }
       })
     lastSave = save
@@ -133,6 +167,8 @@ export function createSettingsService(
       await invalidateBackups(profileKey)
     },
     dispose() {
+      if (disposed) return
+      disposed = true
       stopWatching?.()
       unsubscribe()
     },
