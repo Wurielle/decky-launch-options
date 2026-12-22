@@ -14,7 +14,7 @@ const compile = (file) =>
   }).outputText
 const entrySource = compile(new URL("../src/index.tsx", import.meta.url))
 const utilitySource = compile(
-  new URL("../src/utils/app-launch-options.ts", import.meta.url),
+  new URL("../src/adapters/decky/steam.ts", import.meta.url),
 )
 const info = {
   COMMAND: "~/.dlo/run %command%",
@@ -125,14 +125,15 @@ function mount({
       getSettingsQueryOptions: { queryKey: "settings" },
       getInfoQueryOptions: { queryKey: "info" },
     },
-    "./utils": utilityExports,
-    "./api": { has_shell_script: () => shellReady },
+    "./adapters/decky": {
+      ...utilityExports,
+      storeAdapter: { isLauncherReady: () => shellReady },
+    },
     "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
       settingsStore: {
         state: {
-          autoManageLaunchOptions: false,
-          autoManageNonSteamLaunchOptions: false,
+          autoManageByScope: { steam: false, "steam-non-steam": false },
         },
       },
     },

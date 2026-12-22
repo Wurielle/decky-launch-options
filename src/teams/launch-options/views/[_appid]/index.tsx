@@ -1,4 +1,5 @@
-import { FileSelectionType, openFilePicker, toaster } from "@decky/api"
+import { platformAdapter, storeAdapter } from "../../../../adapters/decky"
+import { toaster } from "@decky/api"
 import {
   ButtonItem,
   ConfirmModal,
@@ -29,12 +30,9 @@ import {
 import { LaunchOption } from "../../../../shared"
 import { settingsStore } from "../../../../stores"
 import {
-  appLaunchOptionsIncludesSupportedDloCommand,
-  appLaunchOptionsIsDloCommand,
   countActiveLaunchOptions,
   HierarchicalLaunchOption,
   LaunchOptionScope,
-  setAppLaunchOptions,
   toHierarchicalLaunchOptions,
 } from "../../../../utils"
 import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
@@ -56,9 +54,6 @@ const tabCountStyle = {
   lineHeight: "18px",
 }
 
-const formatExecutablePath = (path: string) =>
-  /\s|'/.test(path) ? `'${path.split("'").join(`'"'"'`)}'` : path
-
 interface FocusTarget {
   id: string
   version: number
@@ -73,18 +68,18 @@ type GroupedLaunchOptions = Record<
 >
 
 export function AppLaunchOptionsPage() {
-  const { appid } = useParams<{ appid: string }>()
+  const { appid: routeAppId } = useParams<{ appid: string }>()
+  const appid = storeAdapter.toProfileKey(routeAppId)
   const [tab, setTab] = useState<string>("local")
-  const { currentLaunchOptions, loadedLaunchOptionsAppid, isNonSteamApp } =
-    useAppLaunchOptionsState(appid)
-  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
-  const autoManageLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageLaunchOptions,
+  const snapshot = useAppLaunchOptionsState(routeAppId)
+  const currentLaunchOptions = snapshot?.currentCommand ?? ""
+  const scope = storeAdapter.autoManageScopes.find(
+    (item) => item.id === snapshot?.autoManageScopeId,
   )
-  const autoManageNonSteamLaunchOptions = useStore(
+  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
+  const autoManageCurrentApp = useStore(
     settingsStore,
-    (state) => state.autoManageNonSteamLaunchOptions,
+    (state) => scope && state.autoManageByScope[scope.id],
   )
   const showCommands = useStore(settingsStore, (state) => state.showCommands)
   const launchOptionSort = useStore(
@@ -122,23 +117,16 @@ export function AppLaunchOptionsPage() {
   const setDloLaunchOptionsMutation = useSetDloLaunchOptionsMutation()
   const deleteOriginalLaunchOptionsBackupsMutation =
     useDeleteOriginalLaunchOptionsBackupsMutation()
-  const autoManageCurrentApp = isNonSteamApp
-    ? autoManageNonSteamLaunchOptions
-    : autoManageLaunchOptions
-  const appLaunchOptionsHasDloCommand = getInfoQuery.data
-    ? appLaunchOptionsIncludesSupportedDloCommand(
-        currentLaunchOptions,
-        getInfoQuery.data,
-      )
-    : true
-  const showInactiveAutoManageWarning =
-    (!autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid)) &&
-    !appLaunchOptionsHasDloCommand
   const canManuallyChangeAppLaunchOptions =
-    !autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid)
+    !!snapshot?.isAuthoritative &&
+    (!autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid))
+  const inactiveScope =
+    canManuallyChangeAppLaunchOptions &&
+    snapshot?.status === "unmanaged" &&
+    scope
   const showResetAppLaunchOptions =
     !getAppOriginalLaunchOptions(appid).trim() &&
-    appLaunchOptionsIsDloCommand(currentLaunchOptions, getInfoQuery.data)
+    snapshot?.isExactManagedCommand
   const globalValueIds = useMemo(() => {
     const valueIds = new Set<string>()
     settings.launchOptions.forEach((item) => {
@@ -395,26 +383,10 @@ export function AppLaunchOptionsPage() {
     [deleteLaunchOption, deleteLaunchOptionsByValueId, settings.launchOptions],
   )
   const browseForOverrideCommand = useCallback(async () => {
-    const userHomePath = getInfoQuery.data?.DECKY_USER_HOME
-    if (!userHomePath) return
-
-    try {
-      const result = await openFilePicker(
-        FileSelectionType.FILE,
-        userHomePath,
-        true,
-        true,
-        undefined,
-        undefined,
-        false,
-        true,
-      )
-      const path = result.realpath || result.path
-      if (path) setAppOverrideCommand(appid, formatExecutablePath(path))
-    } catch {
-      // Closing the file picker rejects its promise.
-    }
-  }, [appid, getInfoQuery.data?.DECKY_USER_HOME, setAppOverrideCommand])
+    const path = await platformAdapter.pickFile()
+    if (path)
+      setAppOverrideCommand(appid, platformAdapter.formatExecutablePath(path))
+  }, [appid, setAppOverrideCommand])
   const handleShowTab = useCallback((nextTab: string) => {
     setFocusTarget(null)
     setTab(nextTab)
@@ -458,9 +430,9 @@ export function AppLaunchOptionsPage() {
                     label={'Disable "Auto-manage Launch Options" for this app'}
                     bottomSeparator={"none"}
                   />
-                  {loadedLaunchOptionsAppid === appid &&
-                    getInfoQuery.data &&
-                    !appLaunchOptionsHasDloCommand && (
+                  {snapshot?.isAuthoritative &&
+                    snapshot.status === "unmanaged" &&
+                    getInfoQuery.data && (
                       <ButtonItem
                         label={"Apply DLO command for this app"}
                         description={
@@ -485,7 +457,7 @@ export function AppLaunchOptionsPage() {
 
                           setDloLaunchOptionsMutation.mutate(
                             {
-                              appid: Number(appid),
+                              appid: Number(routeAppId),
                               currentLaunchOptions,
                               command: info.COMMAND,
                             },
@@ -545,9 +517,9 @@ export function AppLaunchOptionsPage() {
                       }
                       indentLevel={1}
                       disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={() => {
-                        setAppLaunchOptions(
-                          Number(appid),
+                      onClick={async () => {
+                        await storeAdapter.writeAppCommand(
+                          routeAppId,
                           getAppOriginalLaunchOptions(appid),
                         )
                         setAppOriginalLaunchOptions(appid, "")
@@ -583,8 +555,8 @@ export function AppLaunchOptionsPage() {
                       }
                       indentLevel={1}
                       disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={() => {
-                        setAppLaunchOptions(Number(appid), "")
+                      onClick={async () => {
+                        await storeAdapter.writeAppCommand(routeAppId, "")
                         setAppOriginalLaunchOptions(appid, "")
                         toaster.toast({
                           title: "App launch options reset",
@@ -670,8 +642,10 @@ export function AppLaunchOptionsPage() {
                   key={`local-${focusTarget?.version ?? 0}`}
                   style={{ height: "100%" }}
                 >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
+                  {inactiveScope && (
+                    <InactiveAutoManageWarning
+                      scopeLabel={inactiveScope.label}
+                    />
                   )}
                   <AddLaunchOptionRow onAdd={showCreateLaunchOptionFormModal} />
                   <Field
@@ -724,8 +698,10 @@ export function AppLaunchOptionsPage() {
                   key={`global-${focusTarget?.version ?? 0}`}
                   style={{ height: "100%" }}
                 >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
+                  {inactiveScope && (
+                    <InactiveAutoManageWarning
+                      scopeLabel={inactiveScope.label}
+                    />
                   )}
                   <AddLaunchOptionRow onAdd={showCreateLaunchOptionFormModal} />
                   {renderLaunchOptionItems({
@@ -763,8 +739,10 @@ export function AppLaunchOptionsPage() {
                   key={`group-${group}-${focusTarget?.version ?? 0}`}
                   style={{ height: "100%" }}
                 >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
+                  {inactiveScope && (
+                    <InactiveAutoManageWarning
+                      scopeLabel={inactiveScope.label}
+                    />
                   )}
                   <AddLaunchOptionRow
                     onAdd={showCreateLaunchOptionFormModal}

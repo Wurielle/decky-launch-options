@@ -8,7 +8,7 @@ import { toaster } from "@decky/api"
 import { useLayoutEffect, useRef } from "react"
 import { useGetInfoQuery } from "../query"
 import { routes } from "../shared"
-import { copyTextToClipboard } from "../utils"
+import { platformAdapter } from "../adapters/decky"
 import { DeveloperOptions } from "./developer-options"
 import { PluginSettings } from "./plugin-settings"
 
@@ -78,7 +78,7 @@ export function Content() {
               const command = getInfoQuery.data?.COMMAND
               if (!command) return
 
-              copyTextToClipboard(command).then(
+              platformAdapter.copyToClipboard(command).then(
                 () => {
                   toaster.toast({
                     title: "Copied to clipboard",

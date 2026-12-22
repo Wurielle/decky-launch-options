@@ -4,14 +4,14 @@ import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
-} from "../src/utils/app-launch-options.ts"
+} from "../src/adapters/decky/steam.ts"
 
 const info = {
   COMMAND: "~/.dlo/run %command%",
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",
   FULL_SH_COMMAND_PATH: "/home/deck/.dlo/run",
 }
-const autoManage = { steam: true, nonSteam: true }
+const autoManage = { steam: true, "steam-non-steam": true }
 const profile = (originalLaunchOptions = "") => ({
   state: {},
   originalLaunchOptions,
@@ -88,7 +88,7 @@ test("reload resumes manual shortcut Apply even with auto-management disabled", 
     1,
     profile("--original"),
     info,
-    { steam: false, nonSteam: false },
+    { steam: false, "steam-non-steam": false },
     restored,
   )
   assert.equal(apps.get(1).strShortcutLaunchOptions, info.COMMAND)
@@ -108,7 +108,7 @@ test("reload resumes manual Apply with empty original arguments and a per-app op
     1,
     saved,
     info,
-    { steam: false, nonSteam: false },
+    { steam: false, "steam-non-steam": false },
     restored,
   )
   assert.equal(apps.get(1).strShortcutLaunchOptions, command)
@@ -132,7 +132,7 @@ test("reload handoff cannot overwrite external edits or a changed saved original
       1,
       profile(changedProfile ? "--changed" : "--original"),
       info,
-      { steam: false, nonSteam: false },
+      { steam: false, "steam-non-steam": false },
       restored,
     )
     assert.equal(apps.get(1).strShortcutLaunchOptions, before)
@@ -197,11 +197,11 @@ test("startup respects Steam, shortcut and per-app auto-management opt-outs", as
   apps.set(2, { strShortcutExe: "/bin/game", strShortcutLaunchOptions: "" })
   await applyProfileLaunchOptions(1, profile(), info, {
     steam: false,
-    nonSteam: true,
+    "steam-non-steam": true,
   })
   await applyProfileLaunchOptions(2, profile(), info, {
     steam: true,
-    nonSteam: false,
+    "steam-non-steam": false,
   })
   await applyProfileLaunchOptions(
     1,

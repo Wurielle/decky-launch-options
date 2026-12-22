@@ -4,7 +4,7 @@ import {
   useDeleteOriginalLaunchOptionsBackupMutation,
   useGetOriginalLaunchOptionsBackupsQuery,
 } from "../../../query"
-import { copyTextToClipboard } from "../../../utils"
+import { platformAdapter } from "../../../adapters/decky"
 import { ActionMenuButton } from "../../../components/action-menu-button"
 
 interface LaunchOptionsBackupsModalProps {
@@ -78,7 +78,7 @@ export function LaunchOptionsBackupsModal({
               {
                 label: "Copy to clipboard",
                 onSelected: () => {
-                  copyTextToClipboard(backup.command).then(
+                  platformAdapter.copyToClipboard(backup.command).then(
                     () => {
                       toaster.toast({
                         title: "Copied to clipboard",

@@ -1,0 +1,58 @@
+import type { PlatformAdapter, PreferencesState } from "../../core/adapters"
+
+const key = "decky-launch-options-settings"
+
+type SavedPreferences = Partial<PreferencesState> & {
+  syncedAutoManageByScope?: Record<string, boolean>
+  autoManageLaunchOptions?: boolean
+  autoManageNonSteamLaunchOptions?: boolean
+  autoUpdateLaunchOptions?: boolean
+}
+
+export const preferences: PlatformAdapter["preferences"] = {
+  load() {
+    const raw = localStorage.getItem(key)
+    if (!raw) return {}
+    const {
+      autoManageLaunchOptions,
+      autoManageNonSteamLaunchOptions,
+      autoUpdateLaunchOptions,
+      autoManageByScope,
+      syncedAutoManageByScope,
+      ...other
+    }: SavedPreferences = JSON.parse(raw) ?? {}
+
+    // Older versions preserve unknown keys but only edit the legacy switches.
+    // Trust those edits if the scope still matches our last synchronized save.
+    const scopes = { ...autoManageByScope }
+    const legacy = {
+      steam: autoManageLaunchOptions ?? autoUpdateLaunchOptions,
+      "steam-non-steam": autoManageNonSteamLaunchOptions,
+    }
+    for (const [id, value] of Object.entries(legacy)) {
+      if (
+        typeof value === "boolean" &&
+        (scopes[id] == null || scopes[id] === syncedAutoManageByScope?.[id])
+      )
+        scopes[id] = value
+    }
+    return { ...other, autoManageByScope: scopes }
+  },
+  save(state) {
+    // Older plugin releases still read the individual switches.
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...state,
+        syncedAutoManageByScope: {
+          steam: state.autoManageByScope.steam,
+          "steam-non-steam": state.autoManageByScope["steam-non-steam"],
+        },
+        autoManageLaunchOptions: state.autoManageByScope.steam,
+        autoManageNonSteamLaunchOptions:
+          state.autoManageByScope["steam-non-steam"],
+        autoUpdateLaunchOptions: state.autoManageByScope.steam,
+      }),
+    )
+  },
+}

@@ -29,8 +29,8 @@ import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
-} from "./utils"
-import { has_shell_script } from "./api"
+  storeAdapter,
+} from "./adapters/decky"
 import { settingsStore } from "./stores"
 
 export default definePlugin(() => {
@@ -69,7 +69,7 @@ export default definePlugin(() => {
       previousRestoration,
       queryClient.fetchQuery(getSettingsQueryOptions),
       queryClient.fetchQuery(getInfoQueryOptions),
-      has_shell_script(),
+      storeAdapter.isLauncherReady(),
     ]),
     stopped,
   ])
@@ -85,10 +85,7 @@ export default definePlugin(() => {
             Number(appid),
             profile,
             info,
-            {
-              steam: settingsStore.state.autoManageLaunchOptions,
-              nonSteam: settingsStore.state.autoManageNonSteamLaunchOptions,
-            },
+            settingsStore.state.autoManageByScope,
             restored?.[appid],
           ),
         ),

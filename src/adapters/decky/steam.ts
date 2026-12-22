@@ -1,0 +1,403 @@
+import type { StoreAdapter, StoreAppSnapshot } from "../../core/adapters"
+import type { AppDetails } from "@decky/ui/dist/globals/steam-client/App"
+import type { Profile } from "../../shared"
+
+const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
+
+export const launchOptionsLifecycle = { active: true }
+
+export interface DloCommandInfo {
+  COMMAND: string
+  SHORT_SH_COMMAND_PATH: string
+  FULL_SH_COMMAND_PATH: string
+}
+
+export interface RestoredAppLaunchOptions {
+  originalLaunchOptions: string
+  managedLaunchOptions: string
+}
+
+type AppLaunchOptionsUpdatedEvent = CustomEvent<{
+  appid: number
+  launchOptions: string
+}>
+
+export function appLaunchOptionsIsDloCommand(
+  appLaunchOptions: string,
+  info?: { COMMAND: string },
+): boolean {
+  if (!info) return false
+
+  const command = appLaunchOptions.trim()
+  return command === info.COMMAND
+}
+
+// Keep quotes and escapes together while splitting shell operators, including
+// "setup&&launcher" with no spaces. Only the clause that receives the game
+// command can supply its launcher.
+function shellClauses(command: string): string[][] {
+  const tokens = command.match(
+    /[;&|\n]|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
+  )
+  const clauses: string[][] = []
+  let words: string[] = []
+  for (const token of tokens ?? []) {
+    if (/^[;&|\n]$/.test(token)) {
+      if (words.length) clauses.push(words)
+      words = []
+    } else {
+      words.push(token.replace(/^(["'])(.*)\1$/s, "$2"))
+    }
+  }
+  if (words.length) clauses.push(words)
+  return clauses
+}
+
+export function appLaunchOptionsIncludesSupportedDloCommand(
+  appLaunchOptions: string,
+  info: DloCommandInfo,
+): boolean {
+  const isLauncher = (word: string) =>
+    !!word &&
+    (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
+
+  return shellClauses(appLaunchOptions).some((words) => {
+    const game = words.indexOf("%command%")
+    const prefix = game < 0 ? words : words.slice(0, game)
+    if (game >= 0 && prefix.some(isLauncher)) return true
+
+    // Saving sh -c 'exec ~/.dlo/run "$@"' -- %command% as the original
+    // would invoke DLO again. Check the script's executable, not data passed
+    // to setup commands such as echo.
+    return prefix.some((word, i) => {
+      const script = prefix[i + 2]
+      if (
+        !script ||
+        !/(?:^|\/)(?:ba|da|z|k)?sh$/.test(word) ||
+        !/^-[a-zA-Z]*c[a-zA-Z]*$/.test(prefix[i + 1])
+      )
+        return false
+      return shellClauses(script).some((parts) => {
+        const executable = parts.findIndex(
+          (part) => !/^(?:exec$|env$|command$|--$|[A-Za-z_]\w*=)/.test(part),
+        )
+        return (
+          executable >= 0 &&
+          isLauncher(parts[executable]) &&
+          parts
+            .slice(executable + 1)
+            .some(
+              (arg) =>
+                arg === "%command%" || (game >= 0 && /^\$[@*0-9]$/.test(arg)),
+            )
+        )
+      })
+    })
+  })
+}
+
+function setAppLaunchOptions(appid: number, launchOptions: string) {
+  SteamClient.Apps.SetAppLaunchOptions(appid, launchOptions)
+  window.dispatchEvent(
+    new CustomEvent(appLaunchOptionsUpdatedEventType, {
+      detail: { appid, launchOptions },
+    }),
+  )
+}
+
+interface SteamBackend {
+  getInfo(): Promise<DloCommandInfo>
+  onInfoReady?(listener: () => void): () => void
+  isLauncherReady(): Promise<boolean>
+  readShortcut(appId: string): Promise<string | null>
+}
+
+const scopeId = (shortcut: boolean) => (shortcut ? "steam-non-steam" : "steam")
+
+export class SteamDeckyStoreAdapter implements StoreAdapter {
+  readonly id = "steam"
+  readonly label = "Steam"
+  readonly capabilities = {
+    autoManage: true,
+    manualApply: true,
+    revert: true,
+    reset: true,
+    originalLaunchOptions: true,
+    overrideCommand: true,
+    copyCommand: true,
+    backups: true,
+    listApps: false,
+  }
+  readonly autoManageScopes = [
+    {
+      id: scopeId(false),
+      label: "Auto-manage Steam App Launch Options",
+      description:
+        'Let Decky Launch Options manage the "Launch Options" field for Steam apps automatically',
+      defaultEnabled: true,
+    },
+    {
+      id: scopeId(true),
+      label: "Auto-manage Non-Steam App Launch Options",
+      description:
+        'Let Decky Launch Options manage the "Launch Options" field for non-Steam apps automatically',
+      defaultEnabled: false,
+    },
+  ] as const
+
+  private readonly backend: SteamBackend
+
+  constructor(backend: SteamBackend) {
+    this.backend = backend
+  }
+
+  toProfileKey(appId: string) {
+    return appId
+  }
+
+  isLauncherReady() {
+    return this.backend.isLauncherReady()
+  }
+
+  async getManagedCommand() {
+    return (await this.backend.getInfo()).COMMAND || null
+  }
+
+  async writeAppCommand(appId: string, command: string) {
+    setAppLaunchOptions(Number(appId), command)
+  }
+
+  // Recheck the live field after the asynchronous settings save. Compare
+  // and write in the same Steam callback so an intervening edit wins.
+  async writeAppCommandIfCurrent(
+    appId: string,
+    expected: string,
+    command: string,
+    isEligible: () => boolean,
+  ) {
+    return updateAppLaunchOptions(Number(appId), (current) => {
+      if (
+        !launchOptionsLifecycle.active ||
+        current !== expected ||
+        !isEligible()
+      )
+        return
+      return command
+    })
+  }
+
+  subscribeApp(
+    appId: string,
+    onSnapshot: (snapshot: StoreAppSnapshot) => void,
+  ) {
+    let active = true
+    let revision = 0
+    let publication = 0
+    let shortcut: boolean | undefined
+    let lastLiveCommand: string | undefined
+    let stopWaitingForInfo: (() => void) | undefined
+
+    const publish = async (
+      command: string | undefined,
+      loading = false,
+      fallback = "",
+    ) => {
+      // Loading and completed snapshots share a details revision. Only the
+      // latest publication may resume after an info retry.
+      const current = ++publication
+      stopWaitingForInfo?.()
+      const metadata = await this.backend.getInfo().catch(() => undefined)
+      if (!active || current !== publication || shortcut === undefined) return
+      if (!metadata) {
+        // A later successful info query must also refresh an idle app page.
+        stopWaitingForInfo = this.backend.onInfoReady?.(() => {
+          if (active && current === publication)
+            void publish(command, loading, fallback)
+        })
+      }
+      const isAuthoritative = typeof command === "string"
+      const currentCommand = command ?? fallback
+      onSnapshot({
+        appId,
+        profileKey: this.toProfileKey(appId),
+        autoManageScopeId: scopeId(shortcut),
+        currentCommand,
+        isAuthoritative,
+        isExactManagedCommand:
+          isAuthoritative &&
+          appLaunchOptionsIsDloCommand(currentCommand, metadata),
+        status: loading
+          ? "loading"
+          : !isAuthoritative || !metadata
+            ? "unknown"
+            : appLaunchOptionsIncludesSupportedDloCommand(
+                  currentCommand,
+                  metadata,
+                )
+              ? "managed"
+              : "unmanaged",
+      })
+    }
+
+    const onWrite = (event: Event) => {
+      const { detail } = event as AppLaunchOptionsUpdatedEvent
+      if (detail.appid >>> 0 !== Number(appId) >>> 0) return
+      // Only Steam can confirm the write. Never authorize an automatic
+      // replacement using an optimistic UI notification.
+      if (lastLiveCommand === detail.launchOptions) return
+      revision++
+      void publish(undefined, false, detail.launchOptions)
+    }
+    const registration = SteamClient.Apps.RegisterForAppDetails(
+      Number(appId),
+      (details: AppDetails) => {
+        if (!active) return
+        const current = ++revision
+        shortcut = typeof details.strShortcutExe !== "undefined"
+        lastLiveCommand = shortcut
+          ? details.strShortcutLaunchOptions
+          : details.strLaunchOptions
+        // Use the file for the initial shortcut read. Subsequent Steam
+        // notifications can confirm a write before the file is flushed.
+        if (!shortcut || (current > 1 && typeof lastLiveCommand === "string")) {
+          void publish(lastLiveCommand)
+          return
+        }
+        void publish(undefined, true)
+        void this.backend
+          .readShortcut(appId)
+          .catch(() => null)
+          .then((command) => {
+            if (active && current === revision)
+              void publish(
+                command === null ? undefined : (lastLiveCommand ?? command),
+                false,
+                details.strLaunchOptions,
+              )
+          })
+      },
+    )
+    window.addEventListener(appLaunchOptionsUpdatedEventType, onWrite)
+    return () => {
+      active = false
+      stopWaitingForInfo?.()
+      window.removeEventListener(appLaunchOptionsUpdatedEventType, onWrite)
+      registration.unregister()
+    }
+  }
+}
+
+// Use Steam's live shortcut field here: the backend may already have stopped
+// when Decky dismounts the frontend, and shortcuts.vdf may not be flushed yet.
+function updateAppLaunchOptions(
+  appid: number,
+  update: (current: string, isNonSteamApp: boolean) => string | undefined,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let registration: { unregister(): void } | undefined
+    let finished = false
+    let expected: string | undefined
+    const finish = (confirmed = false) => {
+      finished = true
+      clearTimeout(timeout)
+      // RegisterForAppDetails can also deliver a cached result synchronously.
+      queueMicrotask(() => registration?.unregister())
+      resolve(confirmed)
+    }
+    const timeout = setTimeout(() => finish(), 5000)
+    try {
+      registration = SteamClient.Apps.RegisterForAppDetails(
+        appid,
+        (details: AppDetails) => {
+          if (finished) return
+          try {
+            const isNonSteamApp = typeof details.strShortcutExe !== "undefined"
+            const current = isNonSteamApp
+              ? details.strShortcutLaunchOptions
+              : details.strLaunchOptions
+            // The setter returns before Steam publishes the change. Keep the
+            // subscription until it does, so startup cannot read the old value.
+            if (expected !== undefined) {
+              if (current === expected) finish(true)
+              return
+            }
+            if (typeof current === "string") {
+              const next = update(current, isNonSteamApp)
+              if (next === current) return finish(true)
+              if (next !== undefined) {
+                expected = next
+                setAppLaunchOptions(appid, next)
+                return
+              }
+            }
+            finish()
+          } catch (error) {
+            reject(error)
+            finish()
+          }
+        },
+      )
+    } catch (error) {
+      reject(error)
+      finish()
+    }
+  })
+}
+
+/** Reads an app's live launch options, or undefined if Steam does not answer. */
+export async function readAppLaunchOptions(
+  appid: number,
+): Promise<string | undefined> {
+  let launchOptions: string | undefined
+  await updateAppLaunchOptions(appid, (current) => {
+    launchOptions = current
+    return undefined
+  })
+  return launchOptions
+}
+
+export async function restoreAppLaunchOptions(
+  appid: number,
+  profile: Profile,
+  info?: DloCommandInfo,
+): Promise<RestoredAppLaunchOptions | undefined> {
+  if (!info) return
+  let restored: RestoredAppLaunchOptions | undefined
+  await updateAppLaunchOptions(appid, (current) => {
+    if (!appLaunchOptionsIncludesSupportedDloCommand(current, info)) return
+    restored = {
+      originalLaunchOptions: profile.originalLaunchOptions,
+      managedLaunchOptions: current,
+    }
+    return profile.originalLaunchOptions
+  })
+  return restored
+}
+
+export async function applyProfileLaunchOptions(
+  appid: number,
+  profile: Profile,
+  info: DloCommandInfo,
+  autoManageByScope: Record<string, boolean>,
+  restored?: RestoredAppLaunchOptions,
+): Promise<void> {
+  await updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
+    if (!launchOptionsLifecycle.active) return undefined
+    // Reload resumes commands that were already applied, including manual
+    // Apply with auto-management off. Do not replace edits made since unload.
+    if (
+      restored &&
+      current === restored.originalLaunchOptions &&
+      profile.originalLaunchOptions === restored.originalLaunchOptions
+    )
+      return restored.managedLaunchOptions
+    if (profile.disableAutoManageLaunchOptions) return undefined
+    if (!autoManageByScope[scopeId(isNonSteamApp)]) return undefined
+    // Only recover the original value left by unload. Other edits still go
+    // through the existing page-visit flow.
+    return current === profile.originalLaunchOptions &&
+      !appLaunchOptionsIncludesSupportedDloCommand(current, info)
+      ? info.COMMAND
+      : undefined
+  })
+}
