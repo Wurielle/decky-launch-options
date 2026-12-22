@@ -1,25 +1,19 @@
-import { produce } from "immer"
 import {
   getAppLaunchOptionsEventType,
   getLaunchOptionsEventType,
   LaunchOption,
   setAppLaunchOptionsEventType,
-} from "./shared"
+} from "./core/shared"
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
   launchOptionsLifecycle,
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState, normalizeSettings } from "./utils"
-import { createProfileActions } from "./settings/profile-actions"
-import { applyLaunchOptions } from "./queries/app-launch-options"
-import {
-  getInfoQueryOptions,
-  getSettingsQueryOptions,
-  queryClient,
-  saveSettings,
-} from "./queries/settings"
+import { getLaunchOptionState } from "./core/utils"
+import { createProfileActions } from "./core/settings/profile-actions"
+import { settingsService, launchOptionsSyncService } from "./stores"
+import { getInfoQueryOptions, queryClient } from "./queries/settings"
 
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */
 export const appLaunchOptionsApiVersion = 1
@@ -103,9 +97,7 @@ async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
   if (!launchOptionsLifecycle.active)
     return fail("Decky Launch Options is unloading")
 
-  const settings = normalizeSettings(
-    await queryClient.ensureQueryData(getSettingsQueryOptions),
-  )
+  const settings = await settingsService.load()
 
   return {
     ok: true,
@@ -129,10 +121,8 @@ async function handleAppRequest(
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
 
-  let settings = normalizeSettings(
-    await queryClient.ensureQueryData(getSettingsQueryOptions),
-  )
   const info = await queryClient.ensureQueryData(getInfoQueryOptions)
+  let settings = await settingsService.load()
   let managed = appLaunchOptionsIncludesSupportedDloCommand(current, info)
 
   if (write) {
@@ -147,30 +137,28 @@ async function handleAppRequest(
 
     // Same reducer as the app page's toggles, so groups and global options
     // keep their usual rules.
-    let next = settings
-    const { setAppLaunchOptionState } = createProfileActions(
-      settings,
-      (recipe) => {
-        next = produce(next, recipe)
-      },
-    )
-    for (const [id, enabled] of Object.entries(state))
-      setAppLaunchOptionState(profileKey, id, enabled)
-    if (next !== settings) {
-      await saveSettings(next)
-      settings = next
-    }
+    await settingsService.update((draft) => {
+      const { setAppLaunchOptionState } = createProfileActions(
+        () => draft,
+        (recipe) => recipe(draft),
+      )
+      for (const [id, enabled] of Object.entries(state))
+        setAppLaunchOptionState(profileKey, id, enabled)
+    })
+    settings = settingsService.store.state
 
     // Options only take effect through DLO's command. Install it the way a
     // visit to the app's page does, so auto-manage settings still apply.
-    const context = await applyLaunchOptions({ appid, command: info.COMMAND })
+    const context = await launchOptionsSyncService.autoApplyIfEligible(
+      String(appid),
+    )
     if (context === "unconfirmed") {
       const live = await readAppLaunchOptions(appid)
       if (live === undefined)
         return fail(`could not verify launch options for app ${appid}`)
       managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
     } else if (context)
-      managed = context.hasShellScript && launchOptionsLifecycle.active
+      managed = context.launcherReady && launchOptionsLifecycle.active
   }
 
   return {

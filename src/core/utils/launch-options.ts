@@ -1,5 +1,5 @@
-import { LaunchOption } from "../shared"
-import { type LaunchOptionSort } from "../core/adapters"
+import type { LaunchOption } from "../shared.ts"
+import type { LaunchOptionSort } from "../adapters/index.ts"
 
 export type LaunchOptionScope = "local" | "global"
 

@@ -17,10 +17,7 @@ export function ApplyLaunchOptionsLogic(
 
   useEffect(() => {
     if (typeof appid !== "undefined" && getInfoQuery.data) {
-      applyLaunchOptionsMutation.mutate({
-        appid: Number(appid),
-        command: getInfoQuery.data.COMMAND,
-      })
+      applyLaunchOptionsMutation.mutate(String(appid))
     }
   }, [appid, getInfoQuery.data])
   return props.children

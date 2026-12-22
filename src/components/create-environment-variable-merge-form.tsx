@@ -3,7 +3,7 @@ import { useImmer } from "use-immer"
 import {
   EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-} from "../shared"
+} from "../core/shared"
 import { usePlugin } from "./plugin-provider"
 import { EnvironmentVariableMergeFields } from "./environment-variable-merge-fields"
 

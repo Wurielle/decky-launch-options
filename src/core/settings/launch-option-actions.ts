@@ -1,17 +1,17 @@
 import { set } from "es-toolkit/compat"
 import {
-  EnvironmentVariableMerge,
+  type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-  LaunchOption,
+  type LaunchOption,
   launchOptionFactory,
-} from "../shared"
+} from "../shared.ts"
 import {
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
   normalizeFallbackValues,
-} from "../utils/settings"
-import { SetSettings } from "./types"
+} from "../utils/settings.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createLaunchOptionActions(setSettings: SetSettings) {
   return {

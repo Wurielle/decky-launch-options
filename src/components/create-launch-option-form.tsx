@@ -1,7 +1,7 @@
 import { usePlugin } from "./plugin-provider"
 import { DialogButton } from "@decky/ui"
 import { useImmer } from "use-immer"
-import { LaunchOption, launchOptionFactory } from "../shared"
+import { LaunchOption, launchOptionFactory } from "../core/shared"
 import { LaunchOptionFields } from "./launch-option-fields"
 
 export function CreateLaunchOptionForm(props: {

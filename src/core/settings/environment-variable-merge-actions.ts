@@ -1,9 +1,9 @@
 import { set } from "es-toolkit/compat"
 import {
-  EnvironmentVariableMerge,
+  type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-} from "../shared"
-import { SetSettings } from "./types"
+} from "../shared.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createEnvironmentVariableMergeActions(
   setSettings: SetSettings,

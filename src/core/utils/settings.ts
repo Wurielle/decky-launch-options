@@ -1,12 +1,12 @@
-import { WritableDraft } from "immer"
+import type { WritableDraft } from "immer"
 import { v4 as uuid } from "uuid"
 import {
   defaultEnvironmentVariableMerges,
   environmentVariableMergeFactory,
-  LaunchOption,
-  Settings,
-  StoredSettings,
-} from "../shared"
+  type LaunchOption,
+  type Settings,
+  type StoredSettings,
+} from "../shared.ts"
 
 export function normalizeSettings(
   nextSettings?: StoredSettings | null,

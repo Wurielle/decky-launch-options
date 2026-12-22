@@ -11,7 +11,7 @@ import {
 import { SingleDropdownOption } from "@decky/ui/dist/components/Dropdown"
 import { useEffect, useMemo, useState } from "react"
 import { FaChevronDown, FaChevronUp } from "react-icons/fa"
-import { LaunchOption } from "../shared"
+import { LaunchOption } from "../core/shared"
 import {
   LaunchOptionControl,
   LaunchOptionControls,

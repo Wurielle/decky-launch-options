@@ -27,14 +27,14 @@ import {
   useGetInfoQuery,
   useSetDloLaunchOptionsMutation,
 } from "../../../../query"
-import { LaunchOption } from "../../../../shared"
-import { settingsStore } from "../../../../stores"
+import { LaunchOption } from "../../../../core/shared"
+import { preferencesStore, launchOptionsSyncService } from "../../../../stores"
 import {
   countActiveLaunchOptions,
   HierarchicalLaunchOption,
   LaunchOptionScope,
   toHierarchicalLaunchOptions,
-} from "../../../../utils"
+} from "../../../../core/utils"
 import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
 import { AddLaunchOptionRow } from "../../components/add-launch-option-row"
 import { renderLaunchOptionItems } from "../../components/launch-option-list"
@@ -76,14 +76,14 @@ export function AppLaunchOptionsPage() {
   const scope = storeAdapter.autoManageScopes.find(
     (item) => item.id === snapshot?.autoManageScopeId,
   )
-  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
+  const useHierarchy = useStore(preferencesStore, (state) => state.useHierarchy)
   const autoManageCurrentApp = useStore(
-    settingsStore,
+    preferencesStore,
     (state) => scope && state.autoManageByScope[scope.id],
   )
-  const showCommands = useStore(settingsStore, (state) => state.showCommands)
+  const showCommands = useStore(preferencesStore, (state) => state.showCommands)
   const launchOptionSort = useStore(
-    settingsStore,
+    preferencesStore,
     (state) => state.launchOptionSort,
   )
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null)
@@ -117,6 +117,31 @@ export function AppLaunchOptionsPage() {
   const setDloLaunchOptionsMutation = useSetDloLaunchOptionsMutation()
   const deleteOriginalLaunchOptionsBackupsMutation =
     useDeleteOriginalLaunchOptionsBackupsMutation()
+  async function restoreLaunchOptions(action: "revert" | "reset") {
+    if (!snapshot) return
+    try {
+      const command =
+        action === "reset"
+          ? await launchOptionsSyncService.resetToEmpty(snapshot)
+          : await launchOptionsSyncService.revertToOriginal(snapshot)
+      toaster.toast({
+        title:
+          action === "reset"
+            ? "App launch options reset"
+            : "App launch options reverted",
+        body: command || "(empty)",
+        duration: 5000,
+      })
+    } catch (error) {
+      toaster.toast({
+        title: "Failed to restore app launch options",
+        body: error instanceof Error ? error.message : String(error),
+        duration: 5000,
+        critical: true,
+      })
+    }
+  }
+
   const canManuallyChangeAppLaunchOptions =
     !!snapshot?.isAuthoritative &&
     (!autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid))
@@ -452,42 +477,33 @@ export function AppLaunchOptionsPage() {
                         indentLevel={1}
                         disabled={setDloLaunchOptionsMutation.isPending}
                         onClick={() => {
-                          const info = getInfoQuery.data
-                          if (!info) return
-
-                          setDloLaunchOptionsMutation.mutate(
-                            {
-                              appid: Number(routeAppId),
-                              currentLaunchOptions,
-                              command: info.COMMAND,
-                            },
-                            {
-                              onSuccess: (context) => {
-                                if (!context.hasShellScript) {
-                                  toaster.toast({
-                                    title: "DLO command not applied",
-                                    body: "The DLO launcher script is missing.",
-                                    duration: 5000,
-                                    critical: true,
-                                  })
-                                  return
-                                }
-
+                          setDloLaunchOptionsMutation.mutate(snapshot, {
+                            onSuccess: (context) => {
+                              if (!context) return
+                              if (!context.launcherReady) {
                                 toaster.toast({
-                                  title: "Applied DLO command",
-                                  body: context.currentLaunchOptions,
+                                  title: "DLO command not applied",
+                                  body: "The DLO launcher script is missing.",
                                   duration: 5000,
+                                  critical: true,
                                 })
-                              },
-                              onError: (error) => {
-                                toaster.toast({
-                                  title: "Failed to apply DLO command",
-                                  body: error.message,
-                                  duration: 5000,
-                                })
-                              },
+                                return
+                              }
+
+                              toaster.toast({
+                                title: "Applied DLO command",
+                                body: context.currentLaunchOptions,
+                                duration: 5000,
+                              })
                             },
-                          )
+                            onError: (error) => {
+                              toaster.toast({
+                                title: "Failed to apply DLO command",
+                                body: error.message,
+                                duration: 5000,
+                              })
+                            },
+                          })
                         }}
                       >
                         Apply
@@ -517,18 +533,7 @@ export function AppLaunchOptionsPage() {
                       }
                       indentLevel={1}
                       disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={async () => {
-                        await storeAdapter.writeAppCommand(
-                          routeAppId,
-                          getAppOriginalLaunchOptions(appid),
-                        )
-                        setAppOriginalLaunchOptions(appid, "")
-                        toaster.toast({
-                          title: "App launch options reverted",
-                          body: getAppOriginalLaunchOptions(appid),
-                          duration: 5000,
-                        })
-                      }}
+                      onClick={() => restoreLaunchOptions("revert")}
                     >
                       Revert
                     </ButtonItem>
@@ -555,15 +560,7 @@ export function AppLaunchOptionsPage() {
                       }
                       indentLevel={1}
                       disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={async () => {
-                        await storeAdapter.writeAppCommand(routeAppId, "")
-                        setAppOriginalLaunchOptions(appid, "")
-                        toaster.toast({
-                          title: "App launch options reset",
-                          body: "(empty)",
-                          duration: 5000,
-                        })
-                      }}
+                      onClick={() => restoreLaunchOptions("reset")}
                     >
                       Reset
                     </ButtonItem>

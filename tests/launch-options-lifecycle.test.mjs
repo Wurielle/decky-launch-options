@@ -110,7 +110,7 @@ function mount({
       routerHook: { addRoute() {}, removeRoute() {}, removePatch() {} },
     },
     "react-icons/fa": {},
-    "./shared": {
+    "./core/shared": {
       routes: {
         appLaunchOptions() {},
         launchOptionsManagerItem() {},
@@ -122,7 +122,6 @@ function mount({
     "./patches/library-app": { libraryAppPatch: () => [] },
     "./query": {
       queryClient,
-      getSettingsQueryOptions: { queryKey: "settings" },
       getInfoQueryOptions: { queryKey: "info" },
     },
     "./adapters/decky": {
@@ -131,7 +130,12 @@ function mount({
     },
     "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
-      settingsStore: {
+      settingsService: {
+        load: () => queryClient.fetchQuery({ queryKey: "settings" }),
+        persisted: () => cache.get("settings"),
+        dispose() {},
+      },
+      preferencesStore: {
         state: {
           autoManageByScope: { steam: false, "steam-non-steam": false },
         },

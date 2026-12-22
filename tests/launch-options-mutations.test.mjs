@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import path from "node:path"
 import ts from "typescript"
+import { createSettingsService } from "../src/core/settings-service.ts"
+import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 import {
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
@@ -23,8 +25,7 @@ let fixture,
   dloApi,
   sequence = 0
 
-// Exercise the production mutations and settings-cache callbacks. Only React's
-// hook boundary and Steam/backend I/O are replaced; no browser is needed.
+// Load the Decky shell with in-memory Steam and backend I/O.
 async function sourceModule(name, imports) {
   let source = ts.transpileModule(await readFile(name, "utf8"), {
     compilerOptions: {
@@ -105,20 +106,6 @@ beforeEach(async () => {
       },
     },
   }
-  const reactQuery = dataURL(`
-    export const queryOptions = x => x;
-    export const useQuery = () => ({});
-    export class QueryClient {
-      constructor() { this.cache = new Map(); globalThis.__dloMutationFixture.client = this; }
-      getQueryData(key) { return this.cache.get(JSON.stringify(key)); }
-      setQueryData(key, value) { globalThis.__dloMutationFixture.events.push('cache published'); this.cache.set(JSON.stringify(key), value); }
-      async ensureQueryData(options) { const cached=this.getQueryData(options.queryKey); if(cached !== undefined) return cached; const value=await options.queryFn(); this.setQueryData(options.queryKey,value); return value; }
-      refetchQueries() { return new Promise(() => {}); }
-    }
-    export function useMutation(options) {
-      const run = async value => { const result=await options.mutationFn(value); await options.onSuccess?.(result,value); return result; };
-      return { ...options, mutateAsync: run, mutate(value, callbacks) { run(value).catch(e => callbacks?.onError?.(e)); } };
-    } // ${sequence}`)
   const decky = dataURL(`
     export const FileSelectionType = { FILE: "file" }
     export const openFilePicker = async (...args) => globalThis.__dloMutationFixture.pick(...args)
@@ -146,42 +133,34 @@ beforeEach(async () => {
   const { platformAdapter, storeAdapter } = await import(adapters)
   fixture.platform = platformAdapter
   fixture.store = storeAdapter
-  const shared = fileURL("src/shared.ts")
-  const utils = await sourceModule("src/utils/settings.ts", {
-    "../shared": shared,
-    uuid: import.meta.resolve("uuid"),
-  })
+  const settingsService = createSettingsService(platformAdapter)
+  fixture.client = settingsService.queryClient
+  actions = createLaunchOptionsSyncService(
+    storeAdapter,
+    settingsService,
+    { state: fixture.prefs },
+    () => launchOptionsLifecycle.active,
+  )
+  fixture.services = { settingsService, launchOptionsSyncService: actions }
+  const stores = dataURL(
+    `export const {settingsService, launchOptionsSyncService} = globalThis.__dloMutationFixture.services; // ${sequence}`,
+  )
   const settings = await sourceModule("src/queries/settings.ts", {
-    "@tanstack/react-query": reactQuery,
+    "@tanstack/react-query": dataURL(
+      "export const queryOptions = x => x, useMutation = null, useQuery = null",
+    ),
     "../adapters/decky": adapters,
-    "../utils/settings": utils,
+    "../stores": stores,
   })
-  const store = dataURL(
-    `export const settingsStore={state:globalThis.__dloMutationFixture.prefs}; // ${sequence}`,
-  )
-  const launchOptionQueries = await sourceModule(
-    "src/queries/app-launch-options.ts",
-    {
-      "@tanstack/react-query": reactQuery,
-      "../adapters/decky": adapters,
-      "../stores": store,
-      "../utils": utils,
-      "../shared": shared,
-      "./settings": settings,
-    },
-  )
-  actions = await import(launchOptionQueries)
   dloApi = await import(
     await sourceModule("src/app-launch-options-api.ts", {
-      immer: import.meta.resolve("immer"),
-      "./shared": shared,
-      "./utils": utils,
+      "./core/shared": fileURL("src/core/shared.ts"),
+      "./core/utils": fileURL("src/core/utils/index.ts"),
       "./adapters/decky": adapters,
-      "./settings/profile-actions": await sourceModule(
-        "src/settings/profile-actions.ts",
-        { "../shared": shared, "../utils": utils },
+      "./core/settings/profile-actions": fileURL(
+        "src/core/settings/profile-actions.ts",
       ),
-      "./queries/app-launch-options": launchOptionQueries,
+      "./stores": stores,
       "./queries/settings": settings,
     })
   )
@@ -212,7 +191,7 @@ test("auto-apply keeps a full-path wrapper and its legacy profile intact", async
     originalLaunchOptions: original,
   }
   fixture.release()
-  await actions.applyLaunchOptions({ appid: 413150, command: info.COMMAND })
+  await actions.autoApplyIfEligible("413150")
   assert.equal(
     fixture.live,
     info.FULL_SH_COMMAND_PATH + " /bin/wrapper %command%",
@@ -229,12 +208,17 @@ async function waitForSave() {
     await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fixture.saves, 1)
 }
-const applyManual = () =>
-  actions.useSetDloLaunchOptionsMutation().mutateAsync({
-    appid: 1,
-    currentLaunchOptions: fixture.live,
-    command: info.COMMAND,
+async function applyManual() {
+  fixture.shortcutRead = fixture.live
+  const snapshot = await new Promise((resolve) => {
+    const stop = fixture.store.subscribeApp("1", (value) => {
+      if (value.status === "loading") return
+      stop()
+      resolve(value)
+    })
   })
+  return actions.applyManagedCommand(snapshot)
+}
 
 test("empty originals are persisted and cached before DLO replaces Steam's field", async () => {
   const applying = applyManual()
@@ -324,9 +308,7 @@ test("a failed shortcut read neither saves a profile nor changes Steam", async (
   fixture.nonSteam = true
   fixture.shortcutRead = null
   fixture.live = "--moondeck"
-  await actions
-    .useApplyLaunchOptionsMutation()
-    .mutateAsync({ appid: 1, command: info.COMMAND })
+  await actions.autoApplyIfEligible("1")
   assert.equal(fixture.saves, 0)
   assert.deepEqual(fixture.writes, [])
   assert.equal(fixture.live, "--moondeck")
@@ -335,9 +317,7 @@ test("a failed shortcut read neither saves a profile nor changes Steam", async (
 test("a missing launcher leaves unwrapped arguments intact", async () => {
   fixture.live = "--original"
   fixture.hasScript = false
-  const applying = actions
-    .useApplyLaunchOptionsMutation()
-    .mutateAsync({ appid: 1, command: info.COMMAND })
+  const applying = actions.autoApplyIfEligible("1")
   await waitForSave()
   fixture.release()
   await applying
@@ -707,10 +687,7 @@ test("auto-apply ignores a local notification during an outstanding shortcut rea
     complete = resolve
   })
   fixture.release()
-  const applying = actions.applyLaunchOptions({
-    appid: 1,
-    command: info.COMMAND,
-  })
+  const applying = actions.autoApplyIfEligible("1")
   await new Promise((resolve) => setImmediate(resolve))
   window.dispatchEvent(
     new CustomEvent("dlo-app-launch-options-updated", {
@@ -726,10 +703,7 @@ test("auto-apply ignores a local notification during an outstanding shortcut rea
 test("an edit while a shortcut original is being saved survives automatic apply", async () => {
   fixture.nonSteam = true
   fixture.live = fixture.shortcutRead = "--before"
-  const applying = actions.applyLaunchOptions({
-    appid: 1,
-    command: info.COMMAND,
-  })
+  const applying = actions.autoApplyIfEligible("1")
   await waitForSave()
   fixture.live = "--newer"
   fixture.release()
@@ -847,7 +821,7 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
       true,
       wrapper,
     )
-    await actions.applyLaunchOptions({ appid: 620, command: info.COMMAND })
+    await actions.autoApplyIfEligible("620")
     assert.equal(fixture.live, wrapper)
     assert.equal(
       fixture.settings.profiles[620].originalLaunchOptions,

@@ -7,17 +7,13 @@ import {
   LaunchOption,
   Recipe,
   routes,
-} from "./shared"
+} from "./core/shared"
 import { LaunchOptionsPage } from "./teams/launch-options/views"
 import { AppLaunchOptionsPage } from "./teams/launch-options/views/[_appid]"
 import { EnvironmentVariableMergesPage } from "./teams/environment-variable-merges/views"
 import { QueryClientProvider } from "@tanstack/react-query"
 import contextMenuPatch from "./patches/context-menu"
-import {
-  getInfoQueryOptions,
-  getSettingsQueryOptions,
-  queryClient,
-} from "./query"
+import { getInfoQueryOptions, queryClient } from "./query"
 import { libraryAppPatch } from "./patches/library-app"
 import { Content } from "./components/content"
 import {
@@ -31,7 +27,7 @@ import {
   restoreAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { settingsStore } from "./stores"
+import { preferencesStore, settingsService } from "./stores"
 
 export default definePlugin(() => {
   routerHook.addRoute(routes.appLaunchOptions(), () => {
@@ -67,7 +63,7 @@ export default definePlugin(() => {
   void Promise.race([
     Promise.all([
       previousRestoration,
-      queryClient.fetchQuery(getSettingsQueryOptions),
+      settingsService.load(),
       queryClient.fetchQuery(getInfoQueryOptions),
       storeAdapter.isLauncherReady(),
     ]),
@@ -85,7 +81,7 @@ export default definePlugin(() => {
             Number(appid),
             profile,
             info,
-            settingsStore.state.autoManageByScope,
+            preferencesStore.state.autoManageByScope,
             restored?.[appid],
           ),
         ),
@@ -131,9 +127,8 @@ export default definePlugin(() => {
       })
       menuPatches?.unpatch()
       routerHook.removePatch(...libraryAppPatchResult)
-      const settings = queryClient.getQueryData(
-        getSettingsQueryOptions.queryKey,
-      )
+      const settings = settingsService.persisted()
+      settingsService.dispose()
       const info = queryClient.getQueryData(getInfoQueryOptions.queryKey)
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.

@@ -14,12 +14,18 @@ importers:
       '@rollup/plugin-replace':
         specifier: ^6.0.3
         version: 6.0.3(rollup@4.53.3)
+      '@tanstack/query-core':
+        specifier: 5.90.19
+        version: 5.90.19
       '@tanstack/react-query':
         specifier: ^5.90.19
         version: 5.90.19(react@18.3.1)
       '@tanstack/react-store':
         specifier: ^0.8.0
         version: 0.8.0(react-dom@19.2.4(react@18.3.1))(react@18.3.1)
+      '@tanstack/store':
+        specifier: 0.8.0
+        version: 0.8.0
       es-toolkit:
         specifier: ^1.44.0
         version: 1.44.0
@@ -67,8 +73,8 @@ importers:
         specifier: ^4.53.3
         version: 4.53.3
       typescript:
-        specifier: ^5.6.2
-        version: 5.6.2
+        specifier: ^5.7.3
+        version: 5.7.3
 
 packages:
 
@@ -971,8 +977,8 @@ packages:
   tslib@2.7.0:
     resolution: {integrity: sha512-gLXCKdN1/j47AiHiOkJN69hJmcbGTHI0ImLmbYLHykhgeN0jVGola9yVjFgzCUklsZQMW55o+dW7IXv3RCXDzA==}
 
-  typescript@5.6.2:
-    resolution: {integrity: sha512-NW8ByodCSNCwZeghjN3o+JX5OFH0Ojg6sadjEKY4huZ52TqbJTJnDo5+Tw98lSy63NZvi4n+ez5m2u5d4PkZyw==}
+  typescript@5.7.3:
+    resolution: {integrity: sha512-84MVSjMEHP+FQRPy3pX9sTVV/INIex71s9TL2Gm5FG/WG1SqXeKyZ0k7/blY/4FdOzI12CBy1vGc4og/eus0fw==}
     engines: {node: '>=14.17'}
     hasBin: true
 
@@ -1050,14 +1056,14 @@ snapshots:
       '@rollup/plugin-json': 6.1.0(rollup@4.53.3)
       '@rollup/plugin-node-resolve': 15.3.1(rollup@4.53.3)
       '@rollup/plugin-replace': 5.0.7(rollup@4.53.3)
-      '@rollup/plugin-typescript': 11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.6.2)
+      '@rollup/plugin-typescript': 11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.7.3)
       merge-anything: 6.0.6
       rollup: 4.53.3
       rollup-plugin-delete: 2.2.0(rollup@4.53.3)
       rollup-plugin-external-globals: 0.11.0(rollup@4.53.3)
       rollup-plugin-import-assets: 1.1.1(rollup@4.53.3)
       tslib: 2.7.0
-      typescript: 5.6.2
+      typescript: 5.7.3
 
   '@decky/ui@4.12.0': {}
 
@@ -1150,11 +1156,11 @@ snapshots:
     optionalDependencies:
       rollup: 4.53.3
 
-  '@rollup/plugin-typescript@11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.6.2)':
+  '@rollup/plugin-typescript@11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.7.3)':
     dependencies:
       '@rollup/pluginutils': 5.3.0(rollup@4.53.3)
       resolve: 1.22.11
-      typescript: 5.6.2
+      typescript: 5.7.3
     optionalDependencies:
       rollup: 4.53.3
       tslib: 2.7.0
@@ -1885,7 +1891,7 @@ snapshots:
 
   tslib@2.7.0: {}
 
-  typescript@5.6.2: {}
+  typescript@5.7.3: {}
 
   undici-types@6.19.8: {}
 

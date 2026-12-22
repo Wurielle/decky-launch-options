@@ -5,7 +5,7 @@ import { PluginProvider } from "../../../components/plugin-provider"
 import { CreateEnvironmentVariableMergeForm } from "../../../components/create-environment-variable-merge-form"
 import { UpdateEnvironmentVariableMergeForm } from "../../../components/update-environment-variable-merge-form"
 import { useSettings } from "../../../hooks"
-import { routes } from "../../../shared"
+import { routes } from "../../../core/shared"
 
 export function EnvironmentVariableMergesPage() {
   const { settings, loading } = useSettings()

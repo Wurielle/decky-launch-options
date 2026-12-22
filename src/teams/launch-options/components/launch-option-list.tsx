@@ -6,8 +6,8 @@ import {
   LaunchOptionControl,
   LaunchOptionControls,
 } from "../../../components/launch-option-focus"
-import { LaunchOption } from "../../../shared"
-import { HierarchicalLaunchOption } from "../../../utils"
+import { LaunchOption } from "../../../core/shared"
+import { HierarchicalLaunchOption } from "../../../core/utils"
 
 interface LaunchOptionItemProps {
   launchOption: LaunchOption

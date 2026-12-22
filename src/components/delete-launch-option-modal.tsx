@@ -1,5 +1,5 @@
 import { ConfirmModal, showModal } from "@decky/ui"
-import { LaunchOption } from "../shared"
+import { LaunchOption } from "../core/shared"
 
 export const getDeleteLaunchOptionLabel = (deleteGroup: boolean) =>
   deleteGroup ? "Remove launch options" : "Remove launch option"

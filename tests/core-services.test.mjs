@@ -1,0 +1,264 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createSettingsService } from "../src/core/settings-service.ts"
+import { createPreferencesStore } from "../src/core/preferences-store.ts"
+import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
+
+const appId = "game-one"
+const profileKey = "library:game-one"
+
+function setup(t) {
+  const events = []
+  const platform = {
+    data: { envVariableMerges: [] },
+    async loadSettings() {
+      return structuredClone(this.data)
+    },
+    async saveSettings(data) {
+      events.push("save")
+      this.data = structuredClone(data)
+    },
+    subscribeExternalChanges(callback) {
+      this.changed = callback
+      return () => {
+        delete this.changed
+      }
+    },
+    backups: [],
+    async listBackups(key) {
+      return this.backups.filter((item) => item.key === key)
+    },
+    async saveBackup(key, command) {
+      events.push("backup")
+      this.backups.push({ key, command, id: "1" })
+    },
+    async deleteBackup(key, id) {
+      this.backups = this.backups.filter(
+        (item) => item.key !== key || item.id !== id,
+      )
+    },
+    async deleteAllBackups(key) {
+      this.backups = this.backups.filter((item) => item.key !== key)
+    },
+    preferences: {
+      load: () => ({ autoManageByScope: { other: false }, showCommands: true }),
+      save(state) {
+        this.saved = structuredClone(state)
+      },
+    },
+  }
+  const store = {
+    capabilities: {
+      autoManage: true,
+      manualApply: true,
+      revert: true,
+      reset: true,
+      backups: true,
+      originalLaunchOptions: true,
+    },
+    autoManageScopes: [
+      { id: "games", defaultEnabled: true },
+      { id: "other", defaultEnabled: true },
+    ],
+    toProfileKey: (id) => "library:" + id,
+    getManagedCommand: async () => "launcher",
+    isLauncherReady: async () => true,
+    command: "--custom",
+    subscriptions: 0,
+    snapshot() {
+      const managed = this.command.startsWith("launcher")
+      return {
+        appId,
+        profileKey,
+        autoManageScopeId: "games",
+        currentCommand: this.command,
+        isAuthoritative: true,
+        status: managed ? "managed" : "unmanaged",
+        isExactManagedCommand: this.command === "launcher",
+      }
+    },
+    subscribeApp(id, notify) {
+      assert.equal(id, appId)
+      this.subscriptions++
+      notify(this.snapshot())
+      return () => {
+        this.subscriptions--
+      }
+    },
+    async writeAppCommand(id, command) {
+      assert.equal(id, appId)
+      events.push("write")
+      this.command = command
+    },
+  }
+  const preferences = createPreferencesStore(platform, store.autoManageScopes)
+  const settings = createSettingsService(platform)
+  t.after(() => settings.dispose())
+  const sync = createLaunchOptionsSyncService(store, settings, preferences)
+  return { platform, store, settings, preferences, sync, events }
+}
+
+test("all action families edit one live settings snapshot and serialize whole-file saves", async (t) => {
+  const { platform, settings } = setup(t)
+  const { actions } = settings
+  await settings.load()
+  assert.deepEqual(settings.store.state.environmentVariableMerges, [])
+  const save = platform.saveSettings.bind(platform)
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const writes = []
+  platform.saveSettings = async (data) => {
+    writes.push(data)
+    await gate
+    await save(data)
+  }
+  actions.createLaunchOption({ id: "opt", on: "--opt" })
+  actions.setAppLaunchOptionState(profileKey, "opt", true)
+  actions.createEnvironmentVariableMerge({ name: "PATH", delimiter: ":" })
+  assert.equal(actions.getAppLaunchOptionState(profileKey, "opt"), true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(writes.length, 1)
+  assert.deepEqual(settings.persisted().launchOptions, [])
+  release()
+  await settings.flush()
+  assert.equal(writes.length, 3)
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.equal(platform.data.environmentVariableMerges[0].name, "PATH")
+  assert.equal(platform.data.profiles[profileKey].state.opt, true)
+})
+
+test("external changes refresh normalized settings without a view or a write-back", async (t) => {
+  const { platform, settings, events } = setup(t)
+  await settings.load()
+  platform.data = { launchOptions: [{ id: "external" }] }
+  platform.changed()
+  await settings.load()
+  assert.equal(settings.store.state.launchOptions[0].priority, 0)
+  assert.deepEqual(events, [])
+  settings.dispose()
+  assert.equal(platform.changed, undefined)
+})
+
+test("failed live edits roll back to the confirmed cache and the next edit can save", async (t) => {
+  const { platform, settings } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    throw Error("offline")
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--failed")
+  await assert.rejects(settings.flush(), /offline/)
+  assert.equal(settings.actions.getAppOriginalLaunchOptions(profileKey), "")
+  platform.saveSettings = save
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--ok")
+  await settings.flush()
+  assert.equal(platform.data.profiles[profileKey].originalLaunchOptions, "--ok")
+})
+
+test("preferences merge scope defaults with saved choices and persist edits", (t) => {
+  const { preferences, platform } = setup(t)
+  assert.equal(preferences.state.showCommands, true)
+  assert.deepEqual(preferences.state.autoManageByScope, {
+    games: true,
+    other: false,
+  })
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  assert.deepEqual(platform.preferences.saved, preferences.state)
+})
+
+test("automatic apply uses opaque keys, backs up before writing, and honors opt-outs", async (t) => {
+  const { sync, platform, store, settings, events } = setup(t)
+  await sync.autoApplyIfEligible(appId)
+  assert.deepEqual(events, ["backup", "save", "write"])
+  assert.equal(store.subscriptions, 0)
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  assert.equal(store.command, "launcher")
+  const query = settings.backupsQuery(profileKey)
+  const backups = await settings.queryClient.fetchQuery(query)
+  assert.equal(backups[0].command, "--custom")
+  await settings.deleteBackup(profileKey, backups[0].id)
+  assert.equal(
+    settings.queryClient.getQueryState(query.queryKey).isInvalidated,
+    true,
+  )
+  assert.deepEqual(await settings.queryClient.fetchQuery(query), [])
+  settings.actions.setAppDisableAutoManageLaunchOptions(profileKey, true)
+  await settings.flush()
+  store.command = "edited"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "edited")
+})
+
+test("manual apply and revert work with auto-management disabled and keep the original on write failure", async (t) => {
+  const { sync, preferences, store, settings } = setup(t)
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "--custom")
+  await sync.applyManagedCommand(store.snapshot())
+  const write = store.writeAppCommand
+  store.writeAppCommand = async () => {
+    throw Error("refused")
+  }
+  await assert.rejects(sync.revertToOriginal(store.snapshot()), /refused/)
+  assert.equal(
+    settings.actions.getAppOriginalLaunchOptions(profileKey),
+    "--custom",
+  )
+  store.writeAppCommand = write
+  await sync.revertToOriginal(store.snapshot())
+  assert.equal(store.command, "--custom")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "",
+  )
+})
+
+test("reset requires an exact authoritative managed command and an empty original", async (t) => {
+  const { sync, preferences, store, events } = setup(t)
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  store.command = "launcher wrapper"
+  await assert.rejects(sync.resetToEmpty(store.snapshot()))
+  store.command = "launcher"
+  await assert.rejects(
+    sync.resetToEmpty({ ...store.snapshot(), isAuthoritative: false }),
+  )
+  assert.deepEqual(events, [])
+  await sync.resetToEmpty(store.snapshot())
+  assert.equal(store.command, "")
+})
+
+test("an unavailable managed command leaves both managed and unmanaged apps untouched", async (t) => {
+  const { sync, store, events } = setup(t)
+  store.getManagedCommand = async () => null
+  const result = await sync.applyManagedCommand(store.snapshot())
+  assert.equal(result.launcherReady, false)
+  store.command = "launcher wrapper"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "launcher wrapper")
+  assert.deepEqual(events, [])
+})
+
+test("a missing launcher restores the saved command only for a managed app", async (t) => {
+  const { sync, store, platform, events } = setup(t)
+  store.isLauncherReady = async () => false
+  await sync.autoApplyIfEligible(appId)
+  assert.deepEqual(events, ["backup", "save"])
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  store.command = "launcher"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "--custom")
+})

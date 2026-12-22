@@ -1,7 +1,24 @@
-import { platformAdapter, storeAdapter } from "./adapters/decky"
-import type { LaunchOptionSort, PreferencesState } from "./core/adapters"
-import { produce } from "immer"
-import { Store } from "@tanstack/react-store"
+import {
+  platformAdapter,
+  storeAdapter,
+  launchOptionsLifecycle,
+} from "./adapters/decky"
+import type { LaunchOptionSort } from "./core/adapters"
+import { createPreferencesStore } from "./core/preferences-store"
+import { createSettingsService } from "./core/settings-service"
+import { createLaunchOptionsSyncService } from "./core/launch-options-sync-service"
+
+export const preferencesStore = createPreferencesStore(
+  platformAdapter,
+  storeAdapter.autoManageScopes,
+)
+export const settingsService = createSettingsService(platformAdapter)
+export const launchOptionsSyncService = createLaunchOptionsSyncService(
+  storeAdapter,
+  settingsService,
+  preferencesStore,
+  () => launchOptionsLifecycle.active,
+)
 
 export const launchOptionSortOptions: Array<{
   data: LaunchOptionSort
@@ -12,30 +29,3 @@ export const launchOptionSortOptions: Array<{
   { data: "global-alphabetical", label: "Global - Alphabetical" },
   { data: "global-active", label: "Global - Active" },
 ]
-
-const saved = platformAdapter.preferences.load()
-export const settingsStore = new Store<
-  PreferencesState,
-  (state: PreferencesState) => void
->(
-  {
-    useHierarchy: true,
-    showCommands: false,
-    launchOptionSort: "global-active",
-    ...saved,
-    autoManageByScope: {
-      ...Object.fromEntries(
-        storeAdapter.autoManageScopes.map((scope) => [
-          scope.id,
-          scope.defaultEnabled,
-        ]),
-      ),
-      ...saved.autoManageByScope,
-    },
-  },
-  { updateFn: (state) => (updater) => produce(state, updater) },
-)
-
-settingsStore.subscribe(({ currentVal }) => {
-  platformAdapter.preferences.save(currentVal)
-})

@@ -8,7 +8,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { queryClient } from "../query"
-import { LaunchOption } from "../shared"
+import { LaunchOption } from "../core/shared"
 import {
   getDeleteLaunchOptionLabel,
   showDeleteLaunchOptionModal,

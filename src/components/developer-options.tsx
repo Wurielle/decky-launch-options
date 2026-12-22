@@ -2,7 +2,7 @@ import { ButtonItem, PanelSectionRow, showModal } from "@decky/ui"
 import { useState } from "react"
 import { FaChevronDown, FaChevronUp } from "react-icons/fa"
 import { debugLaunchOptions } from "../debug-launch-options"
-import { batchCreateLaunchOptionsEventType } from "../shared"
+import { batchCreateLaunchOptionsEventType } from "../core/shared"
 import { DebugLogModal } from "./debug-log-modal"
 
 export function DeveloperOptions() {

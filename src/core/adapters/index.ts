@@ -1,4 +1,4 @@
-import type { Settings, StoredSettings } from "../../shared"
+import type { Settings, StoredSettings } from "../shared.ts"
 
 export type LaunchOptionSort =
   | "local-alphabetical"
@@ -69,6 +69,14 @@ export interface StoreAdapter {
     onSnapshot: (snapshot: StoreAppSnapshot) => void,
   ): () => void
   writeAppCommand(appId: string, command: string): Promise<void>
+
+  // Stores with live subscriptions can compare and write atomically.
+  writeAppCommandIfCurrent?(
+    appId: string,
+    expected: string,
+    command: string,
+    isEligible: () => boolean,
+  ): Promise<boolean>
 
   listApps?(): Promise<StoreAppSummary[]>
   searchApps?(query: string): Promise<StoreAppSummary[]>

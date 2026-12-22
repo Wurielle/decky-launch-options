@@ -1,6 +1,6 @@
 import type { StoreAdapter, StoreAppSnapshot } from "../../core/adapters"
 import type { AppDetails } from "@decky/ui/dist/globals/steam-client/App"
-import type { Profile } from "../../shared"
+import type { Profile } from "../../core/shared"
 
 const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
 
