@@ -210,7 +210,10 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
     activeId: bindable<string | undefined>(() => ({
       defaultValue: prop("launchOptionId"),
     })),
-    syncedLaunchOptionIds: bindable<string[]>(() => ({ defaultValue: [] })),
+    syncedLaunchOptionIds: bindable<string[]>(() => ({
+      defaultValue: [],
+      sync: true,
+    })),
     deleteGroup: bindable(() => ({ defaultValue: false })),
     showAdvanced: bindable(() => ({ defaultValue: false })),
     priorityInput: bindable<string | null>(() => ({ defaultValue: null })),
@@ -413,7 +416,11 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       },
       editValue(editor) {
         const { context, event } = editor
-        const { siblings, hidePerValue } = current(editor)
+        // A previous duplicate can already be in the store before React renders it.
+        const { siblings, hidePerValue } = current(
+          editor,
+          editor.prop("settings").store.state.launchOptions,
+        )
         const value = siblings.find((item) => item.id === event.id)
         if (!hidePerValue || !value) return
         if (event.type === "MOVE_VALUE") {

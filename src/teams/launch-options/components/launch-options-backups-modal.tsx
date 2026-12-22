@@ -32,6 +32,10 @@ export function LaunchOptionsBackupsModal({
     return <div>Loading backups...</div>
   }
 
+  if (api.state === "restoring") {
+    return <div role="status">Restoring backup...</div>
+  }
+
   if (!api.backups.length) {
     return <div>No original launch options backups found for this app.</div>
   }

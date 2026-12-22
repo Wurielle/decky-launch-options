@@ -26,7 +26,7 @@ interface PluginServices {
   preferences: typeof preferencesStore
   sync: typeof launchOptionsSyncService
   store: StoreAdapter
-  platform: PlatformAdapter
+  platform: PlatformAdapter & Pick<typeof platformAdapter, "observeInfo">
   onNotify: (notification: Notification) => void
 }
 

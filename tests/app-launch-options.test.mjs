@@ -73,6 +73,57 @@ test("app machine waits for settings and keeps the latest matching store snapsho
   assert.equal(api().originalLaunchOptions, "loaded")
 })
 
+test("settings and backups stay available without a Steam response", async (t) => {
+  const fixture = setup(t)
+  let publish
+  fixture.store.subscribeApp = (_, callback) => {
+    publish = callback
+    return () => {}
+  }
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  assert.equal(api().snapshot, null)
+  assert.equal(api().state, "ready")
+  assert.equal(api().profileKey, profileKey)
+  api().selectTab("__advanced")
+  api().setDisableAutoManage(true)
+  api().setOriginalLaunchOptions("--saved")
+  await settle()
+  assert.equal(api().activeTab, "__advanced")
+  assert.equal(
+    fixture.platform.data.profiles[profileKey].disableAutoManageLaunchOptions,
+    true,
+  )
+
+  for (const snapshot of [
+    null,
+    { ...fixture.store.snapshot(), status: "loading" },
+  ]) {
+    if (snapshot) publish(snapshot)
+    await settle()
+    assert.equal(api().waitingForApp, true)
+    assert.equal(api().showApply, false)
+    assert.equal(api().canManuallyChange, false)
+    api().apply()
+    api().revert()
+    api().reset()
+    api().requestDeleteAllBackups()
+    await settle()
+    assert.equal(api().pendingConfirmation.type, "deleteAllBackups")
+    api().cancel()
+    await settle()
+  }
+  assert.deepEqual(fixture.events, ["save", "save"])
+  publish(fixture.store.snapshot())
+  await settle()
+  assert.equal(api().waitingForApp, false)
+  assert.equal(api().canManuallyChange, true)
+  assert.equal(api().activeTab, "__advanced")
+})
+
 test("a loading snapshot dismisses a pending deletion before the app is ready again", async (t) => {
   const { api, store, events } = await appMachine(t, [{ id: "one" }])
   api().requestDeleteOption("one")
@@ -123,7 +174,9 @@ test("live scope and profile updates publish changes and release subscriptions",
   assert.equal(api().scopeLabel, "Games")
   store.emit({ status: "loading" })
   await settle()
-  assert.equal(api().state, "loading")
+  assert.equal(api().state, "ready")
+  assert.equal(api().waitingForApp, true)
+  assert.equal(api().canManuallyChange, false)
   api().apply()
   store.emit({ status: "unknown", isAuthoritative: false })
   await settle()

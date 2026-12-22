@@ -227,7 +227,8 @@ test("cancel and host dismissal each cancel once, cleanup never cancels a later 
 })
 
 test("the Steam patch passes the selected app or current library route to sync", (t) => {
-  const { sync, params, modules } = fixture(t)
+  const { sync, params, platform, modules } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
   const ids = []
   sync.autoApplyIfEligible = async (id) => ids.push(id)
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
@@ -237,4 +238,23 @@ test("the Steam patch passes the selected app or current library route to sync",
   ApplyLaunchOptions({})
   assert.equal(ApplyLaunchOptions({ appid: 42, children: "menu" }), "menu")
   assert.deepEqual(ids, ["620", "42"])
+})
+
+test("metadata recovery only triggers auto-apply for the still-mounted app", (t) => {
+  const { sync, platform, modules, unmount } = fixture(t)
+  const listeners = new Set()
+  platform.observeInfo = (notify) => {
+    listeners.add(notify)
+    return () => listeners.delete(notify)
+  }
+  const ids = []
+  sync.autoApplyIfEligible = async (id) => ids.push(id)
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ appid: 42 })
+  ApplyLaunchOptions({ appid: 620 })
+  assert.deepEqual(ids, [])
+  for (const notify of listeners) notify({})
+  assert.deepEqual(ids, ["620"])
+  unmount()
+  assert.equal(listeners.size, 0)
 })

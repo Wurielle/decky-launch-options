@@ -1,5 +1,6 @@
 import { useParams } from "@decky/ui"
 import { PropsWithChildren, useEffect } from "react"
+import { platformAdapter } from "../adapters/decky"
 import { launchOptionsSyncService } from "../stores"
 
 export function ApplyLaunchOptions(
@@ -10,11 +11,13 @@ export function ApplyLaunchOptions(
 
   useEffect(() => {
     if (!appid) return
-    void launchOptionsSyncService
-      .autoApplyIfEligible(String(appid))
-      .catch((error) => {
-        console.error("DLO automatic apply failed", error)
-      })
+    return platformAdapter.observeInfo(() => {
+      void launchOptionsSyncService
+        .autoApplyIfEligible(String(appid))
+        .catch((error) => {
+          console.error("DLO automatic apply failed", error)
+        })
+    })
   }, [appid])
   return props.children
 }

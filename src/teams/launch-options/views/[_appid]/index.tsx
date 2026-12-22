@@ -194,11 +194,14 @@ function OptionsTab({
   )
 }
 
-function AdvancedTab({ api, profileKey }: { api: AppApi; profileKey: string }) {
+function AdvancedTab({ api }: { api: AppApi }) {
   const busy = api.state === "applying"
   const current = (
     <div>
-      <strong>Current:</strong> {api.currentCommand.trim() || "(empty)"}
+      <strong>Current:</strong>{" "}
+      {api.waitingForApp
+        ? "Waiting for Steam..."
+        : api.currentCommand.trim() || "(empty)"}
     </div>
   )
   const commands = (
@@ -315,7 +318,7 @@ function AdvancedTab({ api, profileKey }: { api: AppApi; profileKey: string }) {
                 onSelected: () =>
                   showForm("Original launch options backups", (close) => (
                     <LaunchOptionsBackupsModal
-                      profileKey={profileKey}
+                      profileKey={api.profileKey}
                       onRestored={close}
                     />
                   )),
@@ -361,7 +364,7 @@ function AppLaunchOptions({ appId }: { appId: string }) {
     return () => window.clearTimeout(timeout)
   }, [api.activeTab])
 
-  if (api.state === "loading" || !api.snapshot) {
+  if (api.state === "loading") {
     return <SteamSpinner width="100%" height="100%" />
   }
 
@@ -397,9 +400,7 @@ function AppLaunchOptions({ appId }: { appId: string }) {
             {
               id: "__advanced",
               title: "Advanced",
-              content: readyToShow && (
-                <AdvancedTab api={api} profileKey={api.snapshot.profileKey} />
-              ),
+              content: readyToShow && <AdvancedTab api={api} />,
             },
             optionsTab("local", "Local"),
             optionsTab("global", "Global"),

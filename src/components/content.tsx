@@ -30,13 +30,10 @@ export function Content() {
   const { store, platform, onNotify } = usePlugin()
   const [command, setCommand] = useState<string | null>(null)
 
-  useEffect(() => {
-    void store
-      .getManagedCommand()
-      .then(setCommand, (error) =>
-        console.error("DLO metadata unavailable", error),
-      )
-  }, [store])
+  useEffect(
+    () => platform.observeInfo(({ COMMAND }) => setCommand(COMMAND)),
+    [platform],
+  )
 
   useLayoutEffect(() => {
     const resetScroll = () => resetAncestorScrollPositions(contentRef.current)
