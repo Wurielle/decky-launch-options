@@ -22,7 +22,14 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
   // Paths are constant for this plugin instance. Share the in-flight request
   // with Steam subscriptions and allow a failed request to be retried.
   private info?: ReturnType<typeof api.get_info>
+  private resolvedInfo?: Awaited<ReturnType<typeof api.get_info>>
   private readonly infoListeners = new Set<() => void>()
+
+  // Dismount can only use already-resolved metadata. Decky may have stopped
+  // the backend before any outstanding requests return.
+  get cachedInfo() {
+    return this.resolvedInfo
+  }
 
   onInfoReady = (listener: () => void) => {
     this.infoListeners.add(listener)
@@ -32,6 +39,7 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
   getInfo = () => {
     return (this.info ??= api.get_info().then(
       (info) => {
+        this.resolvedInfo = info
         for (const listener of this.infoListeners) listener()
         this.infoListeners.clear()
         return info

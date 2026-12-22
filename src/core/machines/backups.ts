@@ -19,8 +19,9 @@ interface BackupsSchema {
     platform: PlatformAdapter
     profileKey: string
     onNotify?: (notification: Notification) => void
+    onRestored?: () => void
   }
-  state: "loading" | "ready" | "confirmingDelete"
+  state: "loading" | "ready" | "confirmingDelete" | "restoring"
   context: {
     backups: Backup[]
     pendingId: string | null
@@ -29,6 +30,7 @@ interface BackupsSchema {
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
     | { type: "RESTORE"; backupId: string }
+    | { type: "RESTORE_FINISHED"; notification: Notification }
     | { type: "COPY"; backupId: string }
     | { type: "REQUEST_DELETE"; backupId: string }
     | ConfirmationEvent
@@ -38,10 +40,11 @@ interface BackupsSchema {
     | "select"
     | "clear"
     | "restoreOrCopy"
+    | "finishRestore"
     | "deleteBackup"
     | "notify"
   effect: "observeBackups"
-  guard: never
+  guard: "hasBackup"
 }
 
 function failure(title: string, error: unknown): Notification {
@@ -63,6 +66,10 @@ export const backupsMachine = createMachine<BackupsSchema>({
   on: {
     BACKUPS_UPDATED: [
       {
+        guard: ({ state }) => state.matches("restoring"),
+        actions: ["updateBackups"],
+      },
+      {
         // A refresh can remove the backup while the confirmation is open.
         guard: ({ context, event }) =>
           event.type === "BACKUPS_UPDATED" &&
@@ -80,17 +87,22 @@ export const backupsMachine = createMachine<BackupsSchema>({
     ready: {
       entry: ["clear"],
       on: {
-        RESTORE: { actions: ["restoreOrCopy"] },
+        RESTORE: {
+          guard: "hasBackup",
+          target: "restoring",
+          actions: ["restoreOrCopy"],
+        },
         COPY: { actions: ["restoreOrCopy"] },
         REQUEST_DELETE: {
-          guard: ({ context, event }) =>
-            event.type === "REQUEST_DELETE" &&
-            context
-              .get("backups")
-              .some((backup) => backup.id === event.backupId),
+          guard: "hasBackup",
           target: "confirmingDelete",
           actions: ["select"],
         },
+      },
+    },
+    restoring: {
+      on: {
+        RESTORE_FINISHED: { target: "ready", actions: ["finishRestore"] },
       },
     },
     confirmingDelete: {
@@ -105,6 +117,11 @@ export const backupsMachine = createMachine<BackupsSchema>({
     },
   },
   implementations: {
+    guards: {
+      hasBackup: ({ context, event }) =>
+        "backupId" in event &&
+        context.get("backups").some((backup) => backup.id === event.backupId),
+    },
     effects: {
       observeBackups({ prop, send }) {
         const settings = prop("settings")
@@ -148,7 +165,10 @@ export const backupsMachine = createMachine<BackupsSchema>({
         if (!backup) return
         const { command } = backup
         const notify = (notification: Notification) =>
-          send({ type: "NOTIFY", notification })
+          send({
+            type: event.type === "RESTORE" ? "RESTORE_FINISHED" : "NOTIFY",
+            notification,
+          })
         const body = command || "(empty)"
         if (event.type === "RESTORE") {
           const settings = prop("settings")
@@ -176,6 +196,11 @@ export const backupsMachine = createMachine<BackupsSchema>({
           notify(failure("Copy failed", "Clipboard unavailable."))
         }
       },
+      finishRestore({ prop, event }) {
+        if (event.type !== "RESTORE_FINISHED") return
+        prop("onNotify")?.(event.notification)
+        if (event.notification.tone === "success") prop("onRestored")?.()
+      },
       async deleteBackup({ prop, context, send }) {
         const id = context.get("pendingId")
         if (id === null) return
@@ -195,7 +220,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
   },
 })
 
-function formatBackupDate(date: string) {
+export function formatBackupDate(date: string) {
   const parsed = new Date(date)
   if (Number.isNaN(parsed.getTime())) return date
   return new Intl.DateTimeFormat(undefined, {

@@ -92,8 +92,9 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
         : findMerge(prop)
     return {
       confirmationId: bindable(() => ({ defaultValue: 0 })),
-      data: bindable(() => ({ defaultValue: data })),
-      submitting: bindable(() => ({ defaultValue: false })),
+      // Same-tick submits must see both the latest draft and any save in flight.
+      data: bindable(() => ({ defaultValue: data, sync: true })),
+      submitting: bindable(() => ({ defaultValue: false, sync: true })),
     }
   },
   effects: ["subscribe"],
@@ -128,6 +129,7 @@ export const envVarMergeEditorMachine = createMachine<EnvVarMergeEditorSchema>({
     effects: {
       subscribe({ prop, context, send }) {
         if (prop("mode") !== "edit") return
+        context.set("data", findMerge(prop))
         return prop("settings").store.subscribe(({ currentVal, prevVal }) => {
           if (
             currentVal.environmentVariableMerges ===

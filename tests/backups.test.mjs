@@ -19,16 +19,21 @@ async function start(t, backups = [first, empty, unrelated]) {
   await settings.load()
   platform.backups = backups
   const notifications = []
+  const restored = []
   const machine = startMachine(t, backupsMachine, connect, {
     settings,
     platform,
     profileKey,
     onNotify: (notification) => notifications.push(notification),
+    onRestored: () =>
+      restored.push(
+        settings.persisted().profiles[profileKey].originalLaunchOptions,
+      ),
   })
   assert.equal(machine.api().state, "loading")
   await settle()
   assert.equal(machine.api().state, "ready")
-  return { ...fixture, ...machine, notifications }
+  return { ...fixture, ...machine, notifications, restored }
 }
 
 test("a removed backup's dialog cannot delete the next backup", async (t) => {
@@ -71,7 +76,8 @@ test("the observer tracks only this profile, updates an empty list and releases 
 })
 
 test("restore saves the original command, including an empty one, without writing to the store", async (t) => {
-  const { api, store, events, platform, notifications } = await start(t)
+  const { api, store, events, platform, notifications, restored } =
+    await start(t)
   assert.deepEqual(api().backups, [first, empty])
   for (const backup of [first, empty]) {
     api().restore(backup.id)
@@ -87,7 +93,35 @@ test("restore saves the original command, including an empty one, without writin
     })
   }
   assert.equal(store.command, "--custom")
+  assert.deepEqual(restored, [first.command, ""])
   assert.deepEqual(events, ["save", "save"])
+})
+
+test("restore waits for persistence and ignores repeated actions across a backup refresh", async (t) => {
+  const { api, settings, platform, restored, events } = await start(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  api().restore(first.id)
+  api().restore(first.id)
+  await settle()
+  settings.queryClient.setQueryData(
+    settings.backupsQuery(profileKey).queryKey,
+    [empty],
+  )
+  await settle()
+  assert.equal(api().state, "restoring")
+  assert.deepEqual(restored, [])
+  api().restore(empty.id)
+  gate.resolve()
+  await settle()
+  assert.deepEqual(restored, [first.command])
+  assert.deepEqual(events, ["save"])
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [empty])
 })
 
 test("copy sends the raw command and handles a missing or rejecting clipboard", async (t) => {
@@ -185,7 +219,7 @@ test("cache changes retain a valid confirmation and dismiss a stale one", async 
 })
 
 test("restore and delete failures preserve data and never notify success", async (t) => {
-  const { api, platform, settings, notifications } = await start(t)
+  const { api, platform, settings, notifications, restored } = await start(t)
   platform.saveSettings = async () => {
     throw Error("offline")
   }
@@ -194,6 +228,7 @@ test("restore and delete failures preserve data and never notify success", async
   }
   api().restore(first.id)
   await settle()
+  assert.deepEqual(restored, [])
   assert.equal(settings.actions.getAppOriginalLaunchOptions(profileKey), "")
   api().requestDelete(first.id)
   await settle()

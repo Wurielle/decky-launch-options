@@ -4,6 +4,7 @@ import { FaChevronDown, FaChevronUp } from "react-icons/fa"
 import { debugLaunchOptions } from "../debug-launch-options"
 import { batchCreateLaunchOptionsEventType } from "../core/shared"
 import { DebugLogModal } from "./debug-log-modal"
+import { PluginProvider } from "./plugin-provider"
 
 export function DeveloperOptions() {
   const [showMore, setShowMore] = useState(false)
@@ -27,7 +28,9 @@ export function DeveloperOptions() {
               layout="below"
               onClick={() => {
                 const modalResult = showModal(
-                  <DebugLogModal onClose={() => modalResult.Close()} />,
+                  <PluginProvider>
+                    <DebugLogModal onClose={() => modalResult.Close()} />
+                  </PluginProvider>,
                 )
               }}
             >

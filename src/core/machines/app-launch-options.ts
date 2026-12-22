@@ -180,13 +180,14 @@ function optionLists(inputs: Inputs) {
       const choices = valueId
         ? items.filter((item) => item.valueId === valueId).reverse()
         : []
-      const selected = choices.find(checked) ?? choices[0]
+      const selectedOption = choices.find(checked)
       return [
         {
           ...row,
           isChecked: checked(launchOption),
           choices,
-          selectedId: selected?.id ?? launchOption.id,
+          selectedOption,
+          selectedId: selectedOption?.id ?? choices[0]?.id ?? launchOption.id,
         },
       ]
     })
@@ -445,7 +446,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       {
         guard: ({ event }) => event.snapshot.status === "loading",
         target: "loading",
-        actions: ["receive"],
+        actions: ["receive", "clear"],
       },
       { target: "ready", actions: ["receive"] },
     ],

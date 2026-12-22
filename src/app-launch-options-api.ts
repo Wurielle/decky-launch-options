@@ -7,13 +7,13 @@ import {
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
   launchOptionsLifecycle,
+  platformAdapter,
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
 import { getLaunchOptionState } from "./core/utils"
 import { createProfileActions } from "./core/settings/profile-actions"
 import { settingsService, launchOptionsSyncService } from "./stores"
-import { getInfoQueryOptions, queryClient } from "./queries/settings"
 
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */
 export const appLaunchOptionsApiVersion = 1
@@ -129,7 +129,7 @@ async function handleAppRequest(
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
 
-  const info = await queryClient.ensureQueryData(getInfoQueryOptions)
+  const info = await platformAdapter.getInfo()
   let settings = await settingsService.load()
   let managed = appLaunchOptionsIncludesSupportedDloCommand(current, info)
 

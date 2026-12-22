@@ -1,11 +1,40 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { VanillaMachine } from "@zag-js/vanilla"
+import {
+  connect as connectEditor,
+  envVarMergeEditorMachine,
+} from "../src/core/machines/env-var-merge-editor.ts"
 import {
   connect,
   masterDetailMachine,
 } from "../src/core/machines/master-detail.ts"
 import { setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
+
+test("the sidebar and editor catch a load between first render and subscribing", async (t) => {
+  const { settings, platform } = setup(t)
+  const merge = { id: "flags", name: "FLAGS", delimiter: "," }
+  const sidebar = new VanillaMachine(masterDetailMachine, {
+    settings,
+    collection: "environmentVariableMerges",
+  })
+  const editor = new VanillaMachine(envVarMergeEditorMachine, {
+    settings,
+    mode: "edit",
+    id: merge.id,
+  })
+  platform.data = { environmentVariableMerges: [merge] }
+  await settings.load()
+  sidebar.start()
+  editor.start()
+  t.after(() => sidebar.stop())
+  t.after(() => editor.stop())
+  assert.deepEqual(connect(sidebar.service).items, [
+    { id: "flags", title: "FLAGS" },
+  ])
+  assert.deepEqual(connectEditor(editor.service).data, merge)
+})
 
 for (const collection of ["launchOptions", "environmentVariableMerges"]) {
   test(`${collection} sidebar follows settings order and falls back when a selection disappears`, async (t) => {

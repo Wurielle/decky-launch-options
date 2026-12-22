@@ -1,12 +1,9 @@
 import { Field, Focusable, TextField } from "@decky/ui"
-import { EnvironmentVariableMerge } from "../core/shared"
+import type { EnvironmentVariableMerge } from "../core/shared"
 
 interface EnvironmentVariableMergeFieldsProps {
   data: EnvironmentVariableMerge
-  onChange: <K extends keyof EnvironmentVariableMerge>(
-    field: K,
-    value: EnvironmentVariableMerge[K],
-  ) => void
+  onChange: (field: "name" | "delimiter", value: string) => void
 }
 
 export function EnvironmentVariableMergeFields({

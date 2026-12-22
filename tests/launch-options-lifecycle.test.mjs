@@ -42,19 +42,13 @@ function mount({
   shellReady = Promise.resolve(true),
   persisted,
   runForProfile = (_, operation) => operation(),
+  events = [],
+  routes = [],
 } = {}) {
-  const cache = new Map()
-  const queryClient = {
-    fetchQuery(options) {
-      const ready = options.queryKey === "settings" ? settingsReady : infoReady
-      return ready.then((value) => {
-        cache.set(options.queryKey, value)
-        return value
-      })
-    },
-    getQueryData(key) {
-      return cache.get(key)
-    },
+  let saved
+  const platformAdapter = {
+    getInfo: () =>
+      infoReady.then((value) => (platformAdapter.cachedInfo = value)),
   }
   const context = vm.createContext({
     window,
@@ -109,33 +103,46 @@ function mount({
     "@decky/ui": { staticClasses: {} },
     "@decky/api": {
       definePlugin: (fn) => fn,
-      routerHook: { addRoute() {}, removeRoute() {}, removePatch() {} },
+      routerHook: {
+        addRoute(_path, render) {
+          routes.push(render)
+        },
+        removeRoute() {},
+        removePatch() {},
+      },
     },
     "react-icons/fa": {},
     "./core/shared": {
+      batchCreateLaunchOptionsEventType: "batch",
+      importRecipeEventType: "import",
       routes: {
         appLaunchOptions() {},
         launchOptionsManagerItem() {},
         environmentVariableMergesManagerItem() {},
       },
     },
-    "@tanstack/react-query": {},
+    "./components/plugin-provider": { PluginProvider: "PluginProvider" },
+    "./components/batch-add-launch-options": {
+      batchCreateLaunchOptions: (data) => events.push(["batch", data]),
+      importRecipe: (data) => events.push(["import", data]),
+    },
     "./patches/context-menu": { default: () => ({ unpatch() {} }) },
     "./patches/library-app": { libraryAppPatch: () => [] },
-    "./query": {
-      queryClient,
-      getInfoQueryOptions: { queryKey: "info" },
-    },
     "./adapters/decky": {
       ...utilityExports,
+      platformAdapter,
       storeAdapter: { isLauncherReady: () => shellReady },
     },
     "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
       launchOptionsSyncService: { runForProfile },
       settingsService: {
-        load: () => queryClient.fetchQuery({ queryKey: "settings" }),
-        persisted: persisted ?? (() => cache.get("settings")),
+        queryClient: {
+          mount: () => events.push("mount"),
+          unmount: () => events.push("unmount"),
+        },
+        load: () => settingsReady.then((value) => (saved = value)),
+        persisted: persisted ?? (() => saved),
         dispose() {},
       },
       preferencesStore: {
@@ -152,6 +159,32 @@ function mount({
   )
   return exports.default()
 }
+
+test("plugin roots share the provider and recipe listeners follow the plugin lifetime", async () => {
+  const routes = []
+  const events = []
+  const plugin = mount({ routes, events })
+  assert.equal(routes.length, 3)
+  for (const root of [plugin.content, ...routes.map((render) => render())])
+    assert.equal(root[0], "PluginProvider")
+
+  const options = [{ name: "Example" }]
+  const recipe = { launchOptions: options }
+  const dispatch = () => {
+    window.dispatchEvent(new CustomEvent("batch", { detail: options }))
+    window.dispatchEvent(new CustomEvent("import", { detail: recipe }))
+  }
+  dispatch()
+  plugin.onDismount()
+  await restoredWithinTurn()
+  dispatch()
+  assert.deepEqual(events, [
+    "mount",
+    ["batch", options],
+    ["import", recipe],
+    "unmount",
+  ])
+})
 
 function manualHandoff() {
   window.dloLaunchOptionsRestored = Promise.resolve({

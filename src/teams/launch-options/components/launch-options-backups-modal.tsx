@@ -1,108 +1,72 @@
-import { toaster } from "@decky/api"
-import { ConfirmModal, Field, Focusable, showModal } from "@decky/ui"
+import { Field, Focusable } from "@decky/ui"
+import { useMachine } from "@zag-js/react"
 import {
-  useDeleteOriginalLaunchOptionsBackupMutation,
-  useGetOriginalLaunchOptionsBackupsQuery,
-} from "../../../query"
-import { platformAdapter } from "../../../adapters/decky"
-import { ActionMenuButton } from "../../../components/action-menu-button"
+  ActionMenuButton,
+  type MenuAction,
+} from "../../../components/action-menu-button"
+import { useConfirmation, usePlugin } from "../../../components/plugin-provider"
+import { backupsMachine, connectBackups } from "../../../core/machines"
+import { formatBackupDate } from "../../../core/machines/backups"
 
 interface LaunchOptionsBackupsModalProps {
-  appid: string
-  onRestore: (command: string) => void
-}
-
-function formatBackupDate(date: string): string {
-  const parsedDate = new Date(date)
-  if (Number.isNaN(parsedDate.getTime())) return date
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(parsedDate)
+  profileKey: string
+  onRestored: () => void
 }
 
 export function LaunchOptionsBackupsModal({
-  appid,
-  onRestore,
+  profileKey,
+  onRestored,
 }: LaunchOptionsBackupsModalProps) {
-  const backupsQuery = useGetOriginalLaunchOptionsBackupsQuery(appid)
-  const deleteBackupMutation = useDeleteOriginalLaunchOptionsBackupMutation()
-  const backups = backupsQuery.data ?? []
+  const { settings, platform, store, onNotify } = usePlugin()
+  const service = useMachine(backupsMachine, {
+    settings,
+    platform,
+    profileKey,
+    onNotify,
+    onRestored,
+  })
+  const api = connectBackups(service)
+  useConfirmation(api, api.pendingConfirmation)
 
-  const confirmDeleteBackup = (backupId: string, date: string) => {
-    showModal(
-      <ConfirmModal
-        strTitle="Delete original launch options backup"
-        strDescription={`Do you want to delete the backup from ${formatBackupDate(date)}?`}
-        strOKButtonText="Confirm"
-        strCancelButtonText="Cancel"
-        onOK={async () => {
-          deleteBackupMutation.mutate({ appid, backupId })
-        }}
-      />,
-    )
-  }
-
-  if (backupsQuery.isLoading) {
+  if (api.state === "loading") {
     return <div>Loading backups...</div>
   }
 
-  if (!backups.length) {
+  if (!api.backups.length) {
     return <div>No original launch options backups found for this app.</div>
+  }
+
+  function backupActions(id: string) {
+    const actions: MenuAction[] = []
+    if (store.capabilities.originalLaunchOptions) {
+      actions.push({ label: "Restore", onSelected: () => api.restore(id) })
+    }
+    if (store.capabilities.copyCommand && platform.copyToClipboard) {
+      actions.push({
+        label: "Copy to clipboard",
+        onSelected: () => api.copy(id),
+      })
+    }
+    actions.push({
+      label: "Delete",
+      tone: "destructive",
+      onSelected: () => api.requestDelete(id),
+    })
+    return actions
   }
 
   return (
     <Focusable style={{ maxHeight: "55vh", overflowY: "auto" }}>
-      {backups.map((backup) => (
+      {api.backups.map((backup) => (
         <Field
-          key={`${backup.date}:${backup.command}`}
+          key={backup.id}
           label={formatBackupDate(backup.date)}
           description={backup.command || "(empty)"}
-          childrenLayout={"inline"}
+          childrenLayout="inline"
         >
           <ActionMenuButton
             label="Backup actions"
-            actions={[
-              {
-                label: "Restore",
-                onSelected: () => {
-                  onRestore(backup.command)
-                  toaster.toast({
-                    title: "Backup restored",
-                    body: backup.command || "(empty)",
-                    duration: 5000,
-                  })
-                },
-              },
-              {
-                label: "Copy to clipboard",
-                onSelected: () => {
-                  platformAdapter.copyToClipboard(backup.command).then(
-                    () => {
-                      toaster.toast({
-                        title: "Copied to clipboard",
-                        body: backup.command || "(empty)",
-                        duration: 5000,
-                      })
-                    },
-                    () => {
-                      toaster.toast({
-                        title: "Copy failed",
-                        body: "Clipboard unavailable.",
-                        duration: 5000,
-                        critical: true,
-                      })
-                    },
-                  )
-                },
-              },
-              {
-                label: "Delete",
-                tone: "destructive",
-                onSelected: () => confirmDeleteBackup(backup.id, backup.date),
-              },
-            ]}
+            actions={backupActions(backup.id)}
           />
         </Field>
       ))}

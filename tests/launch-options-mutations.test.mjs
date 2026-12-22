@@ -145,13 +145,6 @@ beforeEach(async () => {
   const stores = dataURL(
     `export const {settingsService, launchOptionsSyncService} = globalThis.__dloMutationFixture.services; // ${sequence}`,
   )
-  const settings = await sourceModule("src/queries/settings.ts", {
-    "@tanstack/react-query": dataURL(
-      "export const queryOptions = x => x, useMutation = null, useQuery = null",
-    ),
-    "../adapters/decky": adapters,
-    "../stores": stores,
-  })
   dloApi = await import(
     await sourceModule("src/app-launch-options-api.ts", {
       "./core/shared": fileURL("src/core/shared.ts"),
@@ -161,7 +154,6 @@ beforeEach(async () => {
         "src/core/settings/profile-actions.ts",
       ),
       "./stores": stores,
-      "./queries/settings": settings,
     })
   )
 })
@@ -648,8 +640,10 @@ test("a successful info retry reclassifies an open page without a new Steam even
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(snapshots.at(-1).status, "unknown")
   assert.equal(snapshots.at(-1).isExactManagedCommand, false)
+  assert.equal(fixture.platform.cachedInfo, undefined)
   fixture.infoError = null
   await fixture.platform.getInfo()
+  assert.deepEqual(fixture.platform.cachedInfo, info)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(snapshots.at(-1).status, "managed")
   assert.equal(snapshots.at(-1).isExactManagedCommand, true)

@@ -35,6 +35,7 @@ interface EditorSchema {
     deleteByValueId?: boolean
     onSubmit?: (data: LaunchOption) => void
     onDelete?: () => void
+    onUpdate?: () => void
     onNotify?: (notification: Notification) => void
   } & (
     | {
@@ -65,7 +66,12 @@ interface EditorSchema {
     | { type: "SET_FIELD"; field: Field; value: LaunchOption[Field] }
     | { type: "PRIORITY_INPUT"; value: string }
     | {
-        type: "BLUR_PRIORITY" | "TOGGLE_ADVANCED" | "SUBMIT" | "REQUEST_DELETE"
+        type:
+          | "BLUR_PRIORITY"
+          | "TOGGLE_ADVANCED"
+          | "SUBMIT"
+          | "REQUEST_DELETE"
+          | "VALUE_DELETED"
       }
     | ConfirmationEvent
     | { type: "MOVE_VALUE"; id: string; direction: -1 | 1 }
@@ -79,32 +85,54 @@ interface EditorSchema {
     | "confirm"
     | "cancel"
     | "editValue"
+    | "valueDeleted"
   effect: "subscribe"
   guard: never
 }
 
 type Editor = Params<EditorSchema>
 
-function current({ context, prop }: Pick<Editor, "context" | "prop">) {
-  const options = context.get("options")
+function current(
+  { context, prop }: Pick<Editor, "context" | "prop">,
+  options = context.get("options"),
+  previous?: LaunchOption,
+) {
   const ids = new Set(context.get("syncedLaunchOptionIds"))
-  const siblings = options.filter((item) => ids.has(item.id)).reverse()
   const draft = context.get("draft")
   const data =
-    draft ?? siblings.find((item) => item.id === context.get("activeId"))
+    draft ??
+    options.find(
+      (item) => item.id === context.get("activeId") && ids.has(item.id),
+    )
+  // A nested edit may temporarily move a value out of the frozen group.
+  // On deletion, retarget only within the group the active value just left.
+  const valueId = (data ?? previous)?.valueId
+  const siblings = options
+    .filter((item) => ids.has(item.id) && item.valueId === valueId)
+    .reverse()
   const hidePerValue = !draft && prop("commonOnly") !== false && !!data?.valueId
   return { data, options, siblings, hidePerValue }
 }
 
-function dropdownValue(editor: Editor, id: string) {
-  const { hidePerValue, siblings } = current(editor)
+function hasRemainingValues(editor: Editor) {
+  const options = editor.prop("settings").store.state.launchOptions
+  return current(editor, options, current(editor).data).siblings.length > 0
+}
+
+function dropdownValue(
+  { hidePerValue, siblings }: ReturnType<typeof current>,
+  id: string,
+) {
   return hidePerValue && siblings.find((item) => item.id === id)
 }
 
-function isCurrent(editor: Editor, pending: Confirmation) {
+function isCurrent(
+  snapshot: ReturnType<typeof current>,
+  pending: Confirmation,
+) {
   return pending.type === "deleteValue"
-    ? !!dropdownValue(editor, pending.id)
-    : current(editor).data?.id === pending.id
+    ? !!dropdownValue(snapshot, pending.id)
+    : snapshot.data?.id === pending.id
 }
 
 // Observe this recipe's own save, even when other editors queue writes.
@@ -132,7 +160,7 @@ function change(
   value: LaunchOption[Field],
 ) {
   const { context, prop } = editor
-  const { data } = current(editor)
+  const { data, siblings } = current(editor)
   if (!data || field === "id" || context.get("submitting")) return
   if (field === "priority" && !Number.isFinite(value)) return
   if (
@@ -144,18 +172,14 @@ function change(
   if (context.get("draft")) {
     context.set("draft", { ...data, [field]: value })
   } else {
-    const ids = [...context.get("syncedLaunchOptionIds")]
-    actions(editor).updateLaunchOption(
-      data,
-      field,
-      value,
-      prop("syncCommonFields"),
-      ids,
-    )
+    const ids = siblings.map((item) => item.id)
+    actions(editor, (saved) => {
+      if (saved) prop("onUpdate")?.()
+    }).updateLaunchOption(data, field, value, prop("syncCommonFields"), ids)
   }
 }
 
-function valueLabel(item: LaunchOption) {
+export function valueLabel(item: LaunchOption) {
   return item.valueName || item.on || item.name || "Unnamed"
 }
 
@@ -174,13 +198,15 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
   context: ({ prop, bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
+    // Same-tick submits must see both the latest field edit and any in-flight save.
     draft: bindable(() => ({
+      sync: true,
       defaultValue:
         prop("mode") === "create"
           ? launchOptionFactory(prop("defaultValue"))
           : null,
     })),
-    submitting: bindable(() => ({ defaultValue: false })),
+    submitting: bindable(() => ({ defaultValue: false, sync: true })),
     activeId: bindable<string | undefined>(() => ({
       defaultValue: prop("launchOptionId"),
     })),
@@ -220,13 +246,14 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           actions: ["request"],
         },
         REQUEST_DELETE_VALUE: {
-          guard: (editor) => !!dropdownValue(editor, editor.event.id),
+          guard: (editor) => !!dropdownValue(current(editor), editor.event.id),
           target: "confirmingDeleteValue",
           actions: ["request"],
         },
         MOVE_VALUE: { actions: ["editValue"] },
         DUPLICATE_VALUE: { actions: ["editValue"] },
         SET_FALLBACK: { actions: ["editValue"] },
+        VALUE_DELETED: { actions: ["valueDeleted"] },
       },
     },
     confirmingGlobalEnable: confirmation,
@@ -238,7 +265,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       subscribe(editor) {
         const { prop, context } = editor
         const settings = prop("settings")
-        function refresh() {
+        function refresh(previous?: LaunchOption) {
           const options = settings.store.state.launchOptions
           context.set("options", options)
           if (context.get("draft")) return
@@ -259,7 +286,8 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
               !!active.valueId && !!prop("deleteByValueId"),
             )
           } else if (!active && prop("commonOnly") !== false) {
-            const { siblings } = current(editor)
+            // React can batch context writes until after this subscription.
+            const { siblings } = current(editor, options, previous)
             const next =
               siblings.find((item) => item.fallbackValue) ?? siblings[0]
             if (next) context.set("activeId", next.id)
@@ -268,13 +296,16 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         refresh()
         return settings.store.subscribe(({ prevVal, currentVal }) => {
           if (prevVal.launchOptions === currentVal.launchOptions) return
-          const before = current(editor).data
-          refresh()
-          const after = current(editor).data
-          if (before?.id !== after?.id || before?.priority !== after?.priority)
+          const before = current(editor, prevVal.launchOptions).data
+          refresh(before)
+          const after = current(editor, currentVal.launchOptions)
+          if (
+            before?.id !== after.data?.id ||
+            before?.priority !== after.data?.priority
+          )
             context.set("priorityInput", null)
           const pending = context.get("pending")
-          if (pending && !isCurrent(editor, pending))
+          if (pending && !isCurrent(after, pending))
             editor.send({
               type: "CANCEL",
               confirmationId: context.get("confirmationId"),
@@ -320,10 +351,11 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       request(editor) {
         const { context, event } = editor
         context.set("confirmationId", (id) => id + 1)
-        const { data, siblings } = current(editor)
+        const snapshot = current(editor)
+        const { data, siblings } = snapshot
         if (!data) return
         if (event.type === "REQUEST_DELETE_VALUE") {
-          const value = dropdownValue(editor, event.id)
+          const value = dropdownValue(snapshot, event.id)
           if (value)
             context.set("pending", {
               type: "deleteValue",
@@ -350,8 +382,9 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const { context, prop } = editor
         const pending = context.get("pending")
         context.set("pending", null)
-        if (!pending || !isCurrent(editor, pending)) return
-        const { data } = current(editor)
+        const snapshot = current(editor)
+        if (!pending || !isCurrent(snapshot, pending)) return
+        const { data } = snapshot
         if (pending.type === "globalEnable") {
           change(editor, "enableGlobally", true)
           return
@@ -361,7 +394,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             if (data?.id === pending.id) context.set("activeId", data.id)
             return
           }
-          if (pending.type === "delete" || !current(editor).data)
+          if (pending.type === "delete" || !hasRemainingValues(editor))
             prop("onDelete")?.()
           prop("onNotify")?.({
             tone: "success",
@@ -374,6 +407,9 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         if (pending.type === "delete" && pending.deleteGroup)
           remove.deleteLaunchOptionsByIds([...pending.ids])
         else remove.deleteLaunchOption(pending.id)
+      },
+      valueDeleted(editor) {
+        if (!hasRemainingValues(editor)) editor.prop("onDelete")?.()
       },
       editValue(editor) {
         const { context, event } = editor
@@ -412,15 +448,21 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
   },
 })
 
-export function connect(service: Service<EditorSchema>) {
-  const { context, state, send, prop } = service
-  const { data, options, siblings, hidePerValue } = current(service)
-  const choices = (field: "group" | "valueId") => [
+export function quickSelectChoices(
+  options: LaunchOption[],
+  field: "group" | "valueId",
+) {
+  return [
     "",
     ...Array.from(
       new Set(options.map((item) => item[field]).filter(Boolean)),
     ).sort((a, b) => a.localeCompare(b)),
   ]
+}
+
+export function connect(service: Service<EditorSchema>) {
+  const { context, state, send, prop } = service
+  const { data, options, siblings, hidePerValue } = current(service)
   return {
     state: state.get(),
     mode: prop("mode"),
@@ -444,8 +486,8 @@ export function connect(service: Service<EditorSchema>) {
     priorityInput:
       context.get("priorityInput") ??
       (data?.priority ? String(data.priority) : ""),
-    groupOptions: choices("group"),
-    valueIdOptions: choices("valueId"),
+    groupOptions: quickSelectChoices(options, "group"),
+    valueIdOptions: quickSelectChoices(options, "valueId"),
     setField: <K extends Field>(field: K, value: LaunchOption[K]) =>
       send({ type: "SET_FIELD", field, value }),
     toggleAdvanced: () => send({ type: "TOGGLE_ADVANCED" }),
@@ -459,6 +501,7 @@ export function connect(service: Service<EditorSchema>) {
     moveValue: (id: string, direction: -1 | 1) =>
       send({ type: "MOVE_VALUE", id, direction }),
     duplicateValue: (id: string) => send({ type: "DUPLICATE_VALUE", id }),
+    valueDeleted: () => send({ type: "VALUE_DELETED" }),
     setFallback: (id: string, value: boolean) =>
       send({ type: "SET_FALLBACK", id, value }),
     ...connectConfirmation(context.get("confirmationId"), send),

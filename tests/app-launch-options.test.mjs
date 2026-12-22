@@ -73,6 +73,38 @@ test("app machine waits for settings and keeps the latest matching store snapsho
   assert.equal(api().originalLaunchOptions, "loaded")
 })
 
+test("a loading snapshot dismisses a pending deletion before the app is ready again", async (t) => {
+  const { api, store, events } = await appMachine(t, [{ id: "one" }])
+  api().requestDeleteOption("one")
+  await settle()
+  const dialog = api()
+  assert.equal(dialog.pendingConfirmation.type, "deleteOption")
+  store.emit({ status: "loading" })
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  store.emit()
+  await settle()
+  dialog.confirm()
+  api().selectTab("global")
+  await settle()
+  assert.equal(api().activeTab, "global")
+  assert.deepEqual(events, [])
+})
+
+test("a disabled dropdown keeps an edit target without displaying an active command", async (t) => {
+  const { api, settings } = await appMachine(t, [
+    { id: "one", valueId: "mode" },
+    { id: "two", valueId: "mode" },
+  ])
+  assert.equal(api().localItems[0].selectedOption.id, "one")
+  settings.actions.setAppLaunchOptionState(profileKey, "one", false)
+  await settle()
+  const row = api().localItems[0]
+  assert.equal(row.selectedId, "two")
+  assert.equal(row.selectedOption, undefined)
+  assert.equal(api().tabCounts.local, 0)
+})
+
 test("live scope and profile updates publish changes and release subscriptions", async (t) => {
   const { api, actor, store, settings, preferences, events } =
     await appMachine(t)
