@@ -1,5 +1,5 @@
 import { Field, Focusable, TextField } from "@decky/ui"
-import { EnvironmentVariableMerge } from "../shared"
+import { EnvironmentVariableMerge } from "../core/shared"
 
 interface EnvironmentVariableMergeFieldsProps {
   data: EnvironmentVariableMerge

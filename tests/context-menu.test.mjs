@@ -41,7 +41,7 @@ async function loadPatch(withScopes) {
   for (const [from, to] of Object.entries({
     "@decky/ui": ui,
     "react/jsx-runtime": jsx,
-    "../shared": shared,
+    "../core/shared": shared,
     "../components/apply-launch-options": apply,
   }))
     source = source.replaceAll(JSON.stringify(from), JSON.stringify(to))

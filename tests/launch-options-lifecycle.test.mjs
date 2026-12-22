@@ -40,6 +40,8 @@ function mount({
   settingsReady = Promise.resolve(settings),
   infoReady = Promise.resolve(info),
   shellReady = Promise.resolve(true),
+  persisted,
+  runForProfile = (_, operation) => operation(),
 } = {}) {
   const cache = new Map()
   const queryClient = {
@@ -110,7 +112,7 @@ function mount({
       routerHook: { addRoute() {}, removeRoute() {}, removePatch() {} },
     },
     "react-icons/fa": {},
-    "./shared": {
+    "./core/shared": {
       routes: {
         appLaunchOptions() {},
         launchOptionsManagerItem() {},
@@ -122,7 +124,6 @@ function mount({
     "./patches/library-app": { libraryAppPatch: () => [] },
     "./query": {
       queryClient,
-      getSettingsQueryOptions: { queryKey: "settings" },
       getInfoQueryOptions: { queryKey: "info" },
     },
     "./adapters/decky": {
@@ -131,7 +132,13 @@ function mount({
     },
     "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
-      settingsStore: {
+      launchOptionsSyncService: { runForProfile },
+      settingsService: {
+        load: () => queryClient.fetchQuery({ queryKey: "settings" }),
+        persisted: persisted ?? (() => cache.get("settings")),
+        dispose() {},
+      },
+      preferencesStore: {
         state: {
           autoManageByScope: { steam: false, "steam-non-steam": false },
         },
@@ -250,3 +257,40 @@ for (const dependency of ["settingsReady", "infoReady", "shellReady"]) {
     assert.equal(listeners.size, 0)
   })
 }
+
+test("dismount does not wait on recovery queued behind an unfinished settings save", async () => {
+  manualHandoff()
+  const gate = Promise.withResolvers()
+  let queued
+  const first = mount({
+    runForProfile: (key, operation) => {
+      queued = key
+      return gate.promise.then(operation)
+    },
+  })
+  await flush()
+  assert.equal(queued, "1")
+  first.onDismount()
+  await restoredWithinTurn()
+  gate.resolve()
+  await flush()
+  assert.deepEqual(writes, [])
+  assert.equal(listeners.size, 0)
+})
+
+test("queued startup recovery rechecks the confirmed original after Apply", async () => {
+  manualHandoff()
+  const gate = Promise.withResolvers()
+  let latest = settings
+  const first = mount({
+    runForProfile: (_, operation) => gate.promise.then(operation),
+    persisted: () => latest,
+  })
+  await flush()
+  latest = { profiles: { 1: { state: {}, originalLaunchOptions: "--newer" } } }
+  gate.resolve()
+  await flush()
+  assert.deepEqual(writes, [])
+  first.onDismount()
+  await restoredWithinTurn()
+})

@@ -6,19 +6,19 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import { launchOptionSortOptions, settingsStore } from "../stores"
+import { launchOptionSortOptions, preferencesStore } from "../stores"
 import type { LaunchOptionSort } from "../core/adapters"
 import { storeAdapter } from "../adapters/decky"
 
 export function PluginSettings() {
   const autoManageByScope = useStore(
-    settingsStore,
+    preferencesStore,
     (state) => state.autoManageByScope,
   )
-  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
-  const showCommands = useStore(settingsStore, (state) => state.showCommands)
+  const useHierarchy = useStore(preferencesStore, (state) => state.useHierarchy)
+  const showCommands = useStore(preferencesStore, (state) => state.showCommands)
   const launchOptionSort = useStore(
-    settingsStore,
+    preferencesStore,
     (state) => state.launchOptionSort,
   )
 
@@ -30,7 +30,7 @@ export function PluginSettings() {
             rgOptions={launchOptionSortOptions}
             selectedOption={launchOptionSort}
             onChange={(option: SingleDropdownOption) => {
-              settingsStore.setState((state) => {
+              preferencesStore.setState((state) => {
                 state.launchOptionSort = option.data as LaunchOptionSort
               })
             }}
@@ -42,7 +42,7 @@ export function PluginSettings() {
           <ToggleField
             checked={autoManageByScope[scope.id]}
             onChange={(value) => {
-              settingsStore.setState((state) => {
+              preferencesStore.setState((state) => {
                 state.autoManageByScope[scope.id] = value
               })
             }}
@@ -56,7 +56,7 @@ export function PluginSettings() {
         <ToggleField
           checked={useHierarchy}
           onChange={(value) => {
-            settingsStore.setState((state) => {
+            preferencesStore.setState((state) => {
               state.useHierarchy = value
             })
           }}
@@ -71,7 +71,7 @@ export function PluginSettings() {
         <ToggleField
           checked={showCommands}
           onChange={(value) => {
-            settingsStore.setState((state) => {
+            preferencesStore.setState((state) => {
               state.showCommands = value
             })
           }}

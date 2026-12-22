@@ -1,4 +1,4 @@
-import type { Settings, StoredSettings } from "../../shared"
+import type { Settings, StoredSettings } from "../shared.ts"
 
 export type LaunchOptionSort =
   | "local-alphabetical"
@@ -69,6 +69,14 @@ export interface StoreAdapter {
     onSnapshot: (snapshot: StoreAppSnapshot) => void,
   ): () => void
   writeAppCommand(appId: string, command: string): Promise<void>
+
+  // False means no write was issued. An unconfirmed write may have landed.
+  writeAppCommandIfCurrent?(
+    appId: string,
+    expected: string,
+    command: string,
+    isEligible: () => boolean,
+  ): Promise<boolean | "unconfirmed">
 
   listApps?(): Promise<StoreAppSummary[]>
   searchApps?(query: string): Promise<StoreAppSummary[]>

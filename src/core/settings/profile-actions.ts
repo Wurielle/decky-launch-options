@@ -1,9 +1,9 @@
-import { profileFactory, Settings } from "../shared"
-import { clearProfileState, getLaunchOptionState } from "../utils"
-import { SetSettings } from "./types"
+import { profileFactory, type Settings } from "../shared.ts"
+import { clearProfileState, getLaunchOptionState } from "../utils/settings.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createProfileActions(
-  settings: Settings,
+  getSettings: () => Settings,
   setSettings: SetSettings,
 ) {
   return {
@@ -51,7 +51,7 @@ export function createProfileActions(
       })
     },
     getAppLaunchOptionState: (appid: string, launchOptionId: string) => {
-      return getLaunchOptionState(settings, appid, launchOptionId)
+      return getLaunchOptionState(getSettings(), appid, launchOptionId)
     },
     setAppValueIdState: (
       appid: string,
@@ -90,6 +90,7 @@ export function createProfileActions(
       })
     },
     getAppActiveLocalLaunchOptions: (appid: string) => {
+      const settings = getSettings()
       const appProfile = settings.profiles[appid]
       return settings.launchOptions.filter((item) => {
         if (item.enableGlobally) return false
@@ -102,6 +103,7 @@ export function createProfileActions(
       })
     },
     getAppActiveGlobalLaunchOptions: (appid: string) => {
+      const settings = getSettings()
       const appProfile = settings.profiles[appid]
       return settings.launchOptions.filter((item) => {
         if (!item.enableGlobally) return false
@@ -114,7 +116,7 @@ export function createProfileActions(
       })
     },
     getAppOriginalLaunchOptions: (appid: string) =>
-      settings.profiles[appid]?.originalLaunchOptions || "",
+      getSettings().profiles[appid]?.originalLaunchOptions || "",
     setAppOriginalLaunchOptions: (appid: string, command: string) => {
       setSettings((draft) => {
         draft.profiles[appid] = profileFactory({
@@ -124,7 +126,7 @@ export function createProfileActions(
       })
     },
     getAppDisableAutoManageLaunchOptions: (appid: string) =>
-      settings.profiles[appid]?.disableAutoManageLaunchOptions === true,
+      getSettings().profiles[appid]?.disableAutoManageLaunchOptions === true,
     setAppDisableAutoManageLaunchOptions: (appid: string, value: boolean) => {
       setSettings((draft) => {
         if (!value) {
@@ -140,7 +142,7 @@ export function createProfileActions(
       })
     },
     getAppOverrideCommandEnabled: (appid: string) =>
-      settings.profiles[appid]?.overrideCommandEnabled === true,
+      getSettings().profiles[appid]?.overrideCommandEnabled === true,
     setAppOverrideCommandEnabled: (appid: string, value: boolean) => {
       setSettings((draft) => {
         if (!value) {
@@ -156,7 +158,7 @@ export function createProfileActions(
       })
     },
     getAppOverrideCommand: (appid: string) =>
-      settings.profiles[appid]?.overrideCommand || "",
+      getSettings().profiles[appid]?.overrideCommand || "",
     setAppOverrideCommand: (appid: string, command: string) => {
       setSettings((draft) => {
         draft.profiles[appid] = profileFactory({

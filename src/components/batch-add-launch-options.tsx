@@ -3,7 +3,7 @@ import {
   LaunchOption,
   launchOptionFactory,
   Recipe,
-} from "../shared"
+} from "../core/shared"
 import { useSettings } from "../hooks"
 import { sortBy } from "es-toolkit"
 import { useRef, useState } from "react"

@@ -8,7 +8,11 @@ import { produce } from "immer"
 import {
   defaultEnvironmentVariableMerges,
   launchOptionFactory,
-} from "../src/shared.ts"
+} from "../src/core/shared.ts"
+
+import { normalizeSettings } from "../src/core/utils/settings.ts"
+import { createEnvironmentVariableMergeActions } from "../src/core/settings/environment-variable-merge-actions.ts"
+import { createLaunchOptionActions } from "../src/core/settings/launch-option-actions.ts"
 
 const fileURL = (name) => pathToFileURL(path.resolve(name)).href
 const dataURL = (source) =>
@@ -26,26 +30,7 @@ async function sourceModule(name, imports) {
   return dataURL(source)
 }
 
-const shared = fileURL("src/shared.ts")
-const utils = await sourceModule("src/utils/settings.ts", {
-  "../shared": shared,
-  uuid: import.meta.resolve("uuid"),
-})
-const { normalizeSettings } = await import(utils)
-const { createEnvironmentVariableMergeActions } = await import(
-  await sourceModule("src/settings/environment-variable-merge-actions.ts", {
-    "../shared": shared,
-    "es-toolkit/compat": import.meta.resolve("es-toolkit/compat"),
-  })
-)
-const { createLaunchOptionActions } = await import(
-  await sourceModule("src/settings/launch-option-actions.ts", {
-    "../shared": shared,
-    "../utils/settings": utils,
-    "es-toolkit/compat": import.meta.resolve("es-toolkit/compat"),
-  })
-)
-
+const shared = fileURL("src/core/shared.ts")
 // Keep the production dialog and settings mutations, replacing only the React
 // rendering boundary and Decky's modal host. No Steam/backend calls are made.
 const jsx = dataURL(
@@ -63,7 +48,7 @@ const hooks = dataURL(
 )
 const dialog = await import(
   await sourceModule("src/components/batch-add-launch-options.tsx", {
-    "../shared": shared,
+    "../core/shared": shared,
     "../hooks": hooks,
     "es-toolkit": import.meta.resolve("es-toolkit"),
     react,

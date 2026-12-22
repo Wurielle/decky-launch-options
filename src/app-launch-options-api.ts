@@ -1,25 +1,19 @@
-import { produce } from "immer"
 import {
   getAppLaunchOptionsEventType,
   getLaunchOptionsEventType,
   LaunchOption,
   setAppLaunchOptionsEventType,
-} from "./shared"
+} from "./core/shared"
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
   launchOptionsLifecycle,
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState, normalizeSettings } from "./utils"
-import { createProfileActions } from "./settings/profile-actions"
-import { applyLaunchOptions } from "./queries/app-launch-options"
-import {
-  getInfoQueryOptions,
-  getSettingsQueryOptions,
-  queryClient,
-  saveSettings,
-} from "./queries/settings"
+import { getLaunchOptionState } from "./core/utils"
+import { createProfileActions } from "./core/settings/profile-actions"
+import { settingsService, launchOptionsSyncService } from "./stores"
+import { getInfoQueryOptions, queryClient } from "./queries/settings"
 
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */
 export const appLaunchOptionsApiVersion = 1
@@ -55,7 +49,15 @@ export type AppLaunchOptionsResult =
       /** Launch options currently active for this app. */
       launchOptions: LaunchOption[]
     }
-  | { ok: false; error: string }
+  | { ok: false; error: string; settingsSaved?: false }
+  | {
+      ok: false
+      error: string
+      settingsSaved: true
+      appid: number
+      managed: null
+      launchOptions: LaunchOption[]
+    }
 
 const fail = (error: string): { ok: false; error: string } => ({
   ok: false,
@@ -103,9 +105,7 @@ async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
   if (!launchOptionsLifecycle.active)
     return fail("Decky Launch Options is unloading")
 
-  const settings = normalizeSettings(
-    await queryClient.ensureQueryData(getSettingsQueryOptions),
-  )
+  const settings = await settingsService.load()
 
   return {
     ok: true,
@@ -129,79 +129,101 @@ async function handleAppRequest(
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
 
-  let settings = normalizeSettings(
-    await queryClient.ensureQueryData(getSettingsQueryOptions),
-  )
   const info = await queryClient.ensureQueryData(getInfoQueryOptions)
+  let settings = await settingsService.load()
   let managed = appLaunchOptionsIncludesSupportedDloCommand(current, info)
 
+  const activeOptions = () =>
+    settings.launchOptions
+      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
+      .map(serializeLaunchOption)
+
   if (write) {
-    const state = request!.state!
-    const unknown = Object.keys(state).filter(
-      (id) => !settings.launchOptions.some((item) => item.id === id),
-    )
-    if (unknown.length)
-      return fail(`unknown launch option ids: ${unknown.join(", ")}`)
+    const selections = Object.entries(request!.state!)
     if (!launchOptionsLifecycle.active)
       return fail("Decky Launch Options is unloading")
 
+    function validateSelection(options: LaunchOption[]) {
+      const ids = new Set(options.map((item) => item.id))
+      const unknown = selections
+        .filter(([id]) => !ids.has(id))
+        .map(([id]) => id)
+      if (unknown.length)
+        throw new Error(`unknown launch option ids: ${unknown.join(", ")}`)
+    }
+    validateSelection(settings.launchOptions)
+
     // Same reducer as the app page's toggles, so groups and global options
     // keep their usual rules.
-    let next = settings
-    const { setAppLaunchOptionState } = createProfileActions(
-      settings,
-      (recipe) => {
-        next = produce(next, recipe)
-      },
-    )
-    for (const [id, enabled] of Object.entries(state))
-      setAppLaunchOptionState(profileKey, id, enabled)
-    if (next !== settings) {
-      await saveSettings(next)
-      settings = next
-    }
+    settings = await settingsService.update((draft) => {
+      // Pending UI edits and save retries can change the set of valid IDs.
+      // Validate the entire request on every replay before applying any toggle.
+      validateSelection(draft.launchOptions)
+      const { setAppLaunchOptionState } = createProfileActions(
+        () => draft,
+        (recipe) => recipe(draft),
+      )
+      for (const [id, enabled] of selections)
+        setAppLaunchOptionState(profileKey, id, enabled)
+    })
 
     // Options only take effect through DLO's command. Install it the way a
     // visit to the app's page does, so auto-manage settings still apply.
-    const context = await applyLaunchOptions({ appid, command: info.COMMAND })
-    if (context === "unconfirmed") {
-      const live = await readAppLaunchOptions(appid)
-      if (live === undefined)
-        return fail(`could not verify launch options for app ${appid}`)
-      managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
-    } else if (context)
-      managed = context.hasShellScript && launchOptionsLifecycle.active
+    try {
+      const context = await launchOptionsSyncService.autoApplyIfEligible(
+        String(appid),
+      )
+      if (context === "unconfirmed") {
+        const live = await readAppLaunchOptions(appid)
+        if (live === undefined)
+          throw new Error(`could not verify launch options for app ${appid}`)
+        managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
+      } else if (context)
+        managed = context.launcherReady && launchOptionsLifecycle.active
+    } catch (error) {
+      // Keep the v1 error shape while identifying a committed selection.
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        settingsSaved: true,
+        appid,
+        managed: null,
+        launchOptions: activeOptions(),
+      }
+    }
   }
 
   return {
     ok: true,
     appid,
     managed,
-    launchOptions: settings.launchOptions
-      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
-      .map(serializeLaunchOption),
+    launchOptions: activeOptions(),
   }
 }
 
 /** Listens for the launch options API events. Returns the function that stops it. */
 export function registerAppLaunchOptionsApi() {
-  // Each request reads, changes and saves the whole settings file: run them
-  // one at a time so two plugins cannot overwrite each other's change.
-  let queue: Promise<unknown> = Promise.resolve()
+  // Preserve read-after-write ordering per app. The settings service already
+  // serializes file writes, so other apps and Get All can read confirmed data.
+  const queues = new Map<number, Promise<unknown>>()
 
   const enqueue = <
     TRequest extends { onResult?: (result: TResult) => void },
     TResult,
   >(
     handler: (request: TRequest | undefined) => Promise<TResult>,
+    appKey?: (request: TRequest | undefined) => number | undefined,
   ) => {
     return (event: Event) => {
       const request = (event as CustomEvent<TRequest>).detail
-      const result = queue
+      const key = appKey?.(request)
+      const previous = key === undefined ? undefined : queues.get(key)
+      const result = (previous ?? Promise.resolve())
         .then(() => handler(request))
         .catch((error) => fail(String(error?.message ?? error)) as TResult)
-      queue = result
+      if (key !== undefined) queues.set(key, result)
       void result.then((value) => {
+        if (key !== undefined && queues.get(key) === result) queues.delete(key)
         try {
           if (typeof request?.onResult === "function") request.onResult(value)
         } catch (error) {
@@ -214,11 +236,15 @@ export function registerAppLaunchOptionsApi() {
   const onGetAll = enqueue<LaunchOptionsRequest, LaunchOptionsResult>(
     handleGetLaunchOptions,
   )
+  const appKey = (request?: AppLaunchOptionsRequest) =>
+    parseAppid(request?.appid)
   const onSet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
     (request) => handleAppRequest(request, true),
+    appKey,
   )
   const onGet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
     (request) => handleAppRequest(request, false),
+    appKey,
   )
 
   window.addEventListener(getLaunchOptionsEventType, onGetAll)

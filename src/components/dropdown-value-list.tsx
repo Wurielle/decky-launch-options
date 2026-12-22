@@ -1,7 +1,7 @@
 import { DialogButton, Field, Focusable, Toggle } from "@decky/ui"
 import { useCallback, useMemo, useState } from "react"
 import { FaArrowDown, FaArrowUp } from "react-icons/fa"
-import { launchOptionFactory, LaunchOption } from "../shared"
+import { launchOptionFactory, LaunchOption } from "../core/shared"
 import { showDeleteLaunchOptionModal } from "./delete-launch-option-modal"
 import { LaunchOptionActionButton } from "./launch-option-action-button"
 import {

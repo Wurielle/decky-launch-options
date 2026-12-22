@@ -7,7 +7,7 @@ import {
 import { toaster } from "@decky/api"
 import { useLayoutEffect, useRef } from "react"
 import { useGetInfoQuery } from "../query"
-import { routes } from "../shared"
+import { routes } from "../core/shared"
 import { platformAdapter } from "../adapters/decky"
 import { DeveloperOptions } from "./developer-options"
 import { PluginSettings } from "./plugin-settings"

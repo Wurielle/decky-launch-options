@@ -5,7 +5,7 @@ import { FaPlus, FaTerminal } from "react-icons/fa"
 import { PluginProvider } from "../../../components/plugin-provider"
 import { CreateLaunchOptionForm } from "../../../components/create-launch-option-form"
 import { UpdateLaunchOptionForm } from "../../../components/update-launch-option-form"
-import { routes } from "../../../shared"
+import { routes } from "../../../core/shared"
 
 export function LaunchOptionsPage() {
   const { settings, loading } = useSettings()

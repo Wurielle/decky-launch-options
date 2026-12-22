@@ -1,17 +1,18 @@
+import { v4 as uuid } from "uuid"
 import { set } from "es-toolkit/compat"
 import {
-  EnvironmentVariableMerge,
+  type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-  LaunchOption,
+  type LaunchOption,
   launchOptionFactory,
-} from "../shared"
+} from "../shared.ts"
 import {
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
   normalizeFallbackValues,
-} from "../utils/settings"
-import { SetSettings } from "./types"
+} from "../utils/settings.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createLaunchOptionActions(setSettings: SetSettings) {
   return {
@@ -235,6 +236,17 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       })
     },
     duplicateLaunchOption: (id: LaunchOption["id"]) => {
+      // Later edits may already refer to the optimistic copies when this
+      // recipe is replayed. Keep identities per source, independent of order.
+      const copies = new Map<string, string>()
+      const copyId = (source: string) => {
+        const existing = copies.get(source)
+        if (existing) return existing
+        const generated = uuid()
+        copies.set(source, generated)
+        return generated
+      }
+      let valueId: string | undefined
       setSettings((draft) => {
         const launchOption = draft.launchOptions.find((item) => item.id === id)
         if (!launchOption) return
@@ -247,7 +259,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           draft.launchOptions.unshift(
             launchOptionFactory({
               ...launchOption,
-              id: undefined,
+              id: copyId(launchOption.id),
               name,
             }),
           )
@@ -258,7 +270,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         const siblings = draft.launchOptions.filter(
           (item) => item.valueId === launchOption.valueId,
         )
-        const valueId = getCopyValueId(
+        valueId ??= getCopyValueId(
           launchOption.valueId,
           draft.launchOptions.map((item) => item.valueId).filter(Boolean),
         )
@@ -278,7 +290,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           draft.launchOptions.unshift(
             launchOptionFactory({
               ...sibling,
-              id: undefined,
+              id: copyId(sibling.id),
               name: namesByOriginalName.get(sibling.name) || sibling.name,
               valueId,
             }),
