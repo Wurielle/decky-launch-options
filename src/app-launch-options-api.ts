@@ -164,7 +164,12 @@ async function handleAppRequest(
     // Options only take effect through DLO's command. Install it the way a
     // visit to the app's page does, so auto-manage settings still apply.
     const context = await applyLaunchOptions({ appid, command: info.COMMAND })
-    if (context)
+    if (context === "unconfirmed") {
+      const live = await readAppLaunchOptions(appid)
+      if (live === undefined)
+        return fail(`could not verify launch options for app ${appid}`)
+      managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
+    } else if (context)
       managed = context.hasShellScript && launchOptionsLifecycle.active
   }
 

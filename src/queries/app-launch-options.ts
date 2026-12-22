@@ -19,6 +19,11 @@ type SetDloLaunchOptionsData = {
 
 type ApplyLaunchOptionsData = { appid: number; command: string }
 
+// A skipped scope needs no write. A refused or unacknowledged write needs
+// a fresh Steam read before reporting managed status to an API caller.
+type ApplyLaunchOptionsResult =
+  SetDloLaunchOptionsContext | "unconfirmed" | void
+
 export type SetDloLaunchOptionsContext = {
   currentLaunchOptions: string
   originalLaunchOptions: string | null
@@ -165,7 +170,7 @@ function readAutoManagedApp(
  */
 export async function applyLaunchOptions(
   data: ApplyLaunchOptionsData,
-): Promise<SetDloLaunchOptionsContext | void> {
+): Promise<ApplyLaunchOptionsResult> {
   const settings = normalizeSettings(
     await queryClient.ensureQueryData(getSettingsQueryOptions),
   )
@@ -190,11 +195,12 @@ export async function applyLaunchOptions(
     ),
     hasShellScript,
   )
-  if (
-    !launchOptionsLifecycle.active ||
-    !settingsStore.state.autoManageByScope[snapshot.autoManageScopeId]
-  )
-    return
+  const isEligible = () =>
+    settingsStore.state.autoManageByScope[snapshot.autoManageScopeId] &&
+    !queryClient.getQueryData(getSettingsQueryOptions.queryKey)?.profiles[
+      snapshot.profileKey
+    ]?.disableAutoManageLaunchOptions
+  if (!launchOptionsLifecycle.active || !isEligible()) return
   const next = hasShellScript
     ? context.currentLaunchOptions
     : (context.originalLaunchOptions ?? getAppOriginalLaunchOptions(data.appid))
@@ -202,14 +208,12 @@ export async function applyLaunchOptions(
     appId,
     snapshot.currentCommand,
     next,
+    isEligible,
   )
-  if (!applied) return
-  return context
+  return applied ? context : "unconfirmed"
 }
 
 export const useApplyLaunchOptionsMutation = () =>
-  useMutation<SetDloLaunchOptionsContext | void, Error, ApplyLaunchOptionsData>(
-    {
-      mutationFn: applyLaunchOptions,
-    },
-  )
+  useMutation<ApplyLaunchOptionsResult, Error, ApplyLaunchOptionsData>({
+    mutationFn: applyLaunchOptions,
+  })

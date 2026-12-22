@@ -676,6 +676,29 @@ test("a successful info retry reclassifies an open page without a new Steam even
   stop()
 })
 
+test("shortcut completion supersedes a loading snapshot waiting for metadata recovery", async (t) => {
+  fixture.nonSteam = true
+  fixture.live = info.COMMAND
+  fixture.infoError = new Error("backend starting")
+  let complete
+  fixture.shortcutRead = new Promise((resolve) => {
+    complete = resolve
+  })
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "loading")
+  fixture.infoError = null
+  complete(info.COMMAND)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    snapshots.map((s) => s.status),
+    ["loading", "managed"],
+  )
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+})
+
 test("auto-apply ignores a local notification during an outstanding shortcut read", async () => {
   fixture.nonSteam = true
   fixture.live = "--before"
@@ -710,8 +733,128 @@ test("an edit while a shortcut original is being saved survives automatic apply"
   await waitForSave()
   fixture.live = "--newer"
   fixture.release()
-  assert.equal(await applying, undefined)
+  assert.equal(await applying, "unconfirmed")
   assert.equal(fixture.live, "--newer")
+  assert.deepEqual(fixture.writes, [])
+})
+
+// Hold the final comparison after the Set API read and auto-apply snapshot.
+function delayComparison() {
+  const register = SteamClient.Apps.RegisterForAppDetails
+  let calls = 0
+  return new Promise((resolve) => {
+    SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+      if (++calls !== 3) return register(id, callback)
+      resolve(() => callback({ strLaunchOptions: fixture.live }))
+      return { unregister() {} }
+    }
+  })
+}
+
+test("disabling auto-management while Steam is delivering the final comparison prevents a write", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.prefs.autoManageByScope.steam = false
+  deliver()
+  const result = await setting
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(result.managed, false)
+})
+
+test("a per-app opt-out also wins during the final comparison", async () => {
+  withApiOptions()
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  const settings = structuredClone(fixture.client.getQueryData(["settings"]))
+  settings.profiles[620].disableAutoManageLaunchOptions = true
+  fixture.client.setQueryData(["settings"], settings)
+  deliver()
+  assert.equal((await setting).managed, false)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set reports the unmanaged edit that prevented a conditional write", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.live = "--external"
+  deliver()
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(fixture.live, "--external")
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set fails if Steam cannot verify the command after a refused write", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.live = "--external"
+  fixture.unknownApps.add(620)
+  deliver()
+  const result = await setting
+  assert.equal(result.ok, false)
+  assert.match(result.error, /could not verify launch options/)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set checks the live command when Steam misses its write acknowledgement", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  withApiOptions()
+  let wrote
+  const written = new Promise((resolve) => {
+    wrote = resolve
+  })
+  SteamClient.Apps.SetAppLaunchOptions = (_id, command) => {
+    fixture.live = command
+    wrote()
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await written
+  t.mock.timers.tick(5000)
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, true)
+})
+
+test("auto-apply preserves DLO invocations in inline shell wrappers and the prior original", async () => {
+  withApiOptions()
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "--original",
+  }
+  for (const wrapper of [
+    `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `/bin/sh -c 'prepare && exec "/home/deck/.dlo/run" "$@"' -- %command%`,
+    `bash -lc 'echo ready; ~/.dlo/run /bin/wrapper "$@"' -- %command%`,
+    `sh -c 'echo "$1"; shift; exec ~/.dlo/run "$@"' -- ready %command%`,
+    `bash -c 'exec ~/.dlo/run %command%'`,
+    `prepare && ~/.dlo/run /bin/wrapper %command%`,
+    `env LABEL="a && b" ~/.dlo/run %command%`,
+  ]) {
+    fixture.live = wrapper
+    assert.equal(
+      (await request(getEvent, { appid: 620 })).managed,
+      true,
+      wrapper,
+    )
+    await actions.applyLaunchOptions({ appid: 620, command: info.COMMAND })
+    assert.equal(fixture.live, wrapper)
+    assert.equal(
+      fixture.settings.profiles[620].originalLaunchOptions,
+      "--original",
+    )
+  }
+  assert.equal(fixture.saves, 0)
   assert.deepEqual(fixture.writes, [])
 })
 
@@ -723,6 +866,11 @@ test("path mentions and lookalike executables are not managed commands", async (
     "example --path=/home/deck/.dlo/run %command%",
     "%command% ~/.dlo/run",
     'LABEL="use ~/.dlo/run for this" %command%',
+    'echo "/home/deck/.dlo/run" && %command%',
+    "echo ~/.dlo/run&&wrapper %command%",
+    `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
+    `bash -c 'echo ~/.dlo/run' && %command%`,
+    `bash -c 'echo ~/.dlo/run "$1"; exec "$@"' -- %command%`,
   ]) {
     fixture.live = command
     assert.equal(

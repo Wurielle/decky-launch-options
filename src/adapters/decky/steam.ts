@@ -32,31 +32,68 @@ export function appLaunchOptionsIsDloCommand(
   return command === info.COMMAND
 }
 
-// Launchers can sit on either side of a wrapper, but must be a complete
-// argument before Steam's placeholder. Keep quoted arguments together so a
-// path in an environment value, string literal or game argument doesn't count.
+// Keep quotes and escapes together while splitting shell operators, including
+// "setup&&launcher" with no spaces. Only the clause that receives the game
+// command can supply its launcher.
+function shellClauses(command: string): string[][] {
+  const tokens = command.match(
+    /[;&|\n]|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
+  )
+  const clauses: string[][] = []
+  let words: string[] = []
+  for (const token of tokens ?? []) {
+    if (/^[;&|\n]$/.test(token)) {
+      if (words.length) clauses.push(words)
+      words = []
+    } else {
+      words.push(token.replace(/^(["'])(.*)\1$/s, "$2"))
+    }
+  }
+  if (words.length) clauses.push(words)
+  return clauses
+}
+
 export function appLaunchOptionsIncludesSupportedDloCommand(
   appLaunchOptions: string,
   info: DloCommandInfo,
 ): boolean {
-  const tokens = appLaunchOptions.match(
-    /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
-  )
-  if (!tokens) return false
-  const placeholder = tokens.indexOf("%command%")
-  if (placeholder < 1) return false
-  const paths = [info.SHORT_SH_COMMAND_PATH, info.FULL_SH_COMMAND_PATH]
-  return tokens
-    .slice(0, placeholder)
-    .some((token) =>
-      paths.some(
-        (path) =>
-          path &&
-          (token === path ||
-            token === '"' + path + '"' ||
-            token === "'" + path + "'"),
-      ),
-    )
+  const isLauncher = (word: string) =>
+    !!word &&
+    (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
+
+  return shellClauses(appLaunchOptions).some((words) => {
+    const game = words.indexOf("%command%")
+    const prefix = game < 0 ? words : words.slice(0, game)
+    if (game >= 0 && prefix.some(isLauncher)) return true
+
+    // Saving sh -c 'exec ~/.dlo/run "$@"' -- %command% as the original
+    // would invoke DLO again. Check the script's executable, not data passed
+    // to setup commands such as echo.
+    return prefix.some((word, i) => {
+      const script = prefix[i + 2]
+      if (
+        !script ||
+        !/(?:^|\/)(?:ba|da|z|k)?sh$/.test(word) ||
+        !/^-[a-zA-Z]*c[a-zA-Z]*$/.test(prefix[i + 1])
+      )
+        return false
+      return shellClauses(script).some((parts) => {
+        const executable = parts.findIndex(
+          (part) => !/^(?:exec$|env$|command$|--$|[A-Za-z_]\w*=)/.test(part),
+        )
+        return (
+          executable >= 0 &&
+          isLauncher(parts[executable]) &&
+          parts
+            .slice(executable + 1)
+            .some(
+              (arg) =>
+                arg === "%command%" || (game >= 0 && /^\$[@*0-9]$/.test(arg)),
+            )
+        )
+      })
+    })
+  })
 }
 
 function setAppLaunchOptions(appid: number, launchOptions: string) {
@@ -136,9 +173,15 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     appId: string,
     expected: string,
     command: string,
+    isEligible: () => boolean,
   ) {
     return updateAppLaunchOptions(Number(appId), (current) => {
-      if (!launchOptionsLifecycle.active || current !== expected) return
+      if (
+        !launchOptionsLifecycle.active ||
+        current !== expected ||
+        !isEligible()
+      )
+        return
       return command
     })
   }
@@ -149,6 +192,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
   ) {
     let active = true
     let revision = 0
+    let publication = 0
     let shortcut: boolean | undefined
     let lastLiveCommand: string | undefined
     let stopWaitingForInfo: (() => void) | undefined
@@ -158,14 +202,16 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       loading = false,
       fallback = "",
     ) => {
-      const current = revision
-      const metadata = await this.backend.getInfo().catch(() => undefined)
-      if (!active || current !== revision || shortcut === undefined) return
+      // Loading and completed snapshots share a details revision. Only the
+      // latest publication may resume after an info retry.
+      const current = ++publication
       stopWaitingForInfo?.()
+      const metadata = await this.backend.getInfo().catch(() => undefined)
+      if (!active || current !== publication || shortcut === undefined) return
       if (!metadata) {
         // A later successful info query must also refresh an idle app page.
         stopWaitingForInfo = this.backend.onInfoReady?.(() => {
-          if (active && current === revision)
+          if (active && current === publication)
             void publish(command, loading, fallback)
         })
       }
