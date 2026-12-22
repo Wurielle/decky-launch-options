@@ -35,6 +35,35 @@ async function start(t, data = {}) {
   return { ...fixture, ...machine, notifications }
 }
 
+test("an initial recipe only closes its host on review cancellation or successful import", async (t) => {
+  const { settings } = setup(t)
+  await settings.load()
+  const callbacks = []
+  const { api } = startMachine(t, recipeImportMachine, connect, {
+    settings,
+    initialRecipe: recipe,
+    onSubmit: () => callbacks.push("submitted"),
+    onCancel: () => callbacks.push("cancelled"),
+  })
+  assert.equal(api().state, "reviewing")
+  assert.equal(api().launchOptions[0].id, option.id)
+  api().requestAddAllWithoutReview()
+  await settle()
+  api().cancel()
+  await settle()
+  assert.deepEqual(callbacks, [])
+  api().cancel()
+  await settle()
+  assert.deepEqual(callbacks, ["cancelled"])
+  assert.deepEqual(api().launchOptions, [])
+  api().open([option])
+  await settle()
+  api().submit()
+  await settle()
+  assert.deepEqual(callbacks, ["cancelled", "submitted"])
+  assert.deepEqual(api().launchOptions, [])
+})
+
 test("a previous review cannot submit or close a replacement preview", async (t) => {
   const { api, events } = await start(t)
   api().open(recipe)

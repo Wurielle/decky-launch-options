@@ -36,6 +36,9 @@ function preview(input: RecipeInput) {
 interface RecipeImportSchema {
   props: {
     settings: SettingsService
+    initialRecipe?: RecipeInput
+    onSubmit?: () => void
+    onCancel?: () => void
     onNotify?: (notification: Notification) => void
   }
   state: "closed" | "reviewing" | "confirmingSkipReview" | "importing"
@@ -51,7 +54,7 @@ interface RecipeImportSchema {
     | { type: "SUBMIT"; confirmationId: number }
     | { type: "IMPORTED" }
     | { type: "FAILED"; error: unknown }
-  action: "prepare" | "clear" | "importRecipe" | "notify" | "nextDialog"
+  action: "prepare" | "close" | "importRecipe" | "notify" | "nextDialog"
   guard: "canImport" | "canApprove"
   effect: "watchLoading"
 }
@@ -65,16 +68,23 @@ function canImport({ context }: Pick<Service<RecipeImportSchema>, "context">) {
 }
 
 export const recipeImportMachine = createMachine<RecipeImportSchema>({
-  initialState: () => "closed",
-  context: ({ bindable, prop }) => ({
-    confirmationId: bindable(() => ({ defaultValue: 0 })),
-    preview: bindable(() => ({ defaultValue: preview({}) })),
-    loading: bindable(() => ({ defaultValue: !prop("settings").persisted() })),
-  }),
+  initialState: ({ prop }) => (prop("initialRecipe") ? "reviewing" : "closed"),
+  context({ bindable, prop }) {
+    // React runs context on every render. Sort and assign preview IDs only once.
+    const initial = bindable.ref<ReturnType<typeof preview> | null>(null)
+    if (!initial.get()) initial.set(preview(prop("initialRecipe") ?? {}))
+    return {
+      confirmationId: bindable(() => ({ defaultValue: 0 })),
+      preview: bindable(() => ({ defaultValue: initial.get()! })),
+      loading: bindable(() => ({
+        defaultValue: !prop("settings").persisted(),
+      })),
+    }
+  },
   effects: ["watchLoading"],
   states: {
     closed: {
-      entry: ["clear"],
+      entry: ["close"],
       on: { OPEN: { target: "reviewing", actions: ["prepare"] } },
     },
     reviewing: {
@@ -124,8 +134,11 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       prepare({ context, event }) {
         if (event.type === "OPEN") context.set("preview", preview(event.recipe))
       },
-      clear({ context }) {
-        context.set("preview", context.initial("preview"))
+      close({ context, event, prop }) {
+        if (event.type !== "IMPORTED" && event.type !== "CANCEL") return
+        context.set("preview", preview({}))
+        if (event.type === "IMPORTED") prop("onSubmit")?.()
+        else prop("onCancel")?.()
       },
       importRecipe({ prop, context, send }) {
         const settings = prop("settings")

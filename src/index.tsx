@@ -11,9 +11,8 @@ import {
 import { LaunchOptionsPage } from "./teams/launch-options/views"
 import { AppLaunchOptionsPage } from "./teams/launch-options/views/[_appid]"
 import { EnvironmentVariableMergesPage } from "./teams/environment-variable-merges/views"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { PluginProvider } from "./components/plugin-provider"
 import contextMenuPatch from "./patches/context-menu"
-import { getInfoQueryOptions, queryClient } from "./query"
 import { libraryAppPatch } from "./patches/library-app"
 import { Content } from "./components/content"
 import {
@@ -24,6 +23,7 @@ import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
+  platformAdapter,
   restoreAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
@@ -34,25 +34,26 @@ import {
 } from "./stores"
 
 export default definePlugin(() => {
+  settingsService.queryClient.mount()
   routerHook.addRoute(routes.appLaunchOptions(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <AppLaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.launchOptionsManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <LaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.environmentVariableMergesManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <EnvironmentVariableMergesPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   const menuPatches = contextMenuPatch()
@@ -68,7 +69,7 @@ export default definePlugin(() => {
     Promise.all([
       previousRestoration,
       settingsService.load(),
-      queryClient.fetchQuery(getInfoQueryOptions),
+      platformAdapter.getInfo(),
       storeAdapter.isLauncherReady(),
     ]),
     stopped,
@@ -125,9 +126,9 @@ export default definePlugin(() => {
     name: "Launch Options",
     titleView: <div className={staticClasses.Title}>Launch Options</div>,
     content: (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <Content />
-      </QueryClientProvider>
+      </PluginProvider>
     ),
     icon: <FaTerminal />,
     onDismount() {
@@ -140,7 +141,8 @@ export default definePlugin(() => {
       routerHook.removePatch(...libraryAppPatchResult)
       const settings = settingsService.persisted()
       settingsService.dispose()
-      const info = queryClient.getQueryData(getInfoQueryOptions.queryKey)
+      settingsService.queryClient.unmount()
+      const info = platformAdapter.cachedInfo
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
       window.dloLaunchOptionsRestored = Promise.all([

@@ -1,5 +1,6 @@
 import { createMachine, type Service } from "@zag-js/core"
 import type { SettingsService } from "../settings-service.ts"
+import type { Settings } from "../shared.ts"
 
 type Collection = "launchOptions" | "environmentVariableMerges"
 
@@ -8,18 +9,11 @@ interface MasterDetailSchema {
   state: "ready"
   context: {
     selectedId: string
-    items: { id: string; title: string }[]
+    items: Settings[Collection]
   }
   event: { type: "SELECT"; id: string }
   action: "select"
   effect: "subscribe"
-}
-
-function sidebarItems(settings: SettingsService, collection: Collection) {
-  return settings.store.state[collection].map(({ id, name }) => ({
-    id,
-    title: name || "Unnamed",
-  }))
 }
 
 export const masterDetailMachine = createMachine<MasterDetailSchema>({
@@ -27,7 +21,7 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
   context: ({ prop, bindable }) => ({
     selectedId: bindable(() => ({ defaultValue: "new" })),
     items: bindable(() => ({
-      defaultValue: sidebarItems(prop("settings"), prop("collection")),
+      defaultValue: prop("settings").store.state[prop("collection")],
     })),
   }),
   effects: ["subscribe"],
@@ -47,9 +41,11 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
       subscribe({ prop, context }) {
         const settings = prop("settings")
         const collection = prop("collection")
+        // Settings may have loaded between creating this machine and starting it.
+        context.set("items", settings.store.state[collection])
         return settings.store.subscribe(({ currentVal, prevVal }) => {
           if (currentVal[collection] === prevVal[collection]) return
-          const items = sidebarItems(settings, collection)
+          const items = currentVal[collection]
           context.set("items", items)
           if (!items.some(({ id }) => id === context.get("selectedId"))) {
             context.set("selectedId", "new")
@@ -61,7 +57,10 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
 })
 
 export function connect({ state, context, send }: Service<MasterDetailSchema>) {
-  const items = context.get("items")
+  const items = context.get("items").map(({ id, name }) => ({
+    id,
+    title: name || "Unnamed",
+  }))
   const selectedId = context.get("selectedId")
   return {
     state: state.get(),

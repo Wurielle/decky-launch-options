@@ -394,6 +394,82 @@ test("individual edit saves only this option and rejects dropdown actions", asyn
   assert.ok(find("b"))
 })
 
+test("nested edits can leave and rejoin the dropdown without admitting another group", async (t) => {
+  const { api, settings, find, platform } = await editor(t, {
+    deleteByValueId: true,
+  })
+  let updates = 0
+  const { api: nested } = startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId: "b",
+    commonOnly: false,
+    syncCommonFields: false,
+    onUpdate: () => updates++,
+  })
+  const ids = () => api().siblings.map((item) => item.id)
+  nested().setField("valueId", "channel")
+  await settle()
+  assert.deepEqual(ids(), ["c", "a"])
+  api().setField("name", "Renamed")
+  await settle()
+  assert.equal(find("b").name, "Version")
+  nested().setField("valueId", "version")
+  await settle()
+  assert.deepEqual(ids(), ["c", "b", "a"])
+  assert.equal(updates, 2)
+
+  platform.saveSettings = async () => {
+    throw new Error("disk full")
+  }
+  nested().setField("valueId", "channel")
+  await settle()
+  assert.deepEqual(ids(), ["c", "b", "a"])
+  assert.equal(updates, 2)
+})
+
+test("nested deletion retargets the parent and closes it only after the last save succeeds", async (t) => {
+  let closed = 0
+  const { api, settings, platform } = await editor(
+    t,
+    { onDelete: () => closed++ },
+    [
+      { id: "a", valueId: "version" },
+      { id: "b", valueId: "version" },
+    ],
+  )
+  const open = (launchOptionId) =>
+    startMachine(t, launchOptionEditorMachine, connect, {
+      settings,
+      mode: "edit",
+      launchOptionId,
+      commonOnly: false,
+      syncCommonFields: false,
+      onDelete: api().valueDeleted,
+    }).api
+  const remove = async (nested) => {
+    nested().requestDelete()
+    await settle()
+    nested().confirm()
+    await settle()
+  }
+  await remove(open("a"))
+  assert.equal(api().activeId, "b")
+  assert.equal(closed, 0)
+  const last = open("b")
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    throw new Error("disk full")
+  }
+  await remove(last)
+  assert.equal(api().activeId, "b")
+  assert.equal(closed, 0)
+  platform.saveSettings = save
+  await remove(last)
+  assert.equal(api().data, undefined)
+  assert.equal(closed, 1)
+})
+
 test("failed create keeps the draft for retry, failed live writes roll back and notify", async (t) => {
   const { api, settings, platform, notifications } = await editor(t, {
     mode: "create",

@@ -52,6 +52,7 @@ type Schema = {
     pending: Confirmation | null
   }
   event:
+    | { type: "SETTINGS_READY" }
     | { type: "SNAPSHOT"; snapshot: StoreAppSnapshot }
     | { type: "SELECT_TAB"; tab: string }
     | { type: "TOGGLE_OPTION"; id: string; value: boolean }
@@ -104,6 +105,8 @@ function controls(inputs: Inputs) {
   const original = actions.getAppOriginalLaunchOptions(key)
   return {
     capabilities,
+    profileKey: key,
+    waitingForApp: !snapshot || snapshot.status === "loading",
     currentCommand: snapshot?.currentCommand ?? "",
     originalLaunchOptions: capabilities.originalLaunchOptions ? original : "",
     disableAutoManage: disabled,
@@ -180,13 +183,14 @@ function optionLists(inputs: Inputs) {
       const choices = valueId
         ? items.filter((item) => item.valueId === valueId).reverse()
         : []
-      const selected = choices.find(checked) ?? choices[0]
+      const selectedOption = choices.find(checked)
       return [
         {
           ...row,
           isChecked: checked(launchOption),
           choices,
-          selectedId: selected?.id ?? launchOption.id,
+          selectedOption,
+          selectedId: selectedOption?.id ?? choices[0]?.id ?? launchOption.id,
         },
       ]
     })
@@ -433,7 +437,10 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
   initialState: () => "loading",
   context: ({ bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
-    snapshot: bindable<StoreAppSnapshot | null>(() => ({ defaultValue: null })),
+    snapshot: bindable<StoreAppSnapshot | null>(() => ({
+      defaultValue: null,
+      sync: true,
+    })),
     revision: bindable(() => ({ defaultValue: 0 })),
     tab: bindable(() => ({ defaultValue: "local" })),
     pending: bindable<Confirmation | null>(() => ({ defaultValue: null })),
@@ -441,19 +448,19 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
   effects: ["subscribe"],
   on: {
     SNAPSHOT: [
-      { guard: ({ state }) => state.matches("applying"), actions: ["receive"] },
       {
         guard: ({ event }) => event.snapshot.status === "loading",
-        target: "loading",
-        actions: ["receive"],
+        actions: ["receive", "clear"],
       },
-      { target: "ready", actions: ["receive"] },
+      { actions: ["receive"] },
     ],
     ERROR: { actions: ["notify"] },
     CANCEL: { guard: matchesConfirmation, actions: ["clear"] },
   },
   states: {
-    loading: {},
+    loading: {
+      on: { SETTINGS_READY: { target: "ready" } },
+    },
     ready: {
       on: {
         SELECT_TAB: { guard: "available", actions: ["selectTab"] },
@@ -512,15 +519,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
     applying: {
       effects: ["execute"],
       on: {
-        FINISHED: [
-          {
-            guard: ({ context }) =>
-              context.get("snapshot")?.status === "loading",
-            target: "loading",
-            actions: ["notify"],
-          },
-          { target: "ready", actions: ["notify"] },
-        ],
+        FINISHED: { target: "ready", actions: ["notify"] },
       },
     },
   },
@@ -535,7 +534,9 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
         const settings = prop("settings")
-        let latest: StoreAppSnapshot | undefined
+        // Settings unlock the editor even if Steam never answers. Only live
+        // command operations require an authoritative app snapshot.
+        let waitingForSettings = !settings.persisted()
         const stopSettings = settings.store.subscribe(({ currentVal }) => {
           context.set("tab", (tab) => validTab(tab, currentVal.launchOptions))
           const pending = context.get("pending")
@@ -547,13 +548,14 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
             )
           )
             context.set("pending", null)
-          if (latest && settings.persisted()) {
-            send({ type: "SNAPSHOT", snapshot: latest })
-            latest = undefined
+          if (waitingForSettings && settings.persisted()) {
+            waitingForSettings = false
+            send({ type: "SETTINGS_READY" })
           }
           refresh()
         })
-        if (!settings.persisted())
+        if (!waitingForSettings) send({ type: "SETTINGS_READY" })
+        else
           void settings.load().catch((error) =>
             send({
               type: "ERROR",
@@ -564,9 +566,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         try {
           stopApp = prop("store").subscribeApp(appId, (snapshot) => {
             if (snapshot.appId !== appId || snapshot.profileKey !== key) return
-            // A synchronous cached app must wait for the settings store.
-            if (!settings.persisted()) latest = snapshot
-            else send({ type: "SNAPSHOT", snapshot })
+            send({ type: "SNAPSHOT", snapshot })
           })
         } catch (error) {
           send({

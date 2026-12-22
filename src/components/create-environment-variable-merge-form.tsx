@@ -1,40 +1,40 @@
 import { DialogButton } from "@decky/ui"
-import { useImmer } from "use-immer"
+import { useMachine } from "@zag-js/react"
 import {
-  EnvironmentVariableMerge,
-  environmentVariableMergeFactory,
-} from "../core/shared"
+  connectEnvVarMergeEditor,
+  envVarMergeEditorMachine,
+} from "../core/machines"
+import type { EnvironmentVariableMerge } from "../core/shared"
 import { usePlugin } from "./plugin-provider"
 import { EnvironmentVariableMergeFields } from "./environment-variable-merge-fields"
 
-export function CreateEnvironmentVariableMergeForm(props: {
+export function CreateEnvironmentVariableMergeForm({
+  defaultValue,
+  onSubmit,
+}: {
   defaultValue?: Partial<EnvironmentVariableMerge>
   onSubmit?: (values: EnvironmentVariableMerge) => void
 }) {
-  const { defaultValue, onSubmit } = props
-  const { createEnvironmentVariableMerge } = usePlugin().settings
-  const [data, setData] = useImmer<EnvironmentVariableMerge>(
-    environmentVariableMergeFactory(defaultValue),
+  const { settings, onNotify } = usePlugin()
+  const api = connectEnvVarMergeEditor(
+    useMachine(envVarMergeEditorMachine, {
+      settings,
+      onNotify,
+      mode: "create",
+      defaultValue,
+      onSubmit,
+    }),
   )
-
-  function submit() {
-    const newEnvironmentVariableMerge = environmentVariableMergeFactory(data)
-    createEnvironmentVariableMerge(newEnvironmentVariableMerge)
-    onSubmit?.(newEnvironmentVariableMerge)
-    setData(environmentVariableMergeFactory())
-  }
+  if (!api.data) return null
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
-      <EnvironmentVariableMergeFields
-        data={data}
-        onChange={(field, value) =>
-          setData((draft) => {
-            ;(draft as any)[field] = value
-          })
-        }
-      />
-      <DialogButton style={{ flex: 1 }} onClick={submit}>
+      <EnvironmentVariableMergeFields data={api.data} onChange={api.setField} />
+      <DialogButton
+        style={{ flex: 1 }}
+        disabled={!api.canSubmit}
+        onClick={api.submit}
+      >
         Add environment variable merge
       </DialogButton>
     </div>
