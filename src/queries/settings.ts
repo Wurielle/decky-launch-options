@@ -4,15 +4,7 @@ import {
   useMutation,
   useQuery,
 } from "@tanstack/react-query"
-import {
-  backup_original_launch_options,
-  delete_original_launch_options_backup,
-  delete_original_launch_options_backups,
-  get_info,
-  get_original_launch_options_backups,
-  get_settings,
-  set_settings,
-} from "../api"
+import { platformAdapter } from "../adapters/decky"
 import { Settings } from "../shared"
 import { normalizeSettings } from "../utils/settings"
 
@@ -30,7 +22,7 @@ export const keys = {
 export const getInfoQueryOptions = queryOptions({
   queryKey: keys.info(),
   queryFn() {
-    return get_info()
+    return platformAdapter.getInfo()
   },
   staleTime: Infinity,
   gcTime: Infinity,
@@ -41,7 +33,7 @@ export const useGetInfoQuery = () => useQuery(getInfoQueryOptions)
 export const getSettingsQueryOptions = queryOptions({
   queryKey: keys.settings(),
   queryFn() {
-    return get_settings().then(normalizeSettings)
+    return platformAdapter.loadSettings().then(normalizeSettings)
   },
 })
 
@@ -56,14 +48,14 @@ function publishSettings(settings: Settings) {
 }
 
 export async function saveSettings(settings: Settings) {
-  await set_settings(settings)
+  await platformAdapter.saveSettings(settings)
   publishSettings(settings)
 }
 
 export const useSetSettingsMutation = () =>
   useMutation<void, Error, Settings>({
     mutationFn(data) {
-      return set_settings(data)
+      return platformAdapter.saveSettings(data)
     },
     onSuccess(_, settings) {
       publishSettings(settings)
@@ -73,7 +65,7 @@ export const useSetSettingsMutation = () =>
 export const useBackupOriginalLaunchOptionsMutation = () =>
   useMutation<void, Error, { appid: string; command: string }>({
     mutationFn(data) {
-      return backup_original_launch_options(data.appid, data.command)
+      return platformAdapter.saveBackup(data.appid, data.command)
     },
   })
 
@@ -81,14 +73,14 @@ export const useGetOriginalLaunchOptionsBackupsQuery = (appid: string) =>
   useQuery({
     queryKey: keys.originalLaunchOptionsBackups(appid),
     queryFn() {
-      return get_original_launch_options_backups(appid)
+      return platformAdapter.listBackups(appid)
     },
   })
 
 export const useDeleteOriginalLaunchOptionsBackupMutation = () =>
   useMutation<void, Error, { appid: string; backupId: string }>({
     mutationFn(data) {
-      return delete_original_launch_options_backup(data.appid, data.backupId)
+      return platformAdapter.deleteBackup(data.appid, data.backupId)
     },
     onSuccess(_, data) {
       queryClient.invalidateQueries({
@@ -100,7 +92,7 @@ export const useDeleteOriginalLaunchOptionsBackupMutation = () =>
 export const useDeleteOriginalLaunchOptionsBackupsMutation = () =>
   useMutation<void, Error, { appid: string }>({
     mutationFn(data) {
-      return delete_original_launch_options_backups(data.appid)
+      return platformAdapter.deleteAllBackups(data.appid)
     },
     onSuccess(_, data) {
       queryClient.invalidateQueries({

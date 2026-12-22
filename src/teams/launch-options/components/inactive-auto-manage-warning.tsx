@@ -1,7 +1,7 @@
 export function InactiveAutoManageWarning({
-  isNonSteamApp,
+  scopeLabel,
 }: {
-  isNonSteamApp: boolean
+  scopeLabel: string
 }) {
   return (
     <div
@@ -22,10 +22,8 @@ export function InactiveAutoManageWarning({
         <strong>Inactive</strong>
       </div>
       <div>
-        {isNonSteamApp
-          ? "Auto-manage Non-Steam App Launch Options"
-          : "Auto-manage Steam App Launch Options"}{" "}
-        is off and the DLO command is not present in the app's launch options.
+        {scopeLabel} is off and the DLO command is not present in the app's
+        launch options.
       </div>
     </div>
   )

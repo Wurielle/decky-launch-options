@@ -6,20 +6,14 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import {
-  type LaunchOptionSort,
-  launchOptionSortOptions,
-  settingsStore,
-} from "../stores"
+import { launchOptionSortOptions, settingsStore } from "../stores"
+import type { LaunchOptionSort } from "../core/adapters"
+import { storeAdapter } from "../adapters/decky"
 
 export function PluginSettings() {
-  const autoManageLaunchOptions = useStore(
+  const autoManageByScope = useStore(
     settingsStore,
-    (state) => state.autoManageLaunchOptions,
-  )
-  const autoManageNonSteamLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageNonSteamLaunchOptions,
+    (state) => state.autoManageByScope,
   )
   const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
   const showCommands = useStore(settingsStore, (state) => state.showCommands)
@@ -43,36 +37,21 @@ export function PluginSettings() {
           />
         </Field>
       </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField
-          checked={autoManageLaunchOptions}
-          onChange={(value) => {
-            settingsStore.setState((state) => {
-              state.autoManageLaunchOptions = value
-            })
-          }}
-          description={
-            'Let Decky Launch Options manage the "Launch Options" field for Steam apps automatically'
-          }
-          label={"Auto-manage Steam App Launch Options"}
-          bottomSeparator={"none"}
-        />
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField
-          checked={autoManageNonSteamLaunchOptions}
-          onChange={(value) => {
-            settingsStore.setState((state) => {
-              state.autoManageNonSteamLaunchOptions = value
-            })
-          }}
-          description={
-            'Let Decky Launch Options manage the "Launch Options" field for non-Steam apps automatically'
-          }
-          label={"Auto-manage Non-Steam App Launch Options"}
-          bottomSeparator={"none"}
-        />
-      </PanelSectionRow>
+      {storeAdapter.autoManageScopes.map((scope) => (
+        <PanelSectionRow key={scope.id}>
+          <ToggleField
+            checked={autoManageByScope[scope.id]}
+            onChange={(value) => {
+              settingsStore.setState((state) => {
+                state.autoManageByScope[scope.id] = value
+              })
+            }}
+            description={scope.description}
+            label={scope.label}
+            bottomSeparator={"none"}
+          />
+        </PanelSectionRow>
+      ))}
       <PanelSectionRow>
         <ToggleField
           checked={useHierarchy}

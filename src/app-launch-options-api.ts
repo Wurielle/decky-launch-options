@@ -7,11 +7,11 @@ import {
 } from "./shared"
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
-  getLaunchOptionState,
   launchOptionsLifecycle,
-  normalizeSettings,
   readAppLaunchOptions,
-} from "./utils"
+  storeAdapter,
+} from "./adapters/decky"
+import { getLaunchOptionState, normalizeSettings } from "./utils"
 import { createProfileActions } from "./settings/profile-actions"
 import { applyLaunchOptions } from "./queries/app-launch-options"
 import {
@@ -125,6 +125,7 @@ async function handleAppRequest(
     return fail("Decky Launch Options is unloading")
   // Steam answers an unknown appid with empty details: refuse it before
   // anything is saved for it.
+  const profileKey = storeAdapter.toProfileKey(String(appid))
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
 
@@ -154,7 +155,7 @@ async function handleAppRequest(
       },
     )
     for (const [id, enabled] of Object.entries(state))
-      setAppLaunchOptionState(String(appid), id, enabled)
+      setAppLaunchOptionState(profileKey, id, enabled)
     if (next !== settings) {
       await saveSettings(next)
       settings = next
@@ -172,7 +173,7 @@ async function handleAppRequest(
     appid,
     managed,
     launchOptions: settings.launchOptions
-      .filter((item) => getLaunchOptionState(settings, String(appid), item.id))
+      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
       .map(serializeLaunchOption),
   }
 }

@@ -1,35 +1,7 @@
+import { platformAdapter, storeAdapter } from "./adapters/decky"
+import type { LaunchOptionSort, PreferencesState } from "./core/adapters"
 import { produce } from "immer"
-import { Store, StoreOptions } from "@tanstack/react-store"
-
-function createStore<S>(
-  state: S,
-  options: StoreOptions<S, (state: S) => void> = {},
-) {
-  return new Store<S, (state: S) => void>(state, {
-    updateFn: (state) => (updater) => produce(state, updater),
-    ...options,
-  })
-}
-
-export const settingsLocalStorageKey = "decky-launch-options-settings"
-const settingsLocalStorageValue = localStorage.getItem(settingsLocalStorageKey)
-const savedSettingsStoreState = settingsLocalStorageValue
-  ? JSON.parse(settingsLocalStorageValue)
-  : {}
-
-export type LaunchOptionSort =
-  | "local-alphabetical"
-  | "local-active"
-  | "global-alphabetical"
-  | "global-active"
-
-interface SettingsStoreState {
-  autoManageLaunchOptions: boolean
-  autoManageNonSteamLaunchOptions: boolean
-  useHierarchy: boolean
-  showCommands: boolean
-  launchOptionSort: LaunchOptionSort
-}
+import { Store } from "@tanstack/react-store"
 
 export const launchOptionSortOptions: Array<{
   data: LaunchOptionSort
@@ -41,32 +13,29 @@ export const launchOptionSortOptions: Array<{
   { data: "global-active", label: "Global - Active" },
 ]
 
-const defaultSettingsStoreState: SettingsStoreState = {
-  autoManageLaunchOptions: true,
-  autoManageNonSteamLaunchOptions: false,
-  useHierarchy: true,
-  showCommands: false,
-  launchOptionSort: "global-active",
-}
-export const settingsStore = createStore<SettingsStoreState>(
+const saved = platformAdapter.preferences.load()
+export const settingsStore = new Store<
+  PreferencesState,
+  (state: PreferencesState) => void
+>(
   {
-    ...defaultSettingsStoreState,
-    ...savedSettingsStoreState,
-    autoManageLaunchOptions:
-      savedSettingsStoreState.autoManageLaunchOptions ??
-      savedSettingsStoreState.autoUpdateLaunchOptions ??
-      defaultSettingsStoreState.autoManageLaunchOptions,
-  },
-  {
-    onUpdate() {
-      localStorage.setItem(
-        settingsLocalStorageKey,
-        JSON.stringify(settingsStore.state),
-      )
+    useHierarchy: true,
+    showCommands: false,
+    launchOptionSort: "global-active",
+    ...saved,
+    autoManageByScope: {
+      ...Object.fromEntries(
+        storeAdapter.autoManageScopes.map((scope) => [
+          scope.id,
+          scope.defaultEnabled,
+        ]),
+      ),
+      ...saved.autoManageByScope,
     },
   },
+  { updateFn: (state) => (updater) => produce(state, updater) },
 )
 
 settingsStore.subscribe(({ currentVal }) => {
-  localStorage.setItem(settingsLocalStorageKey, JSON.stringify(currentVal))
+  platformAdapter.preferences.save(currentVal)
 })

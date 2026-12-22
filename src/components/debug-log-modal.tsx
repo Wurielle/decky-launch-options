@@ -1,14 +1,14 @@
 import { ModalRoot } from "@decky/ui"
 import { useEffect, useState } from "react"
 import { ModalScrollContent } from "./modal-scroll-content"
-import { get_debug_log } from "../query"
+import { platformAdapter } from "../adapters/decky"
 
 export function DebugLogModal({ onClose }: { onClose: () => void }) {
   const [log, setLog] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    get_debug_log().then((result) => {
+    platformAdapter.getDebugLog().then((result) => {
       setLog(result)
       setLoading(false)
     })

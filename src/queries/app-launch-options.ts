@@ -1,18 +1,14 @@
-import { AppDetails } from "@decky/ui/dist/globals/steam-client/App"
 import { useMutation } from "@tanstack/react-query"
 import {
-  backup_original_launch_options,
-  get_shortcut_launch_options,
-  has_shell_script,
-} from "../api"
-import { settingsStore } from "../stores"
-import { profileFactory } from "../shared"
-import {
+  platformAdapter,
+  storeAdapter,
   appLaunchOptionsIncludesDloCommand,
   launchOptionsLifecycle,
-  normalizeSettings,
-  setAppLaunchOptions,
-} from "../utils"
+} from "../adapters/decky"
+import type { StoreAppSnapshot } from "../core/adapters"
+import { settingsStore } from "../stores"
+import { profileFactory } from "../shared"
+import { normalizeSettings } from "../utils"
 import { getSettingsQueryOptions, queryClient, saveSettings } from "./settings"
 
 type SetDloLaunchOptionsData = {
@@ -61,7 +57,7 @@ function getDloLaunchOptionsContext(
 function getAppOriginalLaunchOptions(appid: number) {
   return (
     queryClient.getQueryData(getSettingsQueryOptions.queryKey)?.profiles[
-      String(appid)
+      storeAdapter.toProfileKey(String(appid))
     ]?.originalLaunchOptions ?? ""
   )
 }
@@ -71,16 +67,16 @@ async function saveOriginalLaunchOptions(
   partialContext: PartialSetDloLaunchOptionsContext,
   hasShellScript: boolean,
 ): Promise<SetDloLaunchOptionsContext> {
+  const profileKey = storeAdapter.toProfileKey(String(appid))
   const originalLaunchOptions = partialContext.originalLaunchOptions
   if (
     originalLaunchOptions !== null &&
     (hasShellScript || originalLaunchOptions.trim())
   ) {
     if (originalLaunchOptions.trim())
-      backup_original_launch_options(
-        String(appid),
-        originalLaunchOptions,
-      ).catch(() => undefined)
+      platformAdapter
+        .saveBackup(profileKey, originalLaunchOptions)
+        .catch(() => undefined)
     const settings = normalizeSettings(
       await queryClient.ensureQueryData(getSettingsQueryOptions),
     )
@@ -88,8 +84,8 @@ async function saveOriginalLaunchOptions(
       ...settings,
       profiles: {
         ...settings.profiles,
-        [appid]: profileFactory({
-          ...settings.profiles[String(appid)],
+        [profileKey]: profileFactory({
+          ...settings.profiles[profileKey],
           originalLaunchOptions,
         }),
       },
@@ -102,32 +98,30 @@ async function saveOriginalLaunchOptions(
   }
 }
 
-function applyDloLaunchOptions(
+async function applyDloLaunchOptions(
   context: SetDloLaunchOptionsContext | void,
   appid: number,
   missingShellLaunchOptions?: string,
 ) {
   if (!context || !launchOptionsLifecycle.active) return
 
-  if (context.hasShellScript) {
-    setAppLaunchOptions(appid, context.currentLaunchOptions)
-  } else {
-    setAppLaunchOptions(
-      appid,
-      missingShellLaunchOptions ??
-        context.originalLaunchOptions ??
-        getAppOriginalLaunchOptions(appid),
-    )
-  }
+  await storeAdapter.writeAppCommand(
+    String(appid),
+    context.hasShellScript
+      ? context.currentLaunchOptions
+      : (missingShellLaunchOptions ??
+          context.originalLaunchOptions ??
+          getAppOriginalLaunchOptions(appid)),
+  )
 }
 
 async function setDloLaunchOptions(data: SetDloLaunchOptionsData) {
   const context = await saveOriginalLaunchOptions(
     data.appid,
     getDloLaunchOptionsContext(data.currentLaunchOptions, data.command),
-    await has_shell_script(),
+    await storeAdapter.isLauncherReady(),
   )
-  applyDloLaunchOptions(context, data.appid, data.currentLaunchOptions)
+  await applyDloLaunchOptions(context, data.appid, data.currentLaunchOptions)
   return context
 }
 
@@ -135,6 +129,43 @@ export const useSetDloLaunchOptionsMutation = () =>
   useMutation<SetDloLaunchOptionsContext, Error, SetDloLaunchOptionsData>({
     mutationFn: setDloLaunchOptions,
   })
+
+// A missing response must not block later requests in the public API queue.
+function readAutoManagedApp(
+  appId: string,
+): Promise<StoreAppSnapshot | undefined> {
+  return new Promise((resolve) => {
+    let unsubscribe: (() => void) | undefined
+    let finished = false
+    const finish = (snapshot?: StoreAppSnapshot) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timeout)
+      // A store may deliver a cached snapshot synchronously.
+      queueMicrotask(() => unsubscribe?.())
+      resolve(snapshot)
+    }
+    const timeout = setTimeout(finish, 5000)
+    try {
+      unsubscribe = storeAdapter.subscribeApp(appId, (snapshot) => {
+        if (
+          !settingsStore.state.autoManageByScope[snapshot.autoManageScopeId]
+        ) {
+          finish()
+          return
+        }
+        if (snapshot.status !== "loading")
+          finish(
+            snapshot.isAuthoritative && snapshot.status !== "unknown"
+              ? snapshot
+              : undefined,
+          )
+      })
+    } catch {
+      finish()
+    }
+  })
+}
 
 /**
  * Puts the DLO command in an app's launch options, as visiting the app's page
@@ -146,83 +177,32 @@ export async function applyLaunchOptions(
   const settings = normalizeSettings(
     await queryClient.ensureQueryData(getSettingsQueryOptions),
   )
-  if (settings.profiles[String(data.appid)]?.disableAutoManageLaunchOptions)
+  const appId = String(data.appid)
+  if (
+    settings.profiles[storeAdapter.toProfileKey(appId)]
+      ?.disableAutoManageLaunchOptions
+  )
     return
 
-  const [partialContext, hasShellScript] = await Promise.all([
-    new Promise<PartialSetDloLaunchOptionsContext | null>((resolve) => {
-      let registration: { unregister(): void } | undefined
-      let finished = false
-      const finish = (value: PartialSetDloLaunchOptionsContext | null) => {
-        if (finished) return
-        finished = true
-        clearTimeout(timeout)
-        // RegisterForAppDetails can deliver cached details synchronously.
-        queueMicrotask(() => registration?.unregister())
-        resolve(value)
-      }
-      const timeout = setTimeout(() => finish(null), 5000)
-
-      try {
-        registration = SteamClient.Apps.RegisterForAppDetails(
-          data.appid,
-          (details: AppDetails) => {
-            if (finished) return
-            const appDetails = details as AppDetails & {
-              strLaunchOptions?: string
-              strShortcutExe?: unknown
-            }
-            const currentLaunchOptions = appDetails.strLaunchOptions ?? ""
-            const isNonSteamApp =
-              typeof appDetails.strShortcutExe !== "undefined"
-            const shouldAutoManage = isNonSteamApp
-              ? settingsStore.state.autoManageNonSteamLaunchOptions
-              : settingsStore.state.autoManageLaunchOptions
-
-            if (!shouldAutoManage) {
-              finish(null)
-              return
-            }
-
-            if (isNonSteamApp) {
-              finished = true
-              clearTimeout(timeout)
-              queueMicrotask(() => registration?.unregister())
-              get_shortcut_launch_options(String(data.appid)).then(
-                (launchOptions) => {
-                  if (launchOptions === null) {
-                    resolve(null)
-                    return
-                  }
-
-                  resolve(
-                    getDloLaunchOptionsContext(launchOptions, data.command),
-                  )
-                },
-                () => resolve(null),
-              )
-              return
-            }
-
-            finish(
-              getDloLaunchOptionsContext(currentLaunchOptions, data.command),
-            )
-          },
-        )
-      } catch {
-        finish(null)
-      }
-    }),
-    has_shell_script(),
+  const [snapshot, hasShellScript] = await Promise.all([
+    readAutoManagedApp(appId),
+    storeAdapter.isLauncherReady(),
   ])
-  if (!partialContext) return
+  if (!snapshot) return
+  const partialContext =
+    snapshot.status === "managed"
+      ? {
+          currentLaunchOptions: snapshot.currentCommand,
+          originalLaunchOptions: null,
+        }
+      : getDloLaunchOptionsContext(snapshot.currentCommand, data.command)
 
   const context = await saveOriginalLaunchOptions(
     data.appid,
     partialContext,
     hasShellScript,
   )
-  applyDloLaunchOptions(context, data.appid)
+  await applyDloLaunchOptions(context, data.appid)
   return context
 }
 

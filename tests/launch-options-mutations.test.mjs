@@ -7,9 +7,10 @@ import ts from "typescript"
 import {
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
-} from "../src/utils/app-launch-options.ts"
+} from "../src/adapters/decky/steam.ts"
 
 const info = {
+  DECKY_USER_HOME: "/home/deck",
   COMMAND: "~/.dlo/run %command%",
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",
   FULL_SH_COMMAND_PATH: "/home/deck/.dlo/run",
@@ -49,8 +50,7 @@ beforeEach(async () => {
     nonSteam: false,
     shortcutRead: "",
     prefs: {
-      autoManageLaunchOptions: true,
-      autoManageNonSteamLaunchOptions: true,
+      autoManageByScope: { steam: true, "steam-non-steam": true },
     },
     writes: [],
     events: [],
@@ -120,6 +120,8 @@ beforeEach(async () => {
       return { ...options, mutateAsync: run, mutate(value, callbacks) { run(value).catch(e => callbacks?.onError?.(e)); } };
     } // ${sequence}`)
   const decky = dataURL(`
+    export const FileSelectionType = { FILE: "file" }
+    export const openFilePicker = async (...args) => globalThis.__dloMutationFixture.pick(...args)
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
       if(method==='has_shell_script')return f.hasScript;
@@ -129,18 +131,27 @@ beforeEach(async () => {
       if(method==='set_settings') { f.saves++; f.events.push('save started'); await f.gate; if(f.error)throw f.error; f.settings=structuredClone(args[0]); f.events.push('save completed'); }
     }; // ${sequence}`)
   const api = await sourceModule("src/api.ts", { "@decky/api": decky })
+  const platform = await sourceModule("src/adapters/decky/platform.ts", {
+    "@decky/api": decky,
+    "../../api": api,
+    "../../utils/clipboard": fileURL("src/utils/clipboard.ts"),
+    "./preferences": fileURL("src/adapters/decky/preferences.ts"),
+  })
+  const adapters = await sourceModule("src/adapters/decky/index.ts", {
+    "../../api": api,
+    "./platform": platform,
+    "./steam": fileURL("src/adapters/decky/steam.ts"),
+  })
+  fixture.platform = (await import(adapters)).platformAdapter
   const shared = fileURL("src/shared.ts")
-  const normalization = await sourceModule("src/utils/settings.ts", {
+  const utils = await sourceModule("src/utils/settings.ts", {
     "../shared": shared,
     uuid: import.meta.resolve("uuid"),
   })
-  const utils = dataURL(
-    `export * from '${fileURL("src/utils/app-launch-options.ts")}'; export * from '${normalization}'; // ${sequence}`,
-  )
   const settings = await sourceModule("src/queries/settings.ts", {
     "@tanstack/react-query": reactQuery,
-    "../api": api,
-    "../utils/settings": normalization,
+    "../adapters/decky": adapters,
+    "../utils/settings": utils,
   })
   const store = dataURL(
     `export const settingsStore={state:globalThis.__dloMutationFixture.prefs}; // ${sequence}`,
@@ -149,7 +160,7 @@ beforeEach(async () => {
     "src/queries/app-launch-options.ts",
     {
       "@tanstack/react-query": reactQuery,
-      "../api": api,
+      "../adapters/decky": adapters,
       "../stores": store,
       "../utils": utils,
       "../shared": shared,
@@ -162,6 +173,7 @@ beforeEach(async () => {
       immer: import.meta.resolve("immer"),
       "./shared": shared,
       "./utils": utils,
+      "./adapters/decky": adapters,
       "./settings/profile-actions": await sourceModule(
         "src/settings/profile-actions.ts",
         { "../shared": shared, "../utils": utils },
@@ -169,6 +181,43 @@ beforeEach(async () => {
       "./queries/app-launch-options": launchOptionQueries,
       "./queries/settings": settings,
     })
+  )
+})
+
+test("Decky picks real paths, quotes POSIX arguments and handles cancellation", async () => {
+  const { platform } = fixture
+  fixture.pick = (type, folder) => {
+    assert.equal(type, "file")
+    assert.equal(folder, info.DECKY_USER_HOME)
+    return { realpath: "/games/Deck's Game", path: "link" }
+  }
+  assert.equal(
+    platform.formatExecutablePath(await platform.pickFile()),
+    "'/games/Deck'\"'\"'s Game'",
+  )
+  assert.equal(platform.formatExecutablePath("/games/a&b"), "'/games/a&b'")
+  assert.equal(platform.formatExecutablePath("/bin/game"), "/bin/game")
+  fixture.pick = () => Promise.reject(new Error("cancelled"))
+  assert.equal(await platform.pickFile(), null)
+})
+
+test("auto-apply keeps a full-path wrapper and its legacy profile intact", async () => {
+  fixture.live = info.FULL_SH_COMMAND_PATH + " /bin/wrapper %command%"
+  const original = "--original"
+  fixture.settings.profiles[413150] = {
+    state: {},
+    originalLaunchOptions: original,
+  }
+  fixture.release()
+  await actions.applyLaunchOptions({ appid: 413150, command: info.COMMAND })
+  assert.equal(
+    fixture.live,
+    info.FULL_SH_COMMAND_PATH + " /bin/wrapper %command%",
+  )
+  assert.equal(fixture.saves, 0)
+  assert.equal(
+    fixture.settings.profiles[413150].originalLaunchOptions,
+    original,
   )
 })
 
@@ -235,7 +284,7 @@ test("a failed save cannot install DLO or publish an unsaved original", async ()
 test("manual Apply with auto-management off preserves existing profile and global settings", async () => {
   fixture.live = "--original"
   fixture.nonSteam = true
-  fixture.prefs.autoManageNonSteamLaunchOptions = false
+  fixture.prefs.autoManageByScope["steam-non-steam"] = false
   fixture.settings = {
     profiles: {
       1: {
@@ -473,7 +522,7 @@ test("set refuses an app Steam does not know before saving anything", async () =
 test("set leaves Steam alone when auto-management is off for Steam apps", async () => {
   withApiOptions()
   fixture.live = "-novid"
-  fixture.prefs.autoManageLaunchOptions = false
+  fixture.prefs.autoManageByScope.steam = false
   const result = await request(setEvent, { appid: 620, state: { fsr: true } })
   assert.equal(result.ok, true)
   assert.equal(result.managed, false)
@@ -554,7 +603,7 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
   await Promise.resolve()
   assert.equal(unregistrations, 2)
 
-  fixture.prefs.autoManageLaunchOptions = false
+  fixture.prefs.autoManageByScope.steam = false
   const offResult = await request(setEvent, {
     appid: 400,
     state: { fsr: true },
