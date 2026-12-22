@@ -55,7 +55,7 @@ function shellClauses(command: string): string[][] {
 
 // Skip command prefixes without mistaking an env flag or its operand for
 // the executable. Stop at the first real command, including echo or printf.
-function inlineExecutable(words: string[]) {
+function inlineCommand(words: string[]) {
   let index = 0
   while (index < words.length) {
     const word = words[index]
@@ -68,11 +68,28 @@ function inlineExecutable(words: string[]) {
     while (words[index]?.startsWith("-")) {
       const flag = words[index++]
       if (flag === "--") break
-      if (/^(?:-[uCaS]|--unset|--chdir|--argv0|--split-string)$/.test(flag))
-        index++
+      // env -S inserts words at this point, including the executable.
+      // Treat the text as arguments only. Never execute it as a shell script.
+      if (
+        flag.startsWith("-S") ||
+        flag === "--split-string" ||
+        flag.startsWith("--split-string=")
+      ) {
+        const operand =
+          flag === "-S" || flag === "--split-string"
+            ? words[index++]
+            : flag.replace(/^(?:-S|--split-string=)/, "")
+        if (!operand) return []
+        const clauses = shellClauses(operand.replace(/^(["'])(.*)\1$/s, "$2"))
+        if (clauses.length !== 1) return []
+        words = [...clauses[0], ...words.slice(index)]
+        index = 0
+        continue
+      }
+      if (/^(?:-[uCa]|--unset|--chdir|--argv0)$/.test(flag)) index++
     }
   }
-  return index
+  return words.slice(index)
 }
 
 export function appLaunchOptionsIncludesSupportedDloCommand(
@@ -100,15 +117,13 @@ export function appLaunchOptionsIncludesSupportedDloCommand(
       )
         return false
       return shellClauses(script).some((parts) => {
-        const executable = inlineExecutable(parts)
+        const [executable, ...args] = inlineCommand(parts)
         return (
-          isLauncher(parts[executable]) &&
-          parts
-            .slice(executable + 1)
-            .some(
-              (arg) =>
-                arg === "%command%" || (game >= 0 && /^\$[@*0-9]$/.test(arg)),
-            )
+          isLauncher(executable) &&
+          args.some(
+            (arg) =>
+              arg === "%command%" || (game >= 0 && /^\$[@*0-9]$/.test(arg)),
+          )
         )
       })
     })

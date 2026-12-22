@@ -27,7 +27,11 @@ import {
   restoreAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { preferencesStore, settingsService } from "./stores"
+import {
+  launchOptionsSyncService,
+  preferencesStore,
+  settingsService,
+} from "./stores"
 
 export default definePlugin(() => {
   routerHook.addRoute(routes.appLaunchOptions(), () => {
@@ -55,7 +59,7 @@ export default definePlugin(() => {
   const libraryAppPatchResult = libraryAppPatch()
   const previousRestoration = window.dloLaunchOptionsRestored
   let pendingRestoration = previousRestoration
-  let startupWrites: Promise<unknown> = Promise.resolve()
+  const startupWrites: Promise<void>[] = []
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
@@ -75,18 +79,25 @@ export default definePlugin(() => {
       if (!settings || !hasShellScript) return
       // Only Steam writes belong in the unload barrier. Backend requests can
       // remain pending forever if Decky restarts their plugin process.
-      startupWrites = Promise.allSettled(
-        Object.entries(settings.profiles).map(([appid, profile]) =>
-          applyProfileLaunchOptions(
-            Number(appid),
-            profile,
-            info,
-            preferencesStore.state.autoManageByScope,
-            restored?.[appid],
-          ),
+      await Promise.allSettled(
+        Object.keys(settings.profiles).map((appid) =>
+          launchOptionsSyncService.runForProfile(appid, async () => {
+            if (!launchOptionsLifecycle.active) return
+            // Apply may have changed the original while recovery was queued.
+            const profile = settingsService.persisted()?.profiles[appid]
+            if (!profile) return
+            const write = applyProfileLaunchOptions(
+              Number(appid),
+              profile,
+              info,
+              preferencesStore.state.autoManageByScope,
+              restored?.[appid],
+            )
+            startupWrites.push(write)
+            await write
+          }),
         ),
       )
-      await startupWrites
       if (launchOptionsLifecycle.active) pendingRestoration = undefined
     })
     .catch((error) => {
@@ -134,7 +145,7 @@ export default definePlugin(() => {
       // callbacks so an old restoration cannot overwrite startup recovery.
       window.dloLaunchOptionsRestored = Promise.all([
         pendingRestoration,
-        startupWrites,
+        Promise.allSettled(startupWrites),
       ]).then(async ([pending]) => {
         const restored = { ...pending }
         await Promise.allSettled(

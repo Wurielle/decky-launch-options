@@ -284,3 +284,13 @@ test("a delayed callback after timeout cannot overwrite a later value", async (t
   assert.deepEqual(writes, [])
   assert.equal(unsubscribed, true)
 })
+
+test("dismount leaves echo-only env split strings untouched", async () => {
+  for (const flag of ["-S", "--split-string"]) {
+    const wrapper = `bash -c 'env ${flag} echo ~/.dlo/run "$@"; exec "$@"' -- %command%`
+    apps.set(1, { strLaunchOptions: wrapper })
+    assert.equal(await restoreAppLaunchOptions(1, profile(), info), undefined)
+    assert.equal(apps.get(1).strLaunchOptions, wrapper)
+  }
+  assert.deepEqual(writes, [])
+})

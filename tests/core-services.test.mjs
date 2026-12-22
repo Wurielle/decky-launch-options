@@ -395,3 +395,115 @@ test("a refused Apply restores the previous original while retaining intervening
   )
   assert.equal(platform.data.profiles[profileKey].overrideCommand, "keep me")
 })
+
+test("replaying single and grouped copies preserves IDs and edits targeting those copies", async (t) => {
+  const { platform, settings } = setup(t)
+  platform.data.launchOptions = [
+    { id: "one", name: "One" },
+    { id: "low", name: "Preset", valueId: "preset", valueName: "Low" },
+    { id: "high", name: "Preset", valueId: "preset", valueName: "High" },
+  ]
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const gate = Promise.withResolvers()
+  platform.saveSettings = async (data) => {
+    platform.saveSettings = save
+    await gate.promise
+  }
+  const actions = settings.actions
+  actions.setAppOriginalLaunchOptions(profileKey, "rejected")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  actions.duplicateLaunchOption("one")
+  const single = settings.store.state.launchOptions[0]
+  actions.updateLaunchOption(single, "name", "Edited copy")
+  actions.duplicateLaunchOption("low")
+  const [low, high] = settings.store.state.launchOptions
+  assert.notEqual(high.valueId, "preset")
+  actions.setAppValueIdState(profileKey, high.valueId, high.id)
+  gate.reject(Error("rejected"))
+  await Promise.all([failed, settings.flush()])
+  const copies = platform.data.launchOptions.slice(0, 3)
+  assert.deepEqual(
+    copies.map((item) => item.id),
+    [low.id, high.id, single.id],
+  )
+  assert.equal(copies[2].name, "Edited copy")
+  assert.equal(copies[0].valueId, low.valueId)
+  assert.equal(copies[1].valueId, high.valueId)
+  assert.equal(platform.data.profiles[profileKey].state[high.id], true)
+})
+
+test("startup recovery and Apply share the same per-profile operation queue", async (t) => {
+  const { platform, sync, store, settings } = setup(t)
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    started.resolve()
+    await gate.promise
+    await save(data)
+  }
+  const applying = sync.autoApplyIfEligible(appId)
+  await started.promise
+  const recovery = sync.runForProfile(profileKey, async () => {
+    assert.equal(store.command, "launcher")
+    assert.equal(
+      settings.persisted().profiles[profileKey].originalLaunchOptions,
+      "--custom",
+    )
+  })
+  await sync.runForProfile("another", async () => {})
+  gate.resolve()
+  await Promise.all([applying, recovery])
+})
+
+test("missing-launcher recovery uses only a confirmed original and checks it again at write time", async (t) => {
+  const { settings, platform, store, sync } = setup(t)
+  store.isLauncherReady = async () => false
+  store.command = "launcher"
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+  await settings.flush()
+  const gate = Promise.withResolvers()
+  platform.saveSettings = () => gate.promise
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--unsaved")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  await sync.autoApplyIfEligible(appId)
+  gate.reject(Error("rejected"))
+  await failed
+  assert.equal(store.command, "--saved")
+
+  store.command = "launcher"
+  store.writeAppCommandIfCurrent = async (_id, _expected, command, allowed) => {
+    const updated = structuredClone(settings.persisted())
+    updated.profiles[profileKey].originalLaunchOptions = "--newer"
+    settings.queryClient.setQueryData(settings.settingsQuery.queryKey, updated)
+    if (!allowed()) return false
+    store.command = command
+    return true
+  }
+  assert.equal(await sync.autoApplyIfEligible(appId), "unconfirmed")
+  assert.equal(store.command, "launcher")
+})
+
+test("Revert can use authoritative Steam details without launcher metadata, while Reset still requires classification", async (t) => {
+  const { settings, preferences, store, sync } = setup(t)
+  preferences.setState((p) => {
+    p.autoManageByScope.games = false
+  })
+  store.command = "launcher"
+  await settings.load()
+  const unknown = { ...store.snapshot(), status: "unknown" }
+  await assert.rejects(sync.resetToEmpty(unknown))
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+  await settings.flush()
+  await assert.rejects(
+    sync.revertToOriginal({ ...unknown, isAuthoritative: false }),
+  )
+  assert.equal(await sync.revertToOriginal(unknown), "--saved")
+  assert.equal(store.command, "--saved")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "",
+  )
+})

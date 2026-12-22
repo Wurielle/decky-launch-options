@@ -20,6 +20,8 @@ export function createLaunchOptionsSyncService(
   const { capabilities } = store
   const scopeEnabled = (snapshot: StoreAppSnapshot) =>
     !!preferences.state.autoManageByScope[snapshot.autoManageScopeId]
+  const savedOriginal = (key: string) =>
+    settings.persisted()?.profiles[key]?.originalLaunchOptions ?? ""
   const optedOut = (key: string) =>
     settings.actions.getAppDisableAutoManageLaunchOptions(key)
   const eligible = (snapshot: StoreAppSnapshot) =>
@@ -128,14 +130,15 @@ export function createLaunchOptionsSyncService(
     // restores the saved command if the launcher has disappeared.
     let command = currentCommand
     if (launcherReady && original !== null) command = managedCommand
-    if (!launcherReady && automatic && original === null)
-      command = settings.actions.getAppOriginalLaunchOptions(profileKey)
-    if (launcherReady || (automatic && original === null)) {
+    const recovering = !launcherReady && automatic && original === null
+    if (recovering) command = savedOriginal(profileKey)
+    if (launcherReady || recovering) {
       const result = await write(
         snapshot,
         command,
         () =>
           allowed() &&
+          (!recovering || savedOriginal(profileKey) === command) &&
           (!capture ||
             settings.actions.getAppOriginalLaunchOptions(profileKey) ===
               original),
@@ -197,13 +200,16 @@ export function createLaunchOptionsSyncService(
   async function restore(snapshot: StoreAppSnapshot, reset: boolean) {
     const { profileKey } = snapshot
     await settings.load()
-    const original = settings.actions.getAppOriginalLaunchOptions(profileKey)
+    const original = savedOriginal(profileKey)
     const allowed = () =>
-      usable(snapshot) &&
+      snapshot.isAuthoritative &&
+      snapshot.status !== "loading" &&
+      savedOriginal(profileKey) === original &&
       !eligible(snapshot) &&
       settings.actions.getAppOriginalLaunchOptions(profileKey) === original &&
       (reset
         ? capabilities.reset &&
+          snapshot.status === "managed" &&
           !original.trim() &&
           snapshot.isExactManagedCommand
         : capabilities.revert && !!original)
@@ -219,6 +225,7 @@ export function createLaunchOptionsSyncService(
   }
 
   return {
+    runForProfile: serialize,
     applyManagedCommand: (snapshot: StoreAppSnapshot) =>
       serialize(snapshot.profileKey, () => applyManagedCommand(snapshot)),
     autoApplyIfEligible: (appId: string) =>

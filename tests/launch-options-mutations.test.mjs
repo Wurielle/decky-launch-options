@@ -816,6 +816,9 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   }
   for (const wrapper of [
     `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'env -S ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'env --split-string="/home/deck/.dlo/run --flag" "$@"' -- %command%`,
+    `bash -c 'env -S "-u LD_PRELOAD ~/.dlo/run" "$@"' -- %command%`,
     `bash -c 'env -u LD_PRELOAD ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'exec /usr/bin/env -i --unset LD_PRELOAD -C /tmp -- ~/.dlo/run "$@"' -- %command%`,
     `/bin/sh -c 'prepare && exec "/home/deck/.dlo/run" "$@"' -- %command%`,
@@ -854,6 +857,8 @@ test("path mentions and lookalike executables are not managed commands", async (
     "echo ~/.dlo/run&&wrapper %command%",
     `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run' && %command%`,
+    `bash -c 'env -S echo ~/.dlo/run "$@"; exec "$@"' -- %command%`,
+    `bash -c 'env --split-string echo ~/.dlo/run "$@"; exec "$@"' -- %command%`,
     `bash -c 'env -u LD_PRELOAD echo ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run "$1"; exec "$@"' -- %command%`,
   ]) {
@@ -926,4 +931,112 @@ test("a stalled history backup does not block Set or the next unrelated Get", as
   assert.equal(get.ok, true)
   assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
   backup.resolve()
+})
+
+test("Set rejects the whole request if an option has a pending UI deletion", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.deleteLaunchOption("fsr")
+  const setting = request(setEvent, {
+    appid: 620,
+    state: { hud: false, fsr: true },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  gate.resolve()
+  const result = await setting
+  await settings.flush()
+  assert.equal(result.ok, false)
+  assert.match(result.error, /fsr/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.equal(fixture.saves, 1)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set revalidates the full selection when a failed save removes an option on replay", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    if (data.launchOptions.some((item) => item.id === "fsr"))
+      throw Error("rejected recreation")
+    await save(data)
+  }
+  settings.actions.deleteLaunchOption("fsr")
+  settings.actions.createLaunchOption({ id: "fsr", name: "FSR" })
+  const rejected = assert.rejects(settings.flush(), /rejected recreation/)
+  const setting = request(setEvent, {
+    appid: 620,
+    state: { hud: false, fsr: true },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(settings.store.state.profiles[620].state.hud, false)
+  gate.resolve()
+  await rejected
+  const result = await setting
+  assert.equal(result.ok, false)
+  assert.match(result.error, /fsr/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("a stalled UI save and Set leave unrelated reads available and preserve same-app order", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions("400", "--pending")
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  let read = false
+  const same = request(getEvent, { appid: "620" }).then((result) => {
+    read = true
+    return result
+  })
+  const [all, other] = await Promise.all([
+    request(getAllEvent),
+    request(getEvent, { appid: 400 }),
+  ])
+  assert.equal(all.ok, true)
+  assert.equal(other.ok, true)
+  assert.equal(read, false)
+  assert.equal(fixture.saves, 0)
+  gate.resolve()
+  assert.equal((await setting).ok, true)
+  assert.ok(ids(await same).includes("fsr"))
+})
+
+test("Set cannot activate a new option before its creation is confirmed", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.createLaunchOption({ id: "new", name: "Pending" })
+  const setting = request(setEvent, { appid: 620, state: { new: true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  gate.resolve()
+  const result = await setting
+  await settings.flush()
+  assert.equal(result.ok, false)
+  assert.match(result.error, /unknown launch option ids: new/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.deepEqual(fixture.writes, [])
 })
