@@ -47,17 +47,26 @@ export const getSettingsQueryOptions = queryOptions({
 
 export const useGetSettingsQuery = () => useQuery(getSettingsQueryOptions)
 
+function publishSettings(settings: Settings) {
+  // Unload must see saved originals immediately, before the refetch finishes.
+  queryClient.setQueryData(keys.settings(), settings)
+  queryClient.refetchQueries({
+    queryKey: keys.settings(),
+  })
+}
+
+export async function saveSettings(settings: Settings) {
+  await set_settings(settings)
+  publishSettings(settings)
+}
+
 export const useSetSettingsMutation = () =>
   useMutation<void, Error, Settings>({
     mutationFn(data) {
       return set_settings(data)
     },
     onSuccess(_, settings) {
-      // Unload must see saved originals immediately, before the refetch finishes.
-      queryClient.setQueryData(keys.settings(), settings)
-      queryClient.refetchQueries({
-        queryKey: keys.settings(),
-      })
+      publishSettings(settings)
     },
   })
 
