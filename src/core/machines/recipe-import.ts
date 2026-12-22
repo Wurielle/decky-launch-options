@@ -1,0 +1,211 @@
+import { createMachine, type Service } from "@zag-js/core"
+import { sortBy } from "es-toolkit"
+import type { Notification } from "../adapters/index.ts"
+import type { SettingsService } from "../settings-service.ts"
+import {
+  type ConfirmationEvent,
+  connectConfirmation,
+  matchesConfirmation,
+} from "./confirmation.ts"
+import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
+import {
+  environmentVariableMergeFactory,
+  launchOptionFactory,
+  type LaunchOption,
+  type Recipe,
+} from "../shared.ts"
+
+type RecipeInput = Partial<Recipe> | Partial<LaunchOption>[]
+
+function preview(input: RecipeInput) {
+  const recipe = Array.isArray(input) ? { launchOptions: input } : input
+  return {
+    launchOptions: sortBy(
+      (recipe.launchOptions ?? []).map(launchOptionFactory),
+      ["name"],
+    ),
+    environmentVariableMerges: sortBy(
+      (recipe.environmentVariableMerges ?? []).map(
+        environmentVariableMergeFactory,
+      ),
+      ["name"],
+    ),
+  }
+}
+
+interface RecipeImportSchema {
+  props: {
+    settings: SettingsService
+    onNotify?: (notification: Notification) => void
+  }
+  state: "closed" | "reviewing" | "confirmingSkipReview" | "importing"
+  context: {
+    preview: ReturnType<typeof preview>
+    loading: boolean
+    confirmationId: number
+  }
+  event:
+    | { type: "OPEN"; recipe: RecipeInput }
+    | { type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }
+    | ConfirmationEvent
+    | { type: "SUBMIT"; confirmationId: number }
+    | { type: "IMPORTED" }
+    | { type: "FAILED"; error: unknown }
+  action: "prepare" | "clear" | "importRecipe" | "notify" | "nextDialog"
+  guard: "canImport" | "canApprove"
+  effect: "watchLoading"
+}
+
+function canImport({ context }: Pick<Service<RecipeImportSchema>, "context">) {
+  const { launchOptions, environmentVariableMerges } = context.get("preview")
+  return (
+    !context.get("loading") &&
+    !!(launchOptions.length || environmentVariableMerges.length)
+  )
+}
+
+export const recipeImportMachine = createMachine<RecipeImportSchema>({
+  initialState: () => "closed",
+  context: ({ bindable, prop }) => ({
+    confirmationId: bindable(() => ({ defaultValue: 0 })),
+    preview: bindable(() => ({ defaultValue: preview({}) })),
+    loading: bindable(() => ({ defaultValue: !prop("settings").persisted() })),
+  }),
+  effects: ["watchLoading"],
+  states: {
+    closed: {
+      entry: ["clear"],
+      on: { OPEN: { target: "reviewing", actions: ["prepare"] } },
+    },
+    reviewing: {
+      entry: ["nextDialog"],
+      on: {
+        REQUEST_ADD_ALL_WITHOUT_REVIEW: {
+          guard: "canImport",
+          target: "confirmingSkipReview",
+        },
+        SUBMIT: { guard: "canApprove", target: "importing" },
+        CANCEL: { guard: matchesConfirmation, target: "closed" },
+      },
+    },
+    confirmingSkipReview: {
+      entry: ["nextDialog"],
+      on: {
+        CONFIRM: { guard: "canApprove", target: "importing" },
+        CANCEL: { guard: matchesConfirmation, target: "reviewing" },
+      },
+    },
+    importing: {
+      entry: ["importRecipe"],
+      on: {
+        IMPORTED: { target: "closed", actions: ["notify"] },
+        FAILED: { target: "reviewing", actions: ["notify"] },
+      },
+    },
+  },
+  implementations: {
+    guards: {
+      canImport,
+      canApprove: (params) => matchesConfirmation(params) && canImport(params),
+    },
+    effects: {
+      watchLoading({ prop, context }) {
+        if (!context.get("loading")) return
+        const settings = prop("settings")
+        const refresh = () => context.set("loading", !settings.persisted())
+        refresh()
+        return settings.store.subscribe(refresh)
+      },
+    },
+    actions: {
+      nextDialog({ context }) {
+        context.set("confirmationId", (id) => id + 1)
+      },
+      prepare({ context, event }) {
+        if (event.type === "OPEN") context.set("preview", preview(event.recipe))
+      },
+      clear({ context }) {
+        context.set("preview", context.initial("preview"))
+      },
+      importRecipe({ prop, context, send }) {
+        const settings = prop("settings")
+        const { launchOptions, environmentVariableMerges } =
+          context.get("preview")
+        // Await this write even if a store listener queues another edit.
+        const actions = createLaunchOptionActions(async (recipe) => {
+          try {
+            await settings.update(recipe)
+            send({ type: "IMPORTED" })
+          } catch (error) {
+            send({ type: "FAILED", error })
+          }
+        })
+        actions.batchCreateLaunchOptions(
+          launchOptions,
+          environmentVariableMerges,
+        )
+      },
+      notify({ prop, event }) {
+        prop("onNotify")?.(
+          event.type === "FAILED"
+            ? {
+                tone: "error",
+                title: "Recipe import failed",
+                body:
+                  event.error instanceof Error
+                    ? event.error.message
+                    : String(event.error),
+              }
+            : { tone: "success", title: "Recipe imported" },
+        )
+      },
+    },
+  },
+})
+
+export function connect(service: Service<RecipeImportSchema>) {
+  const { state, context, send } = service
+  const confirmationId = context.get("confirmationId")
+  const { launchOptions, environmentVariableMerges } = context.get("preview")
+  const both = launchOptions.length > 0 && environmentVariableMerges.length > 0
+  const importItems = both
+    ? "launch options and environment variable merges"
+    : environmentVariableMerges.length
+      ? "environment variable merges"
+      : "launch options"
+  const hasGlobalOptions = launchOptions.some((option) => option.enableGlobally)
+  const warning =
+    (launchOptions.length
+      ? "Malicious launch options can execute unwanted commands or modify files when an application starts. "
+      : "") +
+    (hasGlobalOptions
+      ? "Globally enabled launch options run for all applications. "
+      : "") +
+    (environmentVariableMerges.length
+      ? "Environment variable merges affect how environment variables combine across active launch options. "
+      : "") +
+    `Only continue without reviewing the ${importItems} if you trust the source.`
+
+  return {
+    state: state.get(),
+    launchOptions,
+    environmentVariableMerges,
+    hasGlobalOptions,
+    importItems,
+    warning,
+    loading: context.get("loading"),
+    canSubmit: state.matches("reviewing") && canImport(service),
+    pendingConfirmation: state.matches("confirmingSkipReview")
+      ? {
+          type: "skipReview" as const,
+          title: both ? "Add entire recipe?" : `Add all ${importItems}?`,
+          description: warning,
+        }
+      : null,
+    open: (recipe: RecipeInput) => send({ type: "OPEN", recipe }),
+    requestAddAllWithoutReview: () =>
+      send({ type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }),
+    submit: () => send({ type: "SUBMIT", confirmationId }),
+    ...connectConfirmation(confirmationId, send),
+  }
+}
