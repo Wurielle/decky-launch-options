@@ -720,6 +720,26 @@ test("option confirmations freeze the requested IDs and remove value siblings an
   assert.equal(api().localItems.length, 1)
 })
 
+test("Apply authorizes only the command displayed by its own render", async (t) => {
+  const { api, store, events, notifications } = await appMachine(t)
+  const view = api()
+  store.command = "--updated"
+  store.emit()
+  await settle()
+  assert.equal(api().showApply, true)
+  view.apply()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(store.command, "--updated")
+  assert.equal(notifications.at(-1).tone, "error")
+  assert.match(notifications.at(-1).body, /changed/)
+
+  api().apply()
+  await settle()
+  assert.deepEqual(events, ["backup", "save", "write"])
+  assert.equal(api().originalLaunchOptions, "--updated")
+})
+
 test("apply is exclusive and uses sync, revert and reset require manual control", async (t) => {
   const { api, store, events, notifications } = await appMachine(t)
   const gate = Promise.withResolvers()

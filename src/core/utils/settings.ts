@@ -32,6 +32,35 @@ export function getOrCreateProfile(
   return profile
 }
 
+// Never stringify an invalid ID into the same route as a real string ID.
+// Retain the first valid occurrence and give every damaged row its own ID.
+function repairStoredIds<T extends { id: string }>(
+  items: T[],
+  migrated?: Map<string, string>,
+) {
+  const reserved = new Set(items.map((item) => item.id))
+  const seen = new Set<string>()
+  return items.map((item) => {
+    const id = item.id
+    if (typeof id === "string" && id && !seen.has(id)) {
+      seen.add(id)
+      return item
+    }
+    let replacement = uuid()
+    while (reserved.has(replacement)) replacement = uuid()
+    reserved.add(replacement)
+    // Legacy numeric IDs used string keys in JSON profiles. A real string
+    // record owns that key if both were present in the same library.
+    if (
+      typeof id === "number" &&
+      !reserved.has(String(id)) &&
+      !migrated?.has(String(id))
+    )
+      migrated?.set(String(id), replacement)
+    return { ...item, id: replacement }
+  })
+}
+
 export function normalizeSettings(
   nextSettings?: StoredSettings | null,
 ): Settings {
@@ -53,9 +82,27 @@ export function normalizeSettings(
       "Invalid settings file. Check the restored library before editing.",
     )
 
+  const migrated = new Map<string, string>()
+  const launchOptions = repairStoredIds(
+    nextSettings?.launchOptions ?? [],
+    migrated,
+  )
+  const profiles = { ...nextSettings?.profiles }
+  if (migrated.size) {
+    for (const [key, profile] of Object.entries(profiles)) {
+      const state = { ...profile.state }
+      for (const [oldId, id] of migrated) {
+        const value = ownValue(state, oldId)
+        if (value === undefined) continue
+        state[id] = value
+        delete state[oldId]
+      }
+      profiles[key] = { ...profile, state }
+    }
+  }
   return {
-    profiles: nextSettings?.profiles || {},
-    launchOptions: (nextSettings?.launchOptions || []).map((item) => ({
+    profiles,
+    launchOptions: launchOptions.map((item) => ({
       ...item,
       name: item.name ?? "",
       on: item.on ?? "",
@@ -67,8 +114,8 @@ export function normalizeSettings(
       fallbackValue: !!item.fallbackValue,
       priority: item.priority || 0,
     })),
-    environmentVariableMerges: environmentVariableMerges.map((item) =>
-      environmentVariableMergeFactory(item),
+    environmentVariableMerges: repairStoredIds(environmentVariableMerges).map(
+      (item) => environmentVariableMergeFactory(item),
     ),
   }
 }

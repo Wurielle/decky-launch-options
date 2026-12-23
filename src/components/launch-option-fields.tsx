@@ -65,6 +65,7 @@ function QuickSelectField({
   restoreFocus,
   onQuickSelect,
   onChange,
+  onBlur,
 }: {
   label: string
   disabled?: boolean
@@ -75,6 +76,7 @@ function QuickSelectField({
   restoreFocus: boolean
   onQuickSelect?: () => void
   onChange: (value: string) => void
+  onBlur?: () => void
 }) {
   const { setControl } = useLaunchOptionFocus()
   const [version, setVersion] = useState(0)
@@ -100,6 +102,7 @@ function QuickSelectField({
               value={value}
               disabled={disabled}
               onChange={(event) => onChange(event.target.value)}
+              onBlur={onBlur}
             />
           </LaunchOptionControl>
           <LaunchOptionControl
@@ -118,6 +121,7 @@ function QuickSelectField({
                 setControl("quick-select")
                 onQuickSelect?.()
                 onChange(option.data)
+                onBlur?.()
                 // Reset this picker to its prompt and restore its row's focus.
                 setVersion((current) => current + 1)
               }}
@@ -279,6 +283,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
                 setQuickSelectFocus({ id: data.id, field: "valueId" })
               }
               onChange={(value) => setField("valueId", value)}
+              onBlur={api.blurValueId}
             />
           </LaunchOptionFocusProvider>
           {!hidePerValue && (

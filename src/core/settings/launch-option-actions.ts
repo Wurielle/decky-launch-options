@@ -1,6 +1,7 @@
 import { v4 as uuid } from "uuid"
 import { isEqual } from "es-toolkit"
 import { set } from "es-toolkit/compat"
+import { original, produce } from "immer"
 import {
   type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
@@ -12,11 +13,48 @@ import {
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
+  getSelectedValueIdLaunchOptionId,
   launchOptionTargets,
   normalizeFallbackValues,
   ownValue,
 } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
+
+// Each keystroke is a live save, but a temporary merge must not become the
+// starting point of the next rename. Only reuse snapshots produced by this
+// edit, including when a failed intermediate save rolls back a queued rename.
+export function createValueIdEdit(source: Settings) {
+  const steps = new WeakMap([[source.launchOptions, source.profiles]])
+  const includes = (settings: Settings) =>
+    steps.get(settings.launchOptions) === settings.profiles
+  return {
+    source,
+    includes,
+    apply(save: SetSettings): SetSettings {
+      return (recipe) =>
+        save((draft) => {
+          if (!includes(original(draft)!))
+            throw new Error("The dropdown changed. Review it before editing.")
+          const next = produce(source, recipe)
+          draft.launchOptions = next.launchOptions
+          draft.profiles = next.profiles
+          steps.set(next.launchOptions, next.profiles)
+        })
+    },
+  }
+}
+
+function validateRecipeIds(items: { id?: string }[], label: string) {
+  const seen = new Set<string>()
+  for (const { id } of items) {
+    if (id === undefined) continue
+    if (typeof id !== "string" || !id || seen.has(id))
+      throw new Error(
+        `${label} IDs must be unique non-empty strings or omitted.`,
+      )
+    seen.add(id)
+  }
+}
 
 // Preview and persistence must agree about inherited global defaults.
 export function resolveImportDefaults(
@@ -57,32 +95,86 @@ export function resolveImportDefaults(
   return { options, preservedGlobalIdByValueId }
 }
 
-function removeOptions(draft: Settings, ids: Set<string>) {
-  if (!ids.size) return
-  // Explicit Off belongs to the dropdown even though its marker lives on
-  // one value. Carry it across partial deletion, never across full removal.
+// Explicit Off belongs to the dropdown even though its marker lives on
+// one value. Reconcile against the old membership, including batch moves.
+function preserveOff(
+  draft: Settings,
+  leaving: Set<string>,
+  destinations?: Map<string, string>,
+) {
+  const selections: { key: string; valueId: string; selected: string }[] = []
   const groups = new Map<string, LaunchOption[]>()
+  const retained = new Set<string>()
   for (const option of draft.launchOptions) {
-    if (option.valueId && ids.has(option.id)) groups.set(option.valueId, [])
+    if (!option.valueId) continue
+    if (leaving.has(option.id)) groups.set(option.valueId, [])
+    else retained.add(option.valueId)
   }
   for (const option of draft.launchOptions)
     groups.get(option.valueId)?.push(option)
   for (const siblings of groups.values()) {
-    const survivor = siblings.find((item) => !ids.has(item.id))
-    if (!survivor) continue
-    for (const profile of Object.values(draft.profiles)) {
-      const explicit = siblings.filter(
-        (item) => ownValue(profile.state, item.id) !== undefined,
+    const survivor = siblings.find((item) => !leaving.has(item.id))
+    // Keep Off through a whole-group rename. A merge into an existing
+    // dropdown must instead respect that destination's own selection.
+    const departing = siblings.filter((item) => {
+      if (!leaving.has(item.id)) return false
+      const destination = destinations?.get(item.id)
+      return !!survivor || (!!destination && retained.has(destination))
+    })
+    if (!departing.length) continue
+    for (const [key, profile] of Object.entries(draft.profiles)) {
+      if (siblings.some((item) => ownValue(profile.state, item.id) === true))
+        continue
+      const moved = departing.filter(
+        (item) => ownValue(profile.state, item.id) === false,
       )
+      if (!moved.length) continue
       if (
-        explicit.length &&
-        explicit.every(
-          (item) => ids.has(item.id) && profile.state[item.id] === false,
+        survivor &&
+        !siblings.some(
+          (item) =>
+            !leaving.has(item.id) && ownValue(profile.state, item.id) === false,
         )
       )
         profile.state = { ...profile.state, [survivor.id]: false }
+      for (const item of moved) {
+        delete profile.state[item.id]
+        const valueId = destinations?.get(item.id)
+        if (!valueId) continue
+        const selected = getSelectedValueIdLaunchOptionId(draft, key, valueId)
+        if (selected && !leaving.has(selected))
+          selections.push({ key, valueId, selected })
+      }
     }
   }
+  // An incoming first sibling could silently replace an implicit selection.
+  // Preserve it only for affected apps, without reordering other users' lists.
+  return () => {
+    for (const { key, valueId, selected } of selections) {
+      const current = getSelectedValueIdLaunchOptionId(draft, key, valueId)
+      const profile = draft.profiles[key]
+      if (
+        current &&
+        leaving.has(current) &&
+        ownValue(profile.state, current) !== true
+      )
+        profile.state = { ...profile.state, [selected]: true }
+    }
+  }
+}
+
+function prepareMoves(draft: Settings, destinations: Map<string, string>) {
+  const leaving = new Set<string>()
+  for (const { id, valueId } of draft.launchOptions) {
+    const destination = destinations.get(id)
+    if (destination !== undefined && destination !== valueId) leaving.add(id)
+  }
+  return leaving.size ? preserveOff(draft, leaving, destinations) : undefined
+}
+
+function removeOptions(draft: Settings, ids: Set<string>) {
+  if (!ids.size) return
+  preserveOff(draft, ids)
   draft.launchOptions = draft.launchOptions.filter((item) => !ids.has(item.id))
   clearProfileState(draft, [...ids])
   normalizeFallbackValues(draft)
@@ -183,6 +275,11 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       environmentVariableMerges: EnvironmentVariableMerge[] = [],
     ) => {
       setSettings((draft) => {
+        validateRecipeIds(launchOptions, "Launch option")
+        validateRecipeIds(
+          environmentVariableMerges,
+          "Environment variable merge",
+        )
         // Keep the current global valueId choice during reimport. Apps without
         // explicit profile state inherit enableGlobally, so replacing it would
         // reset their visible selection.
@@ -191,6 +288,10 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             draft.launchOptions,
             launchOptions.map(launchOptionFactory),
           )
+        const restoreSelections = prepareMoves(
+          draft,
+          new Map(nextLaunchOptions.map((item) => [item.id, item.valueId])),
+        )
 
         nextLaunchOptions.forEach((nextLaunchOption) => {
           const existingLaunchOptionIndex = draft.launchOptions.findIndex(
@@ -209,6 +310,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           }
         })
         normalizeFallbackValues(draft)
+        restoreSelections?.()
         // Save the recipe's controls and merge rules in the same settings write.
         environmentVariableMerges.forEach((merge) => {
           const nextMerge = environmentVariableMergeFactory(merge)
@@ -227,9 +329,14 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       syncCommonFields = true,
       syncLaunchOptionIds?: string[],
       reviewed?: LaunchOption[],
+      valueIdEdit?: ReturnType<typeof createValueIdEdit>,
     ) => {
       const commonFields = ["name", "group", "valueId", "priority"]
-      setSettings((draft) => {
+      const save =
+        path === "valueId" && valueIdEdit
+          ? valueIdEdit.apply(setSettings)
+          : setSettings
+      save((draft) => {
         const index = draft.launchOptions.findIndex(
           (item) => item.id === launchOption.id,
         )
@@ -264,6 +371,26 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             throw new Error("The dropdown changed. Review it before editing.")
         }
         if (index === -1) return
+        // Resolve common edits once so profile reconciliation and the field
+        // change use the same frozen selection, even on a replay.
+        const targets =
+          syncCommonFields && commonFields.includes(path)
+            ? draft.launchOptions.filter(
+                (item) =>
+                  item.id === launchOption.id ||
+                  (syncLaunchOptionIdSet
+                    ? syncLaunchOptionIdSet.has(item.id)
+                    : !!launchOption.valueId &&
+                      item.valueId === launchOption.valueId),
+              )
+            : [draft.launchOptions[index]]
+        const restoreSelections =
+          path === "valueId"
+            ? prepareMoves(
+                draft,
+                new Map(targets.map((item) => [item.id, value])),
+              )
+            : undefined
         // A rename can merge dropdowns. Retain the destination's global
         // regardless of the ordering of the source and destination values.
         const destinationGlobal =
@@ -272,26 +399,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
                 (item) => item.valueId === value && item.enableGlobally,
               )
             : undefined
-        set(draft, ["launchOptions", index, path], value)
-
-        // Propagate common field changes to either a frozen caller-provided group
-        // or all siblings sharing the same valueId.
-        if (
-          syncCommonFields &&
-          (syncLaunchOptionIdSet || launchOption.valueId) &&
-          commonFields.includes(path)
-        ) {
-          for (let i = 0; i < draft.launchOptions.length; i++) {
-            if (
-              i !== index &&
-              (syncLaunchOptionIdSet
-                ? syncLaunchOptionIdSet.has(draft.launchOptions[i].id)
-                : draft.launchOptions[i].valueId === launchOption.valueId)
-            ) {
-              set(draft, ["launchOptions", i, path], value)
-            }
-          }
-        }
+        for (const item of targets) set(item, [path], value)
 
         if (destinationGlobal) {
           for (const item of draft.launchOptions)
@@ -365,6 +473,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         }
 
         normalizeFallbackValues(draft)
+        restoreSelections?.()
       })
     },
     deleteLaunchOption: (

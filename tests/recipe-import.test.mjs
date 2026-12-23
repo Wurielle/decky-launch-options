@@ -275,9 +275,38 @@ test("reimport updates shared rules by ID without resetting app/global choices o
   )
 })
 
+for (const collection of [
+  "launchOptions",
+  "environmentVariableMerges",
+  "legacy",
+]) {
+  for (const id of [123, 0, null, "", {}, "123"]) {
+    test(`${collection} rejects malformed or duplicate ID ${JSON.stringify(id)} without partial import`, async () => {
+      const entries = [
+        { id, name: "Malformed", delimiter: "," },
+        { id: "123", name: "String ID", delimiter: ":" },
+      ]
+      if (collection === "legacy") dialog.batchCreateLaunchOptions(entries)
+      else dialog.importRecipe({ ...recipe, [collection]: entries })
+      const tree = nodes(fixture.modals[0].element)
+      assert.ok(tree.includes("Malformed"))
+      assert.ok(tree.includes("String ID"))
+      await click(tree, "Add to Decky Launch Options")
+      assert.equal(fixture.modals[0].closed, false)
+      assert.deepEqual(fixture.writes, [])
+      assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
+      assert.match(
+        fixture.notifications.at(-1).body,
+        /IDs must be unique non-empty strings/,
+      )
+    })
+  }
+}
+
 test("missing IDs are generated and an empty delimiter is reviewed and preserved", async () => {
   const tree = openRecipe({
     ...recipe,
+    launchOptions: [{ name: "New", on: "--new" }],
     environmentVariableMerges: [{ name: "EXAMPLE_FLAGS", delimiter: "" }],
   })
   assert.ok(tree.includes('\"\"'))
@@ -286,6 +315,7 @@ test("missing IDs are generated and an empty delimiter is reviewed and preserved
     (merge) => merge.name === "EXAMPLE_FLAGS",
   )
   assert.ok(rule.id)
+  assert.ok(fixture.settings.launchOptions[0].id)
   assert.equal(rule.delimiter, "")
 })
 
