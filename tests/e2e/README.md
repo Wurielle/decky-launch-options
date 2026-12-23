@@ -7,7 +7,15 @@ pnpm test
 pnpm test:e2e
 ```
 
-The first command includes the second suite. Both are local. Neither connects to a Deck, changes Steam options or starts a game. The two-game tests drive the production app, recipe, backup and editor machines with in-memory Steam fields and persistence. They pass serialized settings to the existing Python launcher in a child process that only resolves the command and environment. The [device run](steam-deck.md) separately checks the installed build, controller, real Steam writes, launcher and title menus.
+The first command includes the second suite. Both run locally without connecting to a Deck, changing Steam options or starting a game. The two-game tests drive the production app, recipe, backup and editor machines with in-memory Steam fields and persistence. The Python launcher resolves the command and environment. One override test also starts a temporary marker script with the current Node executable after checking the exact executable, arguments and environment. The [device run](steam-deck.md) separately checks the installed build, real Steam writes, launcher and title menus.
+
+## Advanced tab
+
+Run just these checks with `node --experimental-strip-types --test tests/e2e/advanced-*.test.mjs`. They use simulated Steam fields, Decky controls, file picker and clipboard. Use [the Advanced tab checklist](steam-deck.md#advanced-tab-checks) to verify native behavior.
+
+- `advanced-commands.test.mjs` checks the displayed Current and Original values, Apply, Revert, Reset and per-game automation.
+- `advanced-override.test.mjs` checks manual entry, quoted arguments, Browse cancellation and selection, saved paths, disabling and clearing, executable replacement and isolation between games.
+- `advanced-backups.test.mjs` checks empty history, capture, copy, restore and modal closure. It cancels and confirms both deletion actions and verifies the other game's history survives.
 
 ## What to check after a change
 
