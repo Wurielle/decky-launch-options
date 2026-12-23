@@ -165,6 +165,7 @@ function OptionsTab({
         <Field childrenLayout="below" label="Original launch options">
           <TextField
             value={api.originalLaunchOptions}
+            disabled={api.readOnly}
             onChange={(event) =>
               api.setOriginalLaunchOptions(event.target.value)
             }
@@ -195,7 +196,7 @@ function OptionsTab({
 }
 
 function AdvancedTab({ api }: { api: AppApi }) {
-  const busy = api.state === "applying"
+  const busy = api.state === "applying" || api.readOnly
   const current = (
     <div>
       <strong>Current:</strong>{" "}

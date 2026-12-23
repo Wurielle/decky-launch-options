@@ -19,6 +19,8 @@ export interface DloCommandInfo {
 export interface RestoredAppLaunchOptions {
   originalLaunchOptions: string
   managedLaunchOptions: string
+  pendingOriginalLaunchOptions?: string
+  autoManageScopeId?: string
 }
 
 type AppLaunchOptionsUpdatedEvent = CustomEvent<{
@@ -87,6 +89,44 @@ function inlineCommand(words: string[]) {
         if (!/^[+-]?\d+$/.test(words[index + 1])) break
         index += 2
       } else if (/^(?:-n|--adjustment=|-)[+-]?\d+$/.test(flag)) index++
+      continue
+    }
+    if (/(?:^|\/)taskset$/.test(word)) {
+      index++
+      const list = words[index] === "-c" || words[index] === "--cpu-list"
+      if (list) index++
+      if (words[index] === "--") index++
+      // Only the invocation form has a mask/list followed by a command.
+      // Never skip -p/--pid, which operates on a running process.
+      const operand = words[index]
+      const valid = list
+        ? operand
+            ?.split(",")
+            .every((cpu) => /^\d+(?:-\d+(?::\d+)?)?$/.test(cpu))
+        : /^(?:0x)?[\da-f]+$/i.test(operand)
+      if (!valid) break
+      index++
+      continue
+    }
+    if (/(?:^|\/)ionice$/.test(word)) {
+      index++
+      while (words[index]?.startsWith("-")) {
+        const flag = words[index]
+        if (flag === "-t" || flag === "--ignore") index++
+        else if (/^(?:-[cn]|--class|--classdata)$/.test(flag)) {
+          if (
+            !/^(?:\d+|none|realtime|best-effort|idle)$/.test(words[index + 1])
+          )
+            break
+          index += 2
+        } else if (
+          /^(?:-[cn]|--(?:class|classdata)=)(?:\d+|none|realtime|best-effort|idle)$/.test(
+            flag,
+          )
+        )
+          index++
+        else break
+      }
       continue
     }
     if (/(?:^|\/)time$/.test(word)) {
@@ -164,8 +204,14 @@ function classifyCommand(
     (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
   const isDataCommand = (word: string) =>
     /(?:^|\/)(?:echo|printf|test)$/.test(word)
+  // A shell may expand HOME differently. This is enough to veto capture,
+  // never sufficient to authorize a restoration.
   const mentionsLauncher = (word: string) =>
-    word.split(/[\s"';&|]+/).some(isLauncher)
+    word
+      .split(/[\s"';&|]+/)
+      .some((part) =>
+        isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~")),
+      )
 
   let uncertain = false
   const managed = shellClauses(appLaunchOptions).some((words) => {
@@ -264,6 +310,7 @@ interface SteamBackend {
 const scopeId = (shortcut: boolean) => (shortcut ? "steam-non-steam" : "steam")
 
 export class SteamDeckyStoreAdapter implements StoreAdapter {
+  private readonly refreshListeners = new Set<(appId: string) => void>()
   readonly id = "steam"
   readonly label = "Steam"
   readonly capabilities = {
@@ -341,6 +388,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       },
     )
     if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(appId)
+    if (attempted && !confirmed)
+      for (const refresh of this.refreshListeners) refresh(appId)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
 
@@ -403,49 +452,69 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       revision++
       void publish(undefined, false, detail.launchOptions)
     }
-    const registration = SteamClient.Apps.RegisterForAppDetails(
-      Number(appId),
-      (details: AppDetails) => {
-        if (!active) return
-        const current = ++revision
-        shortcut = typeof details.strShortcutExe !== "undefined"
-        lastLiveCommand = shortcut
-          ? details.strShortcutLaunchOptions
-          : details.strLaunchOptions
-        // The file can lag Steam edits. Show it as a fallback, but only
-        // authorize changes when the live field can be compared at write time.
-        if (
-          !shortcut ||
-          (shortcutVerified && typeof lastLiveCommand === "string")
-        ) {
-          void publish(lastLiveCommand)
-          return
-        }
-        // A second callback alone does not establish that the shortcut is
-        // readable. Use the same eligibility check as a fresh subscription.
-        if (current === 1 || typeof lastLiveCommand !== "string")
-          void publish(undefined, true)
-        latestShortcutRead = current
-        void this.backend
-          .readShortcut(appId)
-          .catch(() => null)
-          .then((command) => {
-            if (!active || current !== latestShortcutRead) return
-            shortcutVerified = command !== null
-            // A local write can supersede the text while this read still
-            // establishes that the shortcut exists in the file.
-            if (current !== revision) return
-            void publish(
-              shortcutVerified ? lastLiveCommand : undefined,
-              false,
-              lastLiveCommand ?? command ?? details.strLaunchOptions,
-            )
-          })
-      },
-    )
+    let generation = 0
+    const subscribe = (version: number) =>
+      SteamClient.Apps.RegisterForAppDetails(
+        Number(appId),
+        (details: AppDetails) => {
+          if (!active || version !== generation) return
+          const current = ++revision
+          shortcut = typeof details.strShortcutExe !== "undefined"
+          lastLiveCommand = shortcut
+            ? details.strShortcutLaunchOptions
+            : details.strLaunchOptions
+          // The file can lag Steam edits. Show it as a fallback, but only
+          // authorize changes when the live field can be compared at write time.
+          if (
+            !shortcut ||
+            (shortcutVerified && typeof lastLiveCommand === "string")
+          ) {
+            void publish(lastLiveCommand)
+            return
+          }
+          // A second callback alone does not establish that the shortcut is
+          // readable. Use the same eligibility check as a fresh subscription.
+          if (current === 1 || typeof lastLiveCommand !== "string")
+            void publish(undefined, true)
+          latestShortcutRead = current
+          void this.backend
+            .readShortcut(appId)
+            .catch(() => null)
+            .then((command) => {
+              if (!active || current !== latestShortcutRead) return
+              shortcutVerified = command !== null
+              // A local write can supersede the text while this read still
+              // establishes that the shortcut exists in the file.
+              if (current !== revision) return
+              void publish(
+                shortcutVerified ? lastLiveCommand : undefined,
+                false,
+                lastLiveCommand ?? command ?? details.strLaunchOptions,
+              )
+            })
+        },
+      )
+    let registration = subscribe(generation)
+    // A void setter can silently fail, or land without notifying existing
+    // observers. A new registration asks Steam for an authoritative value.
+    const refresh = (id: string) => {
+      if (!active || id !== appId || !launchOptionsLifecycle.active) return
+      let next: typeof registration
+      try {
+        next = subscribe(++generation)
+      } catch {
+        // Keep listening if Steam cannot refresh right now.
+        generation--
+        return
+      }
+      registration.unregister()
+      registration = next
+    }
+    this.refreshListeners.add(refresh)
     window.addEventListener(appLaunchOptionsUpdatedEventType, onWrite)
     return () => {
       active = false
+      this.refreshListeners.delete(refresh)
       stopWaitingForInfo?.()
       window.removeEventListener(appLaunchOptionsUpdatedEventType, onWrite)
       registration.unregister()
@@ -544,18 +613,49 @@ export async function restoreAppLaunchOptions(
   appid: number,
   profile: Profile,
   info?: DloCommandInfo,
+  pendingOriginal?: string,
 ): Promise<RestoredAppLaunchOptions | undefined> {
   if (!info) return
   let restored: RestoredAppLaunchOptions | undefined
-  await updateAppLaunchOptions(appid, (current) => {
+  await updateAppLaunchOptions(appid, (current, shortcut) => {
     if (!appLaunchOptionsIncludesSupportedDloCommand(current, info)) return
     restored = {
       originalLaunchOptions: profile.originalLaunchOptions,
       managedLaunchOptions: current,
+      autoManageScopeId: scopeId(shortcut),
+      pendingOriginalLaunchOptions: pendingOriginal,
     }
     return profile.originalLaunchOptions
   })
   return restored
+}
+
+// Only an actual host write, never a later unsent editor draft, can account
+// for a different original on the next load. An ordinary rejected save leaves
+// the confirmed original unchanged. Null means the restored field is still
+// ours but there is a conflict, so don't capture it as new user input.
+export function resumeRestoration(
+  restored: RestoredAppLaunchOptions,
+  current: string,
+  scope: string,
+  profile: Profile | undefined,
+  info?: DloCommandInfo,
+) {
+  if (current !== restored.originalLaunchOptions) return undefined
+  if (
+    !profile ||
+    (restored.autoManageScopeId && scope !== restored.autoManageScopeId) ||
+    (profile.originalLaunchOptions !== current &&
+      profile.originalLaunchOptions !==
+        restored.pendingOriginalLaunchOptions) ||
+    !info ||
+    !appLaunchOptionsIncludesSupportedDloCommand(
+      restored.managedLaunchOptions,
+      info,
+    )
+  )
+    return null
+  return restored.managedLaunchOptions
 }
 
 export async function applyProfileLaunchOptions(
@@ -571,12 +671,16 @@ export async function applyProfileLaunchOptions(
     if (!profile) return undefined
     // Reload resumes commands that were already applied, including manual
     // Apply with auto-management off. Do not replace edits made since unload.
-    if (
-      restored &&
-      current === restored.originalLaunchOptions &&
-      profile.originalLaunchOptions === restored.originalLaunchOptions
-    )
-      return restored.managedLaunchOptions
+    if (restored) {
+      const resume = resumeRestoration(
+        restored,
+        current,
+        scopeId(isNonSteamApp),
+        profile,
+        info,
+      )
+      if (resume !== undefined) return resume ?? undefined
+    }
     // Confirm an observed opt-out or external edit without issuing a setter.
     // A timeout instead leaves the previous handoff available on next reload.
     if (profile.disableAutoManageLaunchOptions) return current

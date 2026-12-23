@@ -4,6 +4,7 @@ import vm from "node:vm"
 import { beforeEach, test } from "node:test"
 import ts from "typescript"
 import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
+import { createSettingsService } from "../src/core/settings-service.ts"
 
 const compile = (file) =>
   ts.transpileModule(readFileSync(file, "utf8"), {
@@ -38,6 +39,7 @@ beforeEach(() => {
 // Execute the real entry point and Steam helpers in a fresh bundle context on
 // every reload, sharing only the same browser window and live Steam shortcut.
 function mount({
+  service,
   settingsReady = Promise.resolve(settings),
   infoReady = Promise.resolve(info),
   shellReady = Promise.resolve(true),
@@ -116,7 +118,7 @@ function mount({
     getInfo: () => infoReady,
     readShortcut: async () => current,
   })
-  const settingsService = {
+  const settingsService = service ?? {
     queryClient: {
       mount: () => events.push("mount"),
       unmount: () => events.push("unmount"),
@@ -675,19 +677,19 @@ for (const timedOut of [false, true]) {
     }
     old.dispose()
     const replacement = await bundle("new")
-    const opening = replacement.load()
-    await flush()
-    assert.equal(replacement.persisted(), undefined)
+    const opening = await replacement.load()
+    assert.equal(opening.profiles[7], undefined)
+    assert.equal(replacement.isWritePending(), true)
     assert.deepEqual(calls, ["old"])
-    if (timedOut) {
-      const blocked = assert.rejects(opening, /timed out/)
-      t.mock.timers.tick(5000)
-      await blocked
-    }
+    await assert.rejects(
+      replacement.update(() => {}),
+      /pending/,
+    )
     gate.resolve()
     await first
     await flush()
-    const loaded = await (timedOut ? replacement.load() : opening)
+    await replacement.whenWriteSettled()
+    const loaded = await replacement.load()
     assert.equal(loaded.profiles[7].originalLaunchOptions, "old")
     replacement.actions.setAppOverrideCommand("7", "new")
     await replacement.flush()
@@ -696,3 +698,184 @@ for (const timedOut of [false, true]) {
     assert.deepEqual(calls, ["old", "new"])
   })
 }
+
+function sharedFile(original, disabled = false) {
+  const gate = Promise.withResolvers()
+  const fence = {}
+  let file = {
+    profiles: {
+      1: {
+        state: {},
+        originalLaunchOptions: original,
+        disableAutoManageLaunchOptions: disabled,
+      },
+    },
+  }
+  function service() {
+    return createSettingsService(
+      {
+        loadSettings: async () => structuredClone(file),
+        saveSettings: async (data) => {
+          await gate.promise
+          file = structuredClone(data)
+        },
+        saveBackup: async () => {},
+      },
+      undefined,
+      { fence },
+    )
+  }
+  return {
+    service,
+    gate,
+    original: () => file.profiles[1].originalLaunchOptions,
+  }
+}
+
+for (const timing of [
+  "before mount",
+  "after mount",
+  "late",
+  "rejected",
+  "opted out",
+  "external",
+  "queued draft",
+]) {
+  test(`an issued original survives reload with its wrapper (${timing})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const wrapper = "gamescope -f -- " + info.COMMAND
+    current = wrapper
+    const original = timing === "late" ? "" : "--saved"
+    const file = sharedFile(original, timing === "opted out")
+    const first = mount({ service: file.service(), preferences: enabled() })
+    await flush()
+    first.settingsService.actions.setAppOriginalLaunchOptions("1", "--typed")
+    const saving = first.settingsService.flush().catch((e) => e.message)
+    await flush()
+    if (timing === "queued draft") {
+      first.settingsService.actions.setAppOriginalLaunchOptions(
+        "1",
+        "--not-issued",
+      )
+      void first.settingsService.flush().catch(() => {})
+    }
+    first.onDismount()
+    const handoff = await restoredWithinTurn()
+    assert.equal(current, original)
+    assert.equal(handoff[1].pendingOriginalLaunchOptions, "--typed")
+    if (timing === "before mount") {
+      file.gate.resolve()
+      await saving
+    }
+    const next = mount({ service: file.service(), preferences: enabled() })
+    await flush()
+    const visit =
+      timing === "after mount" ? next.sync.autoApplyIfEligible("1") : undefined
+    if (timing === "late") {
+      t.mock.timers.tick(5100)
+      await flush()
+      assert.equal(current, original)
+      await next.sync.autoApplyIfEligible("1")
+      assert.equal(writes.length, 1)
+    }
+    if (timing === "external") current = "--external"
+    if (timing === "rejected") file.gate.reject(new Error("rejected"))
+    else file.gate.resolve()
+    await saving
+    await visit
+    await flush()
+    if (timing !== "external") await next.sync.autoApplyIfEligible("1")
+    assert.equal(file.original(), timing === "rejected" ? original : "--typed")
+    assert.equal(current, timing === "external" ? "--external" : wrapper)
+    assert.deepEqual(
+      writes.map((x) => x.value),
+      timing === "external" ? [original] : [original, wrapper],
+    )
+    next.settingsService.dispose()
+  })
+}
+
+for (const reject of [true, false]) {
+  test(`late unrelated save resumes a closed manual game once (reject=${reject})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const file = sharedFile("--old")
+    const first = mount({ service: file.service() })
+    await flush()
+    first.settingsService.actions.setAppOriginalLaunchOptions("2", "--other")
+    const saving = first.settingsService.flush().catch(() => {})
+    await flush()
+    first.onDismount()
+    await restoredWithinTurn()
+    const interrupted = mount({ service: file.service() })
+    await flush()
+    t.mock.timers.tick(5100)
+    await flush()
+    assert.equal(interrupted.settingsService.isWritePending(), true)
+    current = info.COMMAND
+    interrupted.onDismount()
+    await restoredWithinTurn()
+    assert.equal(
+      writes.length,
+      1,
+      "provisional settings cannot authorize dismount",
+    )
+    current = "--old"
+    const last = mount({ service: file.service() })
+    await flush()
+    t.mock.timers.tick(5100)
+    await flush()
+    if (reject) file.gate.reject(new Error("rejected"))
+    else file.gate.resolve()
+    await saving
+    await flush()
+    assert.deepEqual(
+      writes.map((x) => x.value),
+      ["--old", info.COMMAND],
+    )
+    last.settingsService.dispose()
+  })
+}
+
+test("a missing launcher and reload preserve a confirmed concurrent edit", async () => {
+  current = "mangohud " + info.COMMAND
+  const wrapper = current
+  const file = sharedFile("--old")
+  const first = mount({
+    service: file.service(),
+    preferences: enabled(),
+    shellReady: Promise.resolve(false),
+  })
+  await flush()
+  first.settingsService.actions.setAppOriginalLaunchOptions("1", "--typed")
+  await flush()
+  await first.sync.autoApplyIfEligible("1")
+  assert.equal(current, "--old")
+  file.gate.resolve()
+  await first.settingsService.flush()
+  first.onDismount()
+  await restoredWithinTurn()
+  const next = mount({ service: file.service(), preferences: enabled() })
+  await flush()
+  await next.sync.autoApplyIfEligible("1")
+  assert.equal(current, wrapper)
+  assert.equal(file.original(), "--typed")
+  next.settingsService.dispose()
+})
+
+test("an unrelated replacement original cannot be consumed by an early page visit", async () => {
+  manualHandoff()
+  const replacement = {
+    profiles: { 1: { state: {}, originalLaunchOptions: "--external" } },
+  }
+  const next = mount({
+    settingsReady: Promise.resolve(replacement),
+    preferences: enabled(),
+  })
+  await next.sync.autoApplyIfEligible("1")
+  await flush()
+  assert.equal(
+    next.settingsService.persisted().profiles[1].originalLaunchOptions,
+    "--external",
+  )
+  assert.deepEqual(writes, [])
+})

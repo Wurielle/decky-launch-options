@@ -189,3 +189,108 @@ for (const missing of ["originalLaunchOptions", "revert"]) {
     )
   })
 }
+
+for (const ready of [true, false]) {
+  test(`missing-launcher recovery keeps a successful concurrent edit on revisit (ready=${ready})`, async (t) => {
+    const { settings, platform, store, sync, events } = setup(t)
+    await settings.load()
+    settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+    await settings.flush()
+    const save = platform.saveSettings.bind(platform)
+    const gate = Promise.withResolvers()
+    platform.saveSettings = async (data) => {
+      await gate.promise
+      await save(data)
+    }
+    store.command = "launcher wrapper"
+    store.isLauncherReady = async () => false
+    settings.actions.setAppOriginalLaunchOptions(profileKey, "--typed")
+    await flush()
+    await sync.autoApplyIfEligible(appId)
+    assert.equal(store.command, "--saved")
+    gate.resolve()
+    await settings.flush()
+    store.isLauncherReady = async () => ready
+    await sync.autoApplyIfEligible(appId)
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      "--typed",
+    )
+    assert.equal(store.command, ready ? "launcher wrapper" : "--saved")
+    assert.equal(events.includes("backup"), false)
+    store.command = "--different"
+    await sync.autoApplyIfEligible(appId)
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      "--different",
+    )
+  })
+}
+
+test("Apply waits for history dispatch after a pending Delete All", async (t) => {
+  const { settings, platform, store, sync, events } = setup(t)
+  const gate = Promise.withResolvers()
+  platform.deleteAllBackups = () => gate.promise
+  const deleting = settings.deleteAllBackups(profileKey)
+  const applying = sync.autoApplyIfEligible(appId)
+  await flush()
+  assert.equal(store.command, "--custom")
+  assert.deepEqual(events, [])
+  gate.resolve()
+  await Promise.all([deleting, applying])
+  assert.deepEqual(events, ["backup", "save", "write"])
+})
+
+test("provisional data cannot authorize Apply, Reset or Revert", async (t) => {
+  const { settings, store, sync, preferences, events } = setup(t)
+  await settings.load()
+  settings.isWritePending = () => true
+  await sync.autoApplyIfEligible(appId)
+  await assert.rejects(sync.applyManagedCommand(store.snapshot()), /pending/)
+  store.command = "launcher"
+  preferences.setState((p) => {
+    p.autoManageByScope.games = false
+  })
+  await assert.rejects(sync.resetToEmpty(store.snapshot()), /changed/)
+  await assert.rejects(
+    sync.revertToOriginal(store.snapshot(), "--untrusted"),
+    /changed/,
+  )
+  assert.deepEqual(events, [])
+})
+
+for (const key of ["__proto__", "constructor", "toString"]) {
+  test(`sync captures, reloads, restores and rolls back an opaque ${key} profile`, async (t) => {
+    const { store, platform, settings, sync, preferences } = setup(t)
+    store.toProfileKey = () => key
+    const snapshot = store.snapshot.bind(store)
+    store.snapshot = () => ({ ...snapshot(), profileKey: key })
+    store.writeAppCommandIfCurrent = async () => false
+    await sync.autoApplyIfEligible(appId)
+    assert.equal(Object.hasOwn(platform.data.profiles, key), false)
+    store.writeAppCommandIfCurrent = undefined
+    await sync.autoApplyIfEligible(appId)
+    assert.equal(Object.hasOwn(platform.data.profiles, key), true)
+    assert.equal(platform.data.profiles[key].originalLaunchOptions, "--custom")
+    assert.equal(store.command, "launcher")
+    platform.data = JSON.parse(JSON.stringify(platform.data))
+    await settings.load()
+    preferences.setState((p) => {
+      p.autoManageByScope.games = false
+    })
+    await sync.revertToOriginal(store.snapshot())
+    assert.equal(store.command, "--custom")
+    assert.equal(platform.data.profiles[key].originalLaunchOptions, "")
+    store.writeAppCommandIfCurrent = async () => false
+    await assert.rejects(sync.applyManagedCommand(store.snapshot()), /changed/)
+    assert.equal(platform.data.profiles[key].originalLaunchOptions, "")
+    assert.equal(
+      Object.getPrototypeOf(settings.store.state.profiles),
+      Object.prototype,
+    )
+    assert.equal(
+      Object.hasOwn(Object.prototype, "originalLaunchOptions"),
+      false,
+    )
+  })
+}

@@ -28,6 +28,9 @@ async function start(t) {
   platform.data = { launchOptions: [shared.launchOptionFactory({ id: "one" })] }
   await settings.load()
   store.toProfileKey = (id) => id
+  store.writeAppCommand = async (_, command) => {
+    store.command = command
+  }
   store.subscribeApp = (id, notify) => {
     notify({ ...store.snapshot(), appId: id, profileKey: id })
     return () => {}
@@ -61,6 +64,9 @@ async function start(t) {
       ),
     )
   return {
+    window,
+    request,
+    adapters: modules["./adapters/decky"],
     platform,
     store,
     settings,
@@ -188,3 +194,138 @@ for (const optOut of ["scope", "profile"]) {
     assert.equal((await get(1)).managed, result.managed)
   })
 }
+
+test("Get includes a selection confirmed before the Steam response", async (t) => {
+  const { settings, adapters, get } = await start(t)
+  const gate = Promise.withResolvers()
+  adapters.readAppLaunchOptions = () => gate.promise
+  const result = get(1)
+  await settle()
+  settings.actions.setAppLaunchOptionState("1", "one", true)
+  await settings.flush()
+  gate.resolve("launcher")
+  const reply = await result
+  assert.equal(reply.managed, true)
+  assert.deepEqual(
+    reply.launchOptions.map((item) => item.id),
+    ["one"],
+  )
+})
+
+for (const delay of ["metadata", "preflight", "queue"]) {
+  test(`Set keeps an Original edited during ${delay}`, async (t) => {
+    const { settings, adapters, platform, store, set } = await start(t)
+    const gate = Promise.withResolvers()
+    if (delay === "metadata")
+      adapters.platformAdapter.getInfo = () => gate.promise
+    if (delay === "preflight")
+      adapters.readAppLaunchOptions = () => gate.promise
+    if (delay === "queue") store.isLauncherReady = () => gate.promise
+    const requests = delay === "queue" ? [set(), set()] : [set()]
+    await settle()
+    settings.actions.setAppOriginalLaunchOptions("1", "--typed")
+    await settings.flush()
+    gate.resolve(delay === "preflight" ? store.command : true)
+    for (const result of await Promise.all(requests)) {
+      assert.equal(result.ok, true)
+      assert.equal(result.managed, false)
+    }
+    assert.equal(platform.data.profiles[1].originalLaunchOptions, "--typed")
+    assert.equal(platform.data.profiles[1].state.one, true)
+    assert.equal(platform.backups.length, 0)
+    assert.equal(store.command, "--custom")
+  })
+}
+
+test("dispatch binds app, callback and selection even when the caller reuses the event detail", async (t) => {
+  const { window, platform, store, get } = await start(t)
+  store.command = "launcher"
+  const first = Promise.withResolvers(),
+    second = Promise.withResolvers()
+  const detail = { appid: 1, state: { one: true }, onResult: first.resolve }
+  window.dispatchEvent(
+    new CustomEvent(shared.setAppLaunchOptionsEventType, { detail }),
+  )
+  const between = get(1)
+  detail.appid = 2
+  detail.onResult = second.resolve
+  detail.state.one = false
+  window.dispatchEvent(
+    new CustomEvent(shared.setAppLaunchOptionsEventType, { detail }),
+  )
+  assert.equal((await first.promise).appid, 1)
+  assert.equal((await second.promise).appid, 2)
+  assert.equal((await between).launchOptions[0].id, "one")
+  assert.equal(platform.data.profiles[1].state.one, true)
+  assert.equal(platform.data.profiles[2].state.one, false)
+})
+
+for (const late of ["success", "failure"]) {
+  test(`a timed-out Set cannot acknowledge a no-op reversal before late ${late}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { store, platform, settings, set, get, request } = await start(t)
+    store.command = "launcher"
+    platform.data.profiles = {
+      1: { state: { one: false }, originalLaunchOptions: "" },
+    }
+    await settings.load()
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      await gate.promise
+      await save(data)
+    }
+    const first = set()
+    const second = request(shared.setAppLaunchOptionsEventType, {
+      appid: 1,
+      state: { one: false },
+    })
+    const read = get(1)
+    await settle()
+    t.mock.timers.tick(5000)
+    assert.equal((await first).ok, false)
+    assert.equal((await second).ok, false)
+    assert.deepEqual((await read).launchOptions, [])
+    if (late === "success") gate.resolve()
+    else gate.reject(new Error("not saved"))
+    await settings.whenWriteSettled()
+    assert.equal(
+      (await get(1)).launchOptions.length,
+      late === "success" ? 1 : 0,
+    )
+  })
+}
+
+test("queued opposite Sets preserve order when the save completes normally", async (t) => {
+  const { set, get, request, platform } = await start(t)
+  const [first, second, read] = await Promise.all([
+    set(),
+    request(shared.setAppLaunchOptionsEventType, {
+      appid: 1,
+      state: { one: false },
+    }),
+    get(1),
+  ])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  assert.equal(second.managed, true)
+  assert.equal(read.launchOptions.length, 0)
+  assert.equal(platform.data.profiles[1].state.one, false)
+  assert.equal(platform.data.profiles[1].originalLaunchOptions, "--custom")
+})
+
+test("Set remains stale when an intervening Original edit is undone", async (t) => {
+  const { settings, adapters, set, platform, store } = await start(t)
+  const gate = Promise.withResolvers()
+  adapters.platformAdapter.getInfo = () => gate.promise
+  const setting = set()
+  for (const value of ["--typed", ""]) {
+    settings.actions.setAppOriginalLaunchOptions("1", value)
+    await settings.flush()
+  }
+  gate.resolve({})
+  const reply = await setting
+  assert.equal(reply.managed, false)
+  assert.equal(store.command, "--custom")
+  assert.equal(platform.data.profiles[1].originalLaunchOptions, "")
+})

@@ -1309,3 +1309,47 @@ test("dismount leaves echo-only env split strings untouched", async () => {
   }
   assert.deepEqual(writes, [])
 })
+
+for (const change of ["file", "queued", "rendered", "command"]) {
+  test(`Revert refuses a change to the reviewed target (${change})`, async (t) => {
+    const { api, store, platform, settings, sync, notifications, events } =
+      await appMachine(t, [], ({ store, platform }) => {
+        store.command = "launcher"
+        platform.data.profiles = {
+          [profileKey]: {
+            state: {},
+            originalLaunchOptions: "--old",
+            disableAutoManageLaunchOptions: true,
+          },
+        }
+      })
+    const view = api()
+    const gate = Promise.withResolvers()
+    if (change === "queued") sync.runForProfile(profileKey, () => gate.promise)
+    if (change === "file")
+      platform.data.profiles[profileKey].originalLaunchOptions = "--updated"
+    if (change === "command") {
+      store.command = "--updated"
+      store.emit()
+      await settle()
+    }
+    if (change === "queued") {
+      view.revert()
+      await settle()
+    }
+    if (change === "rendered" || change === "queued") {
+      settings.actions.setAppOriginalLaunchOptions(profileKey, "--updated")
+      await settings.flush()
+    }
+    if (change !== "queued") view.revert()
+    gate.resolve()
+    await settle()
+    assert.equal(store.command, change === "command" ? "--updated" : "launcher")
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      change === "command" ? "--old" : "--updated",
+    )
+    assert.equal(events.includes("write"), false)
+    assert.equal(notifications.at(-1).tone, "error")
+  })
+}

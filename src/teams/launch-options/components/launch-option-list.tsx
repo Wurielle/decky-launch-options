@@ -109,7 +109,9 @@ export function LaunchOptionList({
           </LaunchOptionControl>
           <LaunchOptionControl control="actions">
             <LaunchOptionActionButton
-              onEdit={() => onEdit(actionTargetId)}
+              onEdit={() => {
+                if (api.canEditOption(actionTargetId)) onEdit(actionTargetId)
+              }}
               onDuplicate={() => api.duplicateOption(actionTargetId)}
               onDelete={() => api.requestDeleteOption(actionTargetId)}
             />
