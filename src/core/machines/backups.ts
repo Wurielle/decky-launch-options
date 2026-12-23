@@ -142,16 +142,33 @@ export const backupsMachine = createMachine<BackupsSchema>({
           refetchOnMount: "always",
           notifyOnChangeProps: ["data", "error", "status", "fetchStatus"],
         })
+        let visible: Backup[] = []
         const update = (result: QueryObserverResult<Backup[]>) => {
-          if (!result.isPending && !result.isFetching)
-            send({
-              type: "BACKUPS_UPDATED",
-              backups: result.isSuccess ? result.data : [],
-              error: result.error,
-            })
+          if (result.isPending || !result.isFetchedAfterMount) return
+          if (result.isFetching) {
+            // A second delete can retire more rows during verification.
+            // Never introduce cached rows into a newly opened list.
+            const ids = new Set(result.data?.map(({ id }) => id))
+            const remaining = visible.filter(({ id }) => ids.has(id))
+            if (remaining.length === visible.length) return
+            visible = remaining
+          } else {
+            visible = result.isSuccess ? result.data : []
+          }
+          send({
+            type: "BACKUPS_UPDATED",
+            backups: visible,
+            error: result.error,
+          })
         }
         // A closed list may have stale rows or an old error. Wait for the
         // opening read even when the new data is structurally identical.
+        const query = observer.getCurrentQuery()
+        if (
+          !query.getObserversCount() &&
+          query.state.fetchStatus === "fetching"
+        )
+          void query.cancel({ silent: true })
         return observer.subscribe(update)
       },
     },

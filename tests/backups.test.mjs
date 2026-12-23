@@ -362,6 +362,139 @@ test("a resolved delete RPC that leaves the file in place reports failure", asyn
   assert.deepEqual(api().backups, [first])
 })
 
+test("overlapping deletions verify fresh rows without restoring or reporting a deleted backup", async (t) => {
+  const { api, platform, notifications, restored } = await start(t)
+  const gate = Promise.withResolvers()
+  const list = platform.listBackups
+  platform.listBackups = () => {
+    platform.listBackups = list
+    return gate.promise
+  }
+  for (const backup of [first, empty]) {
+    api().requestDelete(backup.id)
+    await settle()
+    api().confirm()
+    await settle()
+    api().restore(backup.id)
+    await settle()
+  }
+  gate.resolve([empty])
+  await settle()
+  assert.deepEqual(platform.backups, [unrelated])
+  assert.deepEqual(api().backups, [])
+  assert.deepEqual(notifications, [])
+  assert.deepEqual(restored, [])
+})
+
+test("cancelling the opening read cannot publish cached backups before verification", async (t) => {
+  const { actor, settings, store, platform } = await start(t)
+  actor.stop()
+  const opening = Promise.withResolvers()
+  const verify = Promise.withResolvers()
+  let reads = 0
+  platform.listBackups = () =>
+    ++reads === 1 ? opening.promise : verify.promise
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  const deleted = settings.deleteAllBackups(profileKey)
+  await settle()
+  assert.deepEqual(api().backups, [])
+  api().restore(first.id)
+  await settle()
+  assert.equal(settings.persisted().profiles[profileKey], undefined)
+  verify.resolve([])
+  await deleted
+  opening.resolve([first])
+  await settle()
+  assert.deepEqual(api().backups, [])
+})
+
+test("reopening during an abandoned read starts a new read", async (t) => {
+  const { settings, platform, store } = setup(t)
+  const gate = Promise.withResolvers()
+  let reads = 0
+  platform.listBackups = async () => (++reads === 1 ? gate.promise : [empty])
+  const open = () =>
+    startMachine(t, backupsMachine, connect, {
+      settings,
+      platform,
+      profileKey,
+      capabilities: store.capabilities,
+    })
+  const old = open()
+  await settle()
+  old.actor.stop()
+  const { api } = open()
+  await settle()
+  gate.resolve([first])
+  await settle()
+  assert.deepEqual(api().backups, [empty])
+})
+
+test("successive list replacements keep each deletion's verification independent", async (t) => {
+  const rows = Array.from({ length: 5 }, (_, i) => ({
+    ...first,
+    id: String(i),
+  }))
+  const { settings, platform, api } = await start(t, rows)
+  const gates = []
+  platform.listBackups = async () => {
+    const gate = Promise.withResolvers()
+    gates.push(gate)
+    return gate.promise
+  }
+  const remove = platform.deleteBackup.bind(platform)
+  platform.deleteBackup = async (key, id) => {
+    if (id !== "2") await remove(key, id)
+  }
+  const deletions = []
+  for (const { id } of rows) {
+    const pending = settings.deleteBackup(profileKey, id)
+    deletions.push(
+      id === "2"
+        ? assert.rejects(pending, /Could not delete/)
+        : assert.doesNotReject(pending),
+    )
+    await settle()
+  }
+  gates.at(-1).resolve([rows[2]])
+  await Promise.all(deletions)
+  for (const gate of gates) gate.resolve(rows)
+  await settle()
+  assert.deepEqual(api().backups, [rows[2]])
+})
+
+for (const all of [false, true]) {
+  test(`late deletion refreshes the active list after timeout (all=${all})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { api, settings, platform, restored } = await start(t)
+    const method = all ? "deleteAllBackups" : "deleteBackup"
+    const remove = platform[method].bind(platform)
+    const gate = Promise.withResolvers()
+    platform[method] = async (...args) => {
+      await gate.promise
+      await remove(...args)
+    }
+    const failed = assert.rejects(
+      settings[method](profileKey, first.id),
+      /timed out/,
+    )
+    t.mock.timers.tick(5000)
+    await failed
+    gate.resolve()
+    await settle()
+    api().restore(first.id)
+    await settle()
+    assert.deepEqual(restored, [])
+    assert.deepEqual(api().backups, all ? [] : [empty])
+  })
+}
+
 test("an inactive backup query cannot restore deleted items while reopening", async (t) => {
   const { actor, settings, store, platform } = await start(t)
   actor.stop()

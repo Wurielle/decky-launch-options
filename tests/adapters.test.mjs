@@ -169,6 +169,36 @@ test("Steam snapshots keep profile keys and distinguish exact and wrapped comman
   stop()
 })
 
+test("the acknowledgement deadline starts at the Steam setter and stays bounded", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { store, stop } = subscribe(t, "42")
+  stop()
+  let deliver
+  let closed = false
+  SteamClient.Apps.RegisterForAppDetails = (_id, notify) => {
+    deliver = notify
+    return {
+      unregister: () => {
+        closed = true
+      },
+    }
+  }
+  const writing = store.writeAppCommandIfCurrent(
+    "42",
+    "",
+    info.COMMAND,
+    () => true,
+  )
+  t.mock.timers.tick(4950)
+  deliver({ strLaunchOptions: "" })
+  t.mock.timers.tick(4999)
+  await flush()
+  assert.equal(closed, false)
+  t.mock.timers.tick(1)
+  assert.equal(await writing, "unconfirmed")
+  assert.equal(closed, true)
+})
+
 test("signed shortcut writes stay provisional until Steam confirms and later edits win", async (t) => {
   let complete
   const { store, callback, snapshots, stop, unregistered } = subscribe(

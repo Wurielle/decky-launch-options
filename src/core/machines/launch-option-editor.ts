@@ -61,6 +61,9 @@ interface EditorSchema {
     | "confirmingGlobalEnable"
     | "confirmingDelete"
     | "confirmingDeleteValue"
+  refs: {
+    submitted: { draft: LaunchOption; priorityInput: string | null } | null
+  }
   context: {
     confirmationId: number
     draft: LaunchOption | null
@@ -157,6 +160,36 @@ function isCurrent(
   return snapshot.data?.id === pending.id
 }
 
+// A late save consumes the ID even if the user has already started typing
+// the next option. Only finish the original submission if it is untouched.
+function reconcileCreate({ context, refs, prop, send }: Editor) {
+  const submitted = refs.get("submitted")
+  if (!submitted || context.get("submitting")) return
+  const saved = prop("settings")
+    .persisted()
+    ?.launchOptions.find((item) => item.id === submitted.draft.id)
+  if (!saved) return
+  refs.set("submitted", null)
+  const draft = context.get("draft")
+  if (!draft || draft.id !== saved.id) return
+  const fresh = launchOptionFactory()
+  const pending = context.get("pending")
+  if (
+    !pending &&
+    submitted.draft === draft &&
+    submitted.priorityInput === context.get("priorityInput") &&
+    isEqual(saved, draft)
+  ) {
+    context.set("draft", fresh)
+    context.set("priorityInput", null)
+    prop("onSubmit")?.(saved)
+  } else {
+    context.set("draft", { ...draft, id: fresh.id })
+    if (pending)
+      send({ type: "CANCEL", confirmationId: context.get("confirmationId") })
+  }
+}
+
 // Observe this recipe's own save, even when other editors queue writes.
 function actions(
   { prop }: Editor,
@@ -235,6 +268,7 @@ const confirmation = {
 
 export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
+  refs: () => ({ submitted: null }),
   context: ({ prop, bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     // Same-tick submits must see both the latest field edit and any in-flight save.
@@ -312,7 +346,8 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       subscribe(editor) {
         const { prop, context } = editor
         const settings = prop("settings")
-        function refresh(previous?: LaunchOption) {
+        type ActiveGroup = Pick<ReturnType<typeof current>, "data" | "siblings">
+        function refresh(previous?: ActiveGroup) {
           const options = settings.store.state.launchOptions
           context.set("options", options)
           if (context.get("draft")) return
@@ -334,25 +369,41 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             )
           } else if (!active && prop("commonOnly") !== false) {
             // React can batch context writes until after this subscription.
-            const { siblings } = current(editor, options, previous)
+            let { siblings } = current(editor, options, previous?.data)
+            // A rejected rename can also discard the active optimistic copy.
+            // Follow only its previous frozen siblings if they moved together.
+            if (!siblings.length && previous?.data?.valueId) {
+              const ids = new Set(previous.siblings.map((item) => item.id))
+              const restored = options.filter((item) => ids.has(item.id))
+              if (
+                restored[0]?.valueId &&
+                restored.every((item) => item.valueId === restored[0].valueId)
+              )
+                siblings = restored.reverse()
+            }
             const next =
               siblings.find((item) => item.fallbackValue) ?? siblings[0]
             if (next) context.set("activeId", next.id)
           }
         }
         refresh()
+        if (context.get("draft"))
+          return settings.store.subscribe(() => {
+            context.set("options", settings.store.state.launchOptions)
+            reconcileCreate(editor)
+          })
         // While every value is optimistically absent, a rollback can restore
         // a different sibling before the pending active deletion settles.
-        let lastActive: LaunchOption | undefined
+        let lastActive: ActiveGroup | undefined
         return settings.store.subscribe(({ prevVal, currentVal }) => {
           if (prevVal.launchOptions === currentVal.launchOptions) return
-          const before = current(editor, prevVal.launchOptions).data
-          if (before) lastActive = before
+          const { data, siblings } = current(editor, prevVal.launchOptions)
+          if (data) lastActive = { data, siblings }
           refresh(lastActive)
           const after = current(editor, currentVal.launchOptions)
           if (
-            before?.id !== after.data?.id ||
-            before?.priority !== after.data?.priority
+            data?.id !== after.data?.id ||
+            data?.priority !== after.data?.priority
           )
             context.set("priorityInput", null)
           const pending = context.get("pending")
@@ -385,14 +436,22 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         }
       },
       submit(editor) {
-        const { prop, context } = editor
+        const { prop, context, refs } = editor
         const draft = context.get("draft")
         if (!draft || context.get("submitting")) return
+        // A pre-existing ID can reappear when a queued deletion rolls back.
+        const saved = prop("settings").persisted()
+        if (saved && !saved.launchOptions.some((item) => item.id === draft.id))
+          refs.set("submitted", {
+            draft,
+            priorityInput: context.get("priorityInput"),
+          })
         context.set("submitting", true)
         const option = launchOptionFactory(draft)
         actions(editor, (saved, warning) => {
           context.set("submitting", false)
-          if (!saved) return
+          if (!saved) return reconcileCreate(editor)
+          refs.set("submitted", null)
           context.set("draft", launchOptionFactory())
           context.set("priorityInput", null)
           prop("onSubmit")?.(option)
@@ -498,7 +557,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       },
       editValue(editor) {
         const { context, event } = editor
-        const { siblings, hidePerValue } = current(editor)
+        const { options, siblings, hidePerValue } = current(editor)
         const value = siblings.find((item) => item.id === event.id)
         if (!hidePerValue || !value) return
         if (event.type === "MOVE_VALUE") {
@@ -527,7 +586,10 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
               context.set("syncedLaunchOptionIds", (ids) =>
                 ids.filter((id) => id !== copy.id),
               )
-          }).createLaunchOption(copy)
+          }).createLaunchOption(copy, {
+            id: value.id,
+            reviewed: launchOptionTargets(options, value.id),
+          })
         }
       },
     },

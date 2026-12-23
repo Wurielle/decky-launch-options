@@ -111,7 +111,8 @@ function mount({
     context,
   )(utilityExports)
   const storeAdapter = new utilityExports.SteamDeckyStoreAdapter({
-    isLauncherReady: () => shellReady,
+    isLauncherReady: () =>
+      typeof shellReady === "function" ? shellReady() : shellReady,
     getInfo: () => infoReady,
     readShortcut: async () => current,
   })
@@ -415,6 +416,95 @@ test("page auto-apply cannot strip a wrapper while startup is waiting for metada
   )
 })
 
+for (const visit of [false, true]) {
+  test(`late launcher readiness restores the exact handoff with page open = ${visit}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const wrapper = "mangohud ~/.dlo/run %command%"
+    current = wrapper
+    const first = mount()
+    await flush()
+    first.onDismount()
+    await restoredWithinTurn()
+    const gate = Promise.withResolvers()
+    const second = mount({
+      shellReady: gate.promise,
+      preferences: visit ? enabled() : undefined,
+    })
+    await flush()
+    second.settingsService.update = async () => assert.fail("duplicate capture")
+    const applying = visit ? second.sync.autoApplyIfEligible("1") : undefined
+    t.mock.timers.tick(5100)
+    await flush()
+    assert.equal(current, "")
+    gate.resolve(true)
+    await applying
+    await flush()
+    assert.equal(current, wrapper)
+    assert.deepEqual(
+      writes.map(({ value }) => value),
+      ["", wrapper],
+    )
+  })
+}
+
+for (const late of ["before", "after"]) {
+  test(`Reset retires the handoff if startup answers ${late} Reset`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    current = late === "before" ? info.COMMAND : "mangohud " + info.COMMAND
+    const first = mount()
+    await flush()
+    first.onDismount()
+    await restoredWithinTurn()
+    assert.equal(current, "")
+    const gate = Promise.withResolvers()
+    let checks = 0
+    const plugin = mount({
+      shellReady: () => (++checks === 1 ? gate.promise : Promise.resolve(true)),
+    })
+    await flush()
+    t.mock.timers.tick(5100)
+    await flush()
+    if (late === "before") {
+      gate.resolve(true)
+      await flush()
+    } else await plugin.sync.applyManagedCommand(await snapshot(plugin))
+    assert.equal(current, info.COMMAND)
+    await plugin.sync.resetToEmpty(await snapshot(plugin))
+    gate.resolve(true)
+    await flush()
+    assert.equal(current, "")
+    plugin.onDismount()
+    assert.deepEqual(Object.keys(await restoredWithinTurn()), [])
+    mount()
+    await flush()
+    assert.equal(current, "")
+    assert.deepEqual(
+      writes.map(({ value }) => value),
+      ["", info.COMMAND, ""],
+    )
+  })
+}
+
+test("a missed Steam callback keeps an unconsumed manual handoff for the next reload", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  manualHandoff()
+  let calls = 0
+  const first = mount({
+    deferDetails(callback) {
+      if (++calls > 1) queueMicrotask(callback)
+    },
+  })
+  await flush()
+  t.mock.timers.tick(5000)
+  await flush()
+  first.onDismount()
+  const restored = await restoredWithinTurn()
+  assert.equal(restored[1].managedLaunchOptions, info.COMMAND)
+  mount()
+  await flush()
+  assert.equal(current, info.COMMAND)
+})
+
 test("a completed Reset retires its own handoff while another profile is blocked", async () => {
   manualHandoff()
   const gate = Promise.withResolvers()
@@ -470,6 +560,46 @@ test("dismount waits for an issued manual Apply, restores it, and resumes it on 
   assert.deepEqual(
     writes.map(({ value }) => value),
     [info.COMMAND, "--custom", info.COMMAND],
+  )
+})
+
+test("slow Steam details do not consume the setter acknowledgement window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  current = "--custom"
+  let calls = 0
+  let deliver
+  const first = mount({
+    deferDetails(callback) {
+      if (++calls === 4) deliver = callback
+      else queueMicrotask(callback)
+    },
+  })
+  await flush()
+  heldWrites = []
+  const applying = first.sync.applyManagedCommand(await snapshot(first))
+  await flush()
+  t.mock.timers.tick(4950)
+  deliver()
+  await flush()
+  assert.equal(heldWrites.length, 1)
+  first.onDismount()
+  let finished = false
+  window.dloLaunchOptionsRestored.then(() => {
+    finished = true
+  })
+  t.mock.timers.tick(151)
+  await flush()
+  assert.equal(finished, false)
+  const [publish] = heldWrites
+  heldWrites = undefined
+  publish()
+  await applying
+  const restored = await restoredWithinTurn()
+  assert.equal(restored[1].originalLaunchOptions, "--custom")
+  assert.equal(current, "--custom")
+  assert.deepEqual(
+    writes.map(({ value }) => value),
+    [info.COMMAND, "--custom"],
   )
 })
 

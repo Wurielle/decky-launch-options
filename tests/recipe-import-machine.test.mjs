@@ -354,6 +354,33 @@ for (const extra of [{ valueId: "choice" }, { off: "--fallback" }]) {
   })
 }
 
+test("a queued skip-review confirmation cannot approve a same-turn global change", async (t) => {
+  const { api, settings, platform, events } = await start(t, {
+    launchOptions: [launchOptionFactory({ ...option, on: "--original" })],
+  })
+  api().open(recipe)
+  api().requestAddAllWithoutReview()
+  await settle()
+  const dialog = api()
+  assert.equal(dialog.hasGlobalOptions, false)
+  // The confirmation is queued ahead of the cancellation from the subscription.
+  dialog.confirm()
+  await settings.update((draft) => {
+    draft.launchOptions[0].enableGlobally = true
+  })
+  await settle()
+  assert.equal(api().state, "reviewing")
+  assert.deepEqual(events, ["save"])
+  assert.equal(platform.data.launchOptions[0].on, "--original")
+  api().requestAddAllWithoutReview()
+  await settle()
+  assert.match(api().pendingConfirmation.description, /Globally enabled/)
+  api().confirm()
+  await settle()
+  assert.equal(platform.data.launchOptions[0].on, option.on)
+  assert.equal(api().state, "closed")
+})
+
 test("a global choice restored during confirmation must be reviewed again", async (t) => {
   const { api, settings, platform, events } = await start(t)
   api().open(recipe)

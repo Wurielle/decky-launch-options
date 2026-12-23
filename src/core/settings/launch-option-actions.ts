@@ -72,8 +72,21 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         draft.launchOptions[targetIndex] = launchOption
       })
     },
-    createLaunchOption: (launchOption: LaunchOption) => {
+    createLaunchOption: (
+      launchOption: LaunchOption,
+      source?: { id: string; reviewed: LaunchOption[] },
+    ) => {
       setSettings((draft) => {
+        // A single dropdown copy can depend on an optimistic edit. Verify
+        // the source and its group again when the creation is replayed.
+        if (
+          source &&
+          !isEqual(
+            launchOptionTargets(draft.launchOptions, source.id),
+            source.reviewed,
+          )
+        )
+          throw new Error("The dropdown changed. Review it before duplicating.")
         const nextLaunchOption = launchOptionFactory(launchOption)
         // A failed optimistic deletion can restore the ID before replay.
         if (draft.launchOptions.some(({ id }) => id === nextLaunchOption.id))

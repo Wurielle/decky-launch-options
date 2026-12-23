@@ -26,6 +26,7 @@ import {
   launchOptionsLifecycle,
   platformAdapter,
   restoreAppLaunchOptions,
+  storeAdapter,
 } from "./adapters/decky"
 import {
   launchOptionsSyncService,
@@ -71,7 +72,7 @@ export default definePlugin(() => {
   const menuPatches = contextMenuPatch()
   const libraryAppPatchResult = libraryAppPatch()
   const previousRestoration = window.dloLaunchOptionsRestored
-  const recovered = new Set<string>()
+  const { retiredHandoffs } = launchOptionsLifecycle
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
@@ -83,16 +84,25 @@ export default definePlugin(() => {
   >((resolve) => {
     stopMetadata = platformAdapter.observeInfo(resolve)
   })
+  // Let a delayed startup probe recover closed apps even after new Apply
+  // requests have stopped waiting for it. Never bypass the prior Steam writes.
+  let releaseTimer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<void>((resolve) => {
+    releaseTimer = setTimeout(resolve, 5000)
+  })
   const scheduled = Promise.race([
     Promise.all([
       previousRestoration,
       settingsService.load(),
       metadata,
-      launchOptionsSyncService.isLauncherReady(stopped),
+      storeAdapter.isLauncherReady(),
     ]),
     stopped,
   ])
-    .finally(() => stopMetadata())
+    .finally(() => {
+      clearTimeout(releaseTimer)
+      stopMetadata()
+    })
     .then((ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [restored, settings, info, hasShellScript] = ready
@@ -102,8 +112,9 @@ export default definePlugin(() => {
       void Promise.allSettled(
         Object.keys(settings.profiles).map((appid) =>
           launchOptionsSyncService.runForProfile(appid, async () => {
-            if (!launchOptionsLifecycle.active) return
-            await applyProfileLaunchOptions(
+            if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
+              return
+            const confirmed = await applyProfileLaunchOptions(
               Number(appid),
               () => {
                 // Recheck the confirmed original and pending user edits
@@ -125,8 +136,8 @@ export default definePlugin(() => {
             )
             // A later Reset must retire this handoff even if a different
             // profile is still waiting for its turn in the queue.
-            if (launchOptionsLifecycle.active && restored?.[appid])
-              recovered.add(appid)
+            if (confirmed && launchOptionsLifecycle.active && restored?.[appid])
+              retiredHandoffs.add(appid)
           }),
         ),
       )
@@ -134,7 +145,27 @@ export default definePlugin(() => {
     .catch((error) => {
       console.error("DLO startup recovery failed", error)
     })
-  launchOptionsSyncService.deferApplyUntil(scheduled)
+  let handoffs: Awaited<typeof previousRestoration>
+  const ready = Promise.all([
+    previousRestoration,
+    Promise.race([scheduled, deadline]),
+  ]).then(([restored]) => {
+    handoffs = restored
+  })
+  launchOptionsSyncService.deferApplyUntil(ready, (appid, current) => {
+    const restored = handoffs?.[appid]
+    if (
+      restored &&
+      !retiredHandoffs.has(appid) &&
+      restored.originalLaunchOptions === current &&
+      settingsService.persisted()?.profiles[appid]?.originalLaunchOptions ===
+        current &&
+      settingsService.store.state.profiles[appid]?.originalLaunchOptions ===
+        current
+    )
+      return restored.managedLaunchOptions
+    return undefined
+  })
 
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
@@ -183,7 +214,7 @@ export default definePlugin(() => {
         Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
         const restored = { ...pending }
-        for (const appid of recovered) delete restored[appid]
+        for (const appid of retiredHandoffs) delete restored[appid]
         await Promise.allSettled(
           Object.entries(settings?.profiles ?? {}).map(
             async ([appid, profile]) => {

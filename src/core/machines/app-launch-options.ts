@@ -92,7 +92,7 @@ type Schema = {
         valueId: string
         id: string
         scope: LaunchOptionScope
-        ids?: string[]
+        targets?: LaunchOption[]
       }
     | { type: "SET_ORIGINAL" | "SET_OVERRIDE"; value: string }
     | {
@@ -329,17 +329,15 @@ function optionLists(inputs: Service<Schema>) {
         id,
         targets: launchOptionTargets(options, id),
       }),
-    // Capture the rendered scope. A menu callback can outlive an optimistic
-    // change that moved its row between Local and Global.
+    // A menu can outlive a rollback that changes a command but keeps its ID.
+    // Include siblings on other tabs because a global choice clears them too.
     selectValueId: (valueId: string, id: string) =>
       send({
         type: "SELECT_VALUE_ID",
         valueId,
         id,
         scope: globalIds.has(valueId) ? "global" : "local",
-        ids: options
-          .filter((item) => item.valueId === valueId)
-          .map((item) => item.id),
+        targets: options.filter((item) => item.valueId === valueId),
       }),
   }
 }
@@ -397,7 +395,7 @@ function edit(params: Params<Schema>) {
         event.valueId,
         event.id,
         event.scope === "global",
-        event.ids ?? siblings.map((item) => item.id),
+        event.targets ?? siblings,
       )
       break
     }

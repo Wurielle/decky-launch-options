@@ -143,6 +143,43 @@ test("create buffers fields, requires confirmation, and submits once before rese
   assert.equal(notifications[0].tone, "success")
 })
 
+test("a late create preserves a new partial priority input without closing the form", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const submitted = []
+  const { api, platform } = await editor(t, {
+    mode: "create",
+    defaultValue: { name: "First" },
+    onSubmit: (data) => submitted.push(data),
+  })
+  const save = platform.saveSettings.bind(platform)
+  const gate = Promise.withResolvers()
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  const first = api().data
+  api().submit()
+  await settle()
+  t.mock.timers.tick(5000)
+  await settle()
+  api().setPriorityInput("-")
+  await settle()
+  gate.resolve()
+  await settle()
+  assert.deepEqual(submitted, [])
+  assert.notEqual(api().data.id, first.id)
+  assert.equal(api().priorityInput, "-")
+  api().setPriorityInput("-8")
+  api().submit()
+  await settle()
+  assert.equal(submitted.length, 1)
+  assert.equal(submitted[0].priority, -8)
+  assert.deepEqual(platform.data.launchOptions.slice(0, 2), [
+    submitted[0],
+    first,
+  ])
+})
+
 test("live global enable clears profile selections only after confirmation and prefers fallback", async (t) => {
   const { api, settings, find, events } = await editor(t)
   api().setField("enableGlobally", true)
@@ -697,6 +734,58 @@ test("a confirmed deletion that reached disk despite a durability error closes t
   )
   assert.match(notifications[0].body, /fsync failed/)
 })
+
+for (const field of ["enableGlobally", "valueId"]) {
+  test(`a failed ${field} edit invalidates a queued single-value duplicate`, async (t) => {
+    const { api, platform, settings, notifications } = await editor(t, {}, [
+      {
+        id: "a",
+        valueId: "mode",
+        fallbackValue: true,
+        enableGlobally: field === "valueId",
+      },
+      { id: "b", valueId: "mode" },
+    ])
+    const original = settings.persisted()
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings
+    platform.saveSettings = () => gate.promise
+    if (field === "enableGlobally") {
+      api().setField(field, true)
+      await settle()
+      api().confirm()
+    } else api().setField(field, "new-mode")
+    await settle()
+    api().duplicateValue("a")
+    await settle()
+    const copy = api().siblings.at(-1)
+    assert.equal(copy.enableGlobally, true)
+    assert.equal(copy.valueId, field === "valueId" ? "new-mode" : "mode")
+    assert.equal(api().syncedLaunchOptionIds.length, 3)
+    // The optimistic copy is now the default when reopening the editor.
+    const reopened = startMachine(t, launchOptionEditorMachine, connect, {
+      mode: "edit",
+      settings,
+      launchOptionId: copy.id,
+    })
+    platform.saveSettings = save
+    gate.reject(Error("edit failed"))
+    await assert.rejects(settings.flush(), /dropdown changed/i)
+    await settle()
+    assert.deepEqual(settings.persisted(), original)
+    assert.deepEqual(settings.store.state, original)
+    assert.deepEqual(platform.data.launchOptions, original.launchOptions)
+    assert.deepEqual(api().syncedLaunchOptionIds, ["a", "b"])
+    assert.equal(api().activeId, "a")
+    assert.equal(reopened.api().activeId, "a")
+    assert.equal(notifications.at(-1).tone, "error")
+    api().requestDeleteValue("a")
+    await settle()
+    api().confirm()
+    await settle()
+    assert.equal(api().activeId, "b")
+  })
+}
 
 test("rejecting an optimistic duplicate cannot retarget its editor to the missing copy", async (t) => {
   const { api, settings, platform, actor } = await editor(t)

@@ -2,11 +2,7 @@ import { createMachine, type Service } from "@zag-js/core"
 import { sortBy } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
-import {
-  type ConfirmationEvent,
-  connectConfirmation,
-  matchesConfirmation,
-} from "./confirmation.ts"
+import { connectConfirmation, matchesConfirmation } from "./confirmation.ts"
 import {
   createLaunchOptionActions,
   resolveImportDefaults,
@@ -63,8 +59,12 @@ interface RecipeImportSchema {
   event:
     | { type: "OPEN"; recipe: RecipeInput }
     | { type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }
-    | ConfirmationEvent
-    | { type: "SUBMIT"; confirmationId: number; reviewed: LaunchOption[] }
+    | { type: "CANCEL"; confirmationId: number }
+    | {
+        type: "SUBMIT" | "CONFIRM"
+        confirmationId: number
+        reviewed: LaunchOption[]
+      }
     | { type: "IMPORTED" }
     | { type: "FAILED"; error: unknown }
   action: "prepare" | "close" | "importRecipe" | "notify" | "nextDialog"
@@ -140,17 +140,20 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       canApprove: (params) => {
         if (!matchesConfirmation(params) || !canImport(params)) return false
         const { event, prop } = params
-        if (event.type !== "SUBMIT") return true
-        // A regular review can stay mounted across a settings refresh.
-        // Only accept the defaults the user actually saw.
+        // A skip-review approval can already be queued when the subscription
+        // cancels its dialog. Check both approval paths against the live store.
+        if (event.type !== "SUBMIT" && event.type !== "CONFIRM") return false
         const current = resolveImportDefaults(
           prop("settings").store.state.launchOptions,
           params.context.get("preview").launchOptions,
         ).options
-        return current.every(
-          (item, index) =>
-            item.id === event.reviewed[index]?.id &&
-            item.enableGlobally === event.reviewed[index].enableGlobally,
+        return (
+          current.length === event.reviewed.length &&
+          current.every(
+            (item, index) =>
+              item.id === event.reviewed[index]?.id &&
+              item.enableGlobally === event.reviewed[index].enableGlobally,
+          )
         )
       },
     },
@@ -321,6 +324,12 @@ export function connect(service: Service<RecipeImportSchema>) {
       send({ type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }),
     submit: () =>
       send({ type: "SUBMIT", confirmationId, reviewed: launchOptions }),
-    ...connectConfirmation(confirmationId, send),
+    ...connectConfirmation(confirmationId, ({ type, confirmationId }) =>
+      send(
+        type === "CANCEL"
+          ? { type, confirmationId }
+          : { type, confirmationId, reviewed: launchOptions },
+      ),
+    ),
   }
 }
