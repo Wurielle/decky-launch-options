@@ -32,6 +32,8 @@ const boundaries = {
     export const PluginProvider="PluginProvider";
     export const usePlugin=()=>({settings:{
       persisted:()=>globalThis.__presetUI.settings,
+      committedSettings: () => undefined,
+      lateCommit: () => undefined,
       store:{get state(){return globalThis.__presetUI.settings},subscribe:()=>()=>{}}
     }});
     export const useConfirmation=()=>{};
@@ -1657,6 +1659,110 @@ test("global-protected preset choices explain skips without reimport and only ef
       "globally enabled options are marked skipped even when they already match",
     )
   }
+})
+
+test("preset recovery cannot save a stale protected preview, even on retry", async () => {
+  const { PresetDialog } = await import(
+    await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
+  )
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const store = {
+    url: "https://fixture.test/store.json",
+    store: { github: { repository: "example/store", branch: "main" } },
+  }
+  const recipe = {
+    id: "renderer",
+    name: "Renderer",
+    launchOptions: [
+      { id: "a", on: "--catalog" },
+      { id: "b", on: "--missing" },
+    ],
+  }
+  const original = {
+    profiles: {},
+    launchOptions: [
+      launchOptionFactory({ id: "a", enableGlobally: true, on: "--original" }),
+    ],
+    environmentVariableMerges: [],
+  }
+  const f = harness(original)
+  f.actions = {
+    get settings() {
+      return f.settings
+    },
+    loading: false,
+    ...presetActions(
+      () => f.settings,
+      async (next) => {
+        f.settings = next
+        f.writes.push(next)
+      },
+    ),
+  }
+  f.queryResult = () => ({ data: [recipe], isFetching: false })
+  const element = {
+    type: PresetDialog,
+    props: {
+      preset: {
+        id: "test",
+        name: "Test",
+        author: "Example",
+        description: "",
+        notes: [],
+        store,
+        appid: "42",
+        launchOptions: [{ recipeId: "renderer", launchOptionId: "b" }],
+      },
+      signal: new AbortController().signal,
+      onClose() {},
+    },
+  }
+  const open = async () => {
+    button(f.render(element), "Add Renderer recipe").props.onClick()
+    await tick()
+    return f.modals.at(-1)
+  }
+  const submit = async (modal) => {
+    button(
+      f.render(modal.element),
+      "Add to Decky Launch Options",
+    ).props.onClick()
+    await tick()
+  }
+
+  const stale = await open()
+  assert.ok(f.render(stale.element).includes("--original"))
+  const replacement = {
+    ...original,
+    launchOptions: [launchOptionFactory({ id: "a", on: "--replacement" })],
+  }
+  f.settings = replacement
+  await submit(stale)
+  assert.equal(f.settings, replacement)
+  assert.equal(stale.closed, false)
+  assert.ok(
+    f
+      .render(stale.element)
+      .some(
+        (text) => typeof text === "string" && /reopen the recipe/.test(text),
+      ),
+  )
+  f.settings = original
+  await submit(stale)
+  assert.equal(f.writes.length, 0)
+  button(f.render(stale.element), "Cancel").props.onClick()
+  await tick()
+
+  f.settings = replacement
+  const fresh = await open()
+  assert.ok(f.render(fresh.element).includes("--catalog"))
+  await submit(fresh)
+  assert.equal(fresh.closed, true)
+  assert.equal(f.writes.length, 1)
+  assert.equal(
+    f.settings.launchOptions.find((item) => item.id === "a").on,
+    "--catalog",
+  )
 })
 
 test("reviewed recovery imports available options while preserving globally protected definitions and manual overrides", async () => {

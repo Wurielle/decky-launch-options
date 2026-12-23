@@ -26,6 +26,72 @@ const presetData = {
 const model = () =>
   sourceModule("src/teams/app-presets/model.ts").then((url) => import(url))
 
+test("recovery rechecks the reviewed global sibling before replaying a preset recipe", async (t) => {
+  const { createPresetActions } = await import(
+    await sourceModule("src/teams/app-presets/actions.ts")
+  )
+  const { prepareRecipeImport, reviewPresetRecipe } = await model()
+  const { settings, platform, store: adapter, events } = setup(t)
+  platform.data.launchOptions = [
+    { id: "a", on: "--original" },
+    { id: "other", valueId: "quality", on: "--other" },
+  ]
+  const original = await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => {
+    platform.saveSettings = save
+    return gate.promise
+  }
+  const predecessor = assert.rejects(
+    settings.update((draft) => {
+      draft.launchOptions[1].enableGlobally = true
+    }),
+    /edit failed/,
+  )
+  const recipe = {
+    id: "renderer",
+    name: "Renderer",
+    launchOptions: [
+      { id: "a", valueId: "quality", on: "--catalog" },
+      { id: "b", on: "--new" },
+    ],
+  }
+  const validate = reviewPresetRecipe(
+    recipe.launchOptions,
+    settings.store.state,
+  )
+  const options = prepareRecipeImport(
+    recipe,
+    store,
+    settings.store.state,
+  ).launchOptions.map(launchOptionFactory)
+  assert.equal(options[0].on, "--original")
+  assert.equal(options[0].valueId, "")
+  const { savePresetRecipe } = createPresetActions(settings.update, adapter)
+  const pending = assert.rejects(
+    savePresetRecipe(options, [], validate),
+    /reopen the recipe/,
+  )
+  assert.ok(settings.store.state.launchOptions.some((item) => item.id === "b"))
+  const direct = assert.rejects(
+    savePresetRecipe(
+      [launchOptionFactory({ id: "other", on: "--foreign" })],
+      [],
+    ),
+    /reopen the recipe/,
+  )
+  gate.reject(new Error("edit failed"))
+  await Promise.all([predecessor, pending, direct])
+  assert.deepEqual(settings.persisted(), original)
+  assert.deepEqual(settings.store.state, original)
+  await assert.rejects(
+    savePresetRecipe(options, [], validate),
+    /reopen the recipe/,
+  )
+  assert.deepEqual(events, [])
+})
+
 for (const change of ["missing", "protected", "command"]) {
   test(`preset replay rejects a changed ${change} choice and allows fresh review`, async (t) => {
     const { createPresetActions } = await import(

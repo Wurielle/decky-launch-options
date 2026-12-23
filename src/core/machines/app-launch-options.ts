@@ -21,6 +21,7 @@ import {
 import type { LaunchOption } from "../shared.ts"
 import {
   countActiveLaunchOptions,
+  runsOffCommandWhenUnchecked,
   toHierarchicalLaunchOptions,
   type LaunchOptionScope,
 } from "../utils/launch-options.ts"
@@ -243,10 +244,18 @@ function optionLists(inputs: Service<Schema>) {
         ? items.filter((item) => item.valueId === valueId).reverse()
         : []
       const selectedOption = choices.find(checked)
+      const isChecked = checked(launchOption)
       return [
         {
           ...row,
-          isChecked: checked(launchOption),
+          isChecked,
+          isOffActive:
+            !isChecked &&
+            runsOffCommandWhenUnchecked(
+              launchOption,
+              key,
+              actions.getAppLaunchOptionState,
+            ),
           choices,
           selectedOption,
           selectedId: selectedOption?.id ?? choices[0]?.id ?? launchOption.id,

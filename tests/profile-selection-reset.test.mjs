@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { produce } from "immer"
-import { sourceModule } from "./source-module.mjs"
+import { dataURL, sourceModule } from "./source-module.mjs"
 import { setup, profileKey, appId } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 import {
@@ -20,6 +20,25 @@ const { launchOptionFactory, profileFactory } =
   await import("../src/core/shared.ts")
 
 test("preset Off commands count and sort as active only after explicit selection", async (t) => {
+  const { LaunchOptionList } = await import(
+    await sourceModule(
+      "src/teams/launch-options/components/launch-option-list.tsx",
+      {
+        "react/jsx-runtime": dataURL(
+          "export const jsx=(type,props)=>({type,props}),jsxs=jsx,Fragment='Fragment'",
+        ),
+        "@decky/ui": dataURL(
+          "export const Dropdown='Dropdown',Field='Field',Toggle='Toggle'",
+        ),
+        "../../../components/launch-option-focus": dataURL(
+          "export const LaunchOptionControls='Controls',LaunchOptionControl='Control'",
+        ),
+        "../../../components/launch-option-action-button": dataURL(
+          "export const LaunchOptionActionButton='Actions'",
+        ),
+      },
+    )
+  )
   const fixture = setup(t)
   const { settings, platform, preferences } = fixture
   platform.data.launchOptions = [
@@ -55,6 +74,20 @@ test("preset Off commands count and sort as active only after explicit selection
       selected ? "preset" : "ordinary",
     )
     assert.deepEqual(active("other"), ["ordinary", "preset"])
+    const view = api()
+    const offHighlighted = (id) => {
+      const row = view.localItems.find((item) => item.launchOption.id === id)
+      const [field] = LaunchOptionList({ api: view, items: [row] })
+      const spans = field.props.description.props.children.props.children
+      const off = spans.find((span) => span?.props?.children?.[0] === "OFF: ")
+      assert.ok(off)
+      return !!off.props.style.color
+    }
+    assert.equal(offHighlighted("ordinary"), true)
+    assert.equal(
+      offHighlighted("preset"),
+      settings.persisted().profiles[profileKey]?.state.preset === false,
+    )
   }
   check(false)
   for (const value of [true, false]) {

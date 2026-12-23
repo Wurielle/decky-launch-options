@@ -2,7 +2,12 @@ import { original } from "immer"
 import type { StoreAdapter } from "../../core/adapters"
 import { createLaunchOptionActions } from "../../core/settings/launch-option-actions"
 import type { EnvironmentVariableMerge, LaunchOption } from "../../core/shared"
-import { applyPreset, getGlobalPreference, resolvePreset } from "./model"
+import {
+  applyPreset,
+  getGlobalPreference,
+  resolvePreset,
+  reviewPresetRecipe,
+} from "./model"
 import type { AppPreset } from "./model"
 import type { SettingsService } from "../../core/settings-service"
 
@@ -16,11 +21,23 @@ export function createPresetActions(
     savePresetRecipe: async (
       options: LaunchOption[],
       merges: EnvironmentVariableMerge[],
+      validateReview?: ReturnType<typeof reviewPresetRecipe>,
     ) => {
       await update((draft) => {
         const current = original(draft)!
+        // Even a direct save without a dialog must not start writing an
+        // initially protected option when the settings queue replays it.
+        validateReview ??= reviewPresetRecipe(
+          options.filter((item) => getGlobalPreference(current, item)),
+          current,
+        )
+        const protectedIds = validateReview(current)
         const localOptions = options
-          .filter((option) => !getGlobalPreference(current, option))
+          .filter(
+            (option) =>
+              !protectedIds.has(option.id) &&
+              !getGlobalPreference(current, option),
+          )
           .map((option) => {
             const existing = current.launchOptions.find(
               (item) => item.id === option.id,

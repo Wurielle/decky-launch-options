@@ -42,6 +42,7 @@ import {
   bindPresetToApp,
   isPresetSelected,
   prepareRecipeImport,
+  reviewPresetRecipe,
   resolvePreset,
 } from "./model"
 import type { AppPreset } from "./model"
@@ -593,10 +594,15 @@ export function PresetDialog({
                   disabled={busy || loading || invalidPreset}
                   onClick={() =>
                     void run(async () => {
+                      const validateReview = reviewPresetRecipe(
+                        recipe.launchOptions,
+                        settings,
+                      )
                       await importRecipe(
                         prepareRecipeImport(recipe, preset.store, settings),
                         {
-                          save: savePresetRecipe,
+                          save: (options, merges) =>
+                            savePresetRecipe(options, merges, validateReview),
                           signal: controller.current.signal,
                         },
                       )

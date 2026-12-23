@@ -44,6 +44,14 @@ function isLaunchOptionActive(
   getAppLaunchOptionState: GetAppLaunchOptionState,
 ): boolean {
   if (getAppLaunchOptionState(appid, item.id)) return !!item.on
+  return runsOffCommandWhenUnchecked(item, appid, getAppLaunchOptionState)
+}
+
+export function runsOffCommandWhenUnchecked(
+  item: LaunchOption,
+  appid: string,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
+): boolean {
   if (item.valueId || !item.off) return false
   // An unchecked preset can mean either explicitly Off or never selected.
   return (
