@@ -25,8 +25,10 @@ export const preferences: PlatformAdapter["preferences"] = {
       ...other
     } = saved
     if (
-      other.launchOptionSort != null &&
-      typeof other.launchOptionSort !== "string"
+      other.launchOptionSort !== "local-alphabetical" &&
+      other.launchOptionSort !== "local-active" &&
+      other.launchOptionSort !== "global-alphabetical" &&
+      other.launchOptionSort !== "global-active"
     )
       delete other.launchOptionSort
     if (

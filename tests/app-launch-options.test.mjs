@@ -155,10 +155,42 @@ test("a disabled dropdown keeps an edit target without displaying an active comm
   settings.actions.setAppLaunchOptionState(profileKey, "one", false)
   await settle()
   const row = api().localItems[0]
-  assert.equal(row.selectedId, "two")
+  assert.equal(row.selectedId, undefined)
+  assert.equal(row.actionTargetId, "two")
   assert.equal(row.selectedOption, undefined)
   assert.equal(api().tabCounts.local, 0)
 })
+
+for (const scope of ["local", "global"]) {
+  test(`a split ${scope} dropdown only displays a selection on its own tab`, async (t) => {
+    const { api } = await appMachine(t, [
+      {
+        id: "a",
+        valueId: "mode",
+        group: "Tools",
+        enableGlobally: scope === "global",
+      },
+      { id: "b", valueId: "mode" },
+      { id: "c", valueId: "mode" },
+    ])
+    const main = () => api()[`${scope}Items`][0]
+    const tools = () => api().groupedItems.Tools[scope][0]
+    assert.equal(main().selectedId, undefined)
+    assert.equal(main().actionTargetId, "c")
+    assert.equal(api().tabCounts[scope], 0)
+    assert.equal(tools().selectedId, "a")
+    assert.equal(api().tabCounts.Tools, 1)
+
+    api().selectValueId("mode", "b")
+    await settle()
+    assert.equal(main().selectedId, "b")
+    assert.equal(main().actionTargetId, "b")
+    assert.equal(api().tabCounts[scope], 1)
+    assert.equal(tools().selectedId, undefined)
+    assert.equal(tools().actionTargetId, "a")
+    assert.equal(api().tabCounts.Tools, 0)
+  })
+}
 
 test("live scope and profile updates publish changes and release subscriptions", async (t) => {
   const { api, actor, store, settings, preferences, events } =

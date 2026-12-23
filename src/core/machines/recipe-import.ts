@@ -48,7 +48,12 @@ interface RecipeImportSchema {
     onCancel?: () => void
     onNotify?: (notification: Notification) => void
   }
-  state: "closed" | "reviewing" | "confirmingSkipReview" | "importing"
+  state:
+    | "closed"
+    | "reviewing"
+    | "confirmingSkipReview"
+    | "importing"
+    | "awaitingSave"
   context: {
     preview: ReturnType<typeof preview>
     existing: LaunchOption[]
@@ -65,8 +70,9 @@ interface RecipeImportSchema {
         confirmationId: number
         reviewed: LaunchOption[]
       }
-    | { type: "IMPORTED" }
-    | { type: "FAILED"; error: unknown }
+    | { type: "IMPORTED"; confirmationId: number; warning?: string }
+    | { type: "PENDING" }
+    | { type: "FAILED"; confirmationId: number; error: unknown }
   action: "prepare" | "close" | "importRecipe" | "notify" | "nextDialog"
   guard: "canImport" | "canApprove"
   effect: "watchLoading"
@@ -129,8 +135,34 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
     importing: {
       entry: ["importRecipe"],
       on: {
-        IMPORTED: { target: "closed", actions: ["notify"] },
-        FAILED: { target: "reviewing", actions: ["notify"] },
+        PENDING: { target: "awaitingSave", actions: ["notify"] },
+        IMPORTED: {
+          guard: matchesConfirmation,
+          target: "closed",
+          actions: ["notify"],
+        },
+        FAILED: {
+          guard: matchesConfirmation,
+          target: "reviewing",
+          actions: ["notify"],
+        },
+      },
+    },
+    // The host can still commit after timeout. Keep dismissal available but
+    // don't allow a duplicate submission, or close a replacement preview.
+    awaitingSave: {
+      on: {
+        CANCEL: { guard: matchesConfirmation, target: "closed" },
+        IMPORTED: {
+          guard: matchesConfirmation,
+          target: "closed",
+          actions: ["notify"],
+        },
+        FAILED: {
+          guard: matchesConfirmation,
+          target: "reviewing",
+          actions: ["notify"],
+        },
       },
     },
   },
@@ -191,27 +223,46 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         if (event.type === "IMPORTED") prop("onSubmit")?.()
         else prop("onCancel")?.()
       },
-      async importRecipe({ prop, context, send }) {
+      async importRecipe({ prop, context, send, event }) {
         context.set("error", "")
+        if (event.type !== "SUBMIT" && event.type !== "CONFIRM") return
+        const { reviewed, confirmationId } = event
         const settings = prop("settings")
         const { launchOptions, environmentVariableMerges } =
           context.get("preview")
+        const complete = (warning?: string) => {
+          if (prop("isActive")?.() !== false)
+            send({ type: "IMPORTED", confirmationId, warning })
+        }
+        const handleError = async (error: unknown) => {
+          if (prop("isActive")?.() === false) return
+          if (settings.committedSettings(error)) {
+            complete(error instanceof Error ? error.message : String(error))
+            return
+          }
+          const late = settings.lateCommit(error)
+          if (late) {
+            send({ type: "PENDING" })
+            if (await late) {
+              complete()
+              return
+            }
+          }
+          if (prop("isActive")?.() !== false)
+            send({ type: "FAILED", confirmationId, error })
+        }
         // Preset recovery persists through the same settings queue, with its
         // own rules for protected globals and initially inactive controls.
         const save = prop("save")
         if (save) {
           try {
             await save(launchOptions, environmentVariableMerges)
-            if (prop("isActive")?.() !== false) send({ type: "IMPORTED" })
+            complete()
           } catch (error) {
-            if (prop("isActive")?.() !== false) send({ type: "FAILED", error })
+            await handleError(error)
           }
           return
         }
-        const reviewed = resolveImportDefaults(
-          context.get("existing"),
-          launchOptions,
-        ).options
         // Await this write even if a store listener queues another edit.
         const actions = createLaunchOptionActions(async (recipe) => {
           try {
@@ -225,16 +276,16 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
               )
               if (
                 reviewed.some(
-                  (item) => !item.enableGlobally && globals.has(item.id),
+                  (item) => !!item.enableGlobally !== globals.has(item.id),
                 )
               )
                 throw new Error(
                   "Global launch options changed. Review the recipe again.",
                 )
             })
-            send({ type: "IMPORTED" })
+            complete()
           } catch (error) {
-            send({ type: "FAILED", error })
+            await handleError(error)
           }
         })
         actions.batchCreateLaunchOptions(
@@ -250,6 +301,22 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
               ? event.error.message
               : String(event.error),
           )
+        if (event.type === "PENDING") {
+          prop("onNotify")?.({
+            tone: "info",
+            title: "Recipe save still pending",
+            body: "You can dismiss this review. The save may still finish.",
+          })
+          return
+        }
+        if (event.type === "IMPORTED" && event.warning) {
+          prop("onNotify")?.({
+            tone: "error",
+            title: "Recipe import warning",
+            body: event.warning,
+          })
+          return
+        }
         prop("onNotify")?.(
           event.type === "FAILED"
             ? {

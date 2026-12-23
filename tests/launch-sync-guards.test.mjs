@@ -3,6 +3,110 @@ import { test } from "node:test"
 import { setImmediate as flush } from "node:timers/promises"
 import { appId, profileKey, setup } from "./core-fixture.mjs"
 
+for (const reset of [true, false]) {
+  test(`fallback ${reset ? "Reset" : "Revert"} refuses stale commands, scope and identity`, async (t) => {
+    const { store, settings, sync, events, preferences } = setup(t)
+    preferences.setState((p) => {
+      p.autoManageByScope.games = false
+    })
+    await settings.load()
+    if (!reset) {
+      settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+      await settings.flush()
+    }
+    events.length = 0
+    store.command = "launcher"
+    const snapshot = store.snapshot()
+    const restore = reset ? sync.resetToEmpty : sync.revertToOriginal
+    store.command = "--later"
+    await assert.rejects(restore(snapshot), /changed/)
+    assert.equal(store.command, "--later")
+    store.command = "launcher"
+    for (const change of [
+      { appId: "another" },
+      { profileKey: "another" },
+      { autoManageScopeId: "other" },
+      { isAuthoritative: false },
+    ]) {
+      store.subscribeApp = (_, notify) => {
+        notify({ ...snapshot, ...change })
+        return () => {}
+      }
+      await assert.rejects(restore(snapshot), /changed/)
+    }
+    store.subscribeApp = (_, notify) => {
+      preferences.setState((p) => {
+        p.autoManageByScope.games = true
+      })
+      notify(snapshot)
+      return () => {}
+    }
+    await assert.rejects(restore(snapshot), /changed/)
+    assert.deepEqual(events, [])
+    assert.equal(
+      settings.actions.getAppOriginalLaunchOptions(profileKey),
+      reset ? "" : "--saved",
+    )
+  })
+}
+
+test("an original edited while startup holds Apply survives queue release", async (t) => {
+  const { settings, sync, platform, events } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  sync.deferApplyUntil(gate.promise)
+  const applying = sync.autoApplyIfEligible(appId)
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--typed")
+  await settings.flush()
+  gate.resolve()
+  await applying
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--typed",
+  )
+  assert.deepEqual(events, ["save"])
+})
+
+for (const ready of [true, false]) {
+  test(`automatic Apply preserves a confirmed original edited while checking readiness (${ready})`, async (t) => {
+    const { store, settings, sync, platform, events } = setup(t)
+    const gate = Promise.withResolvers()
+    store.isLauncherReady = () => gate.promise
+    const applying = sync.autoApplyIfEligible(appId)
+    await flush()
+    settings.actions.setAppOriginalLaunchOptions(profileKey, "--typed")
+    await settings.flush()
+    gate.resolve(ready)
+    await applying
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      "--typed",
+    )
+    assert.deepEqual(events, ["save"])
+    assert.equal(store.command, "--custom")
+  })
+}
+
+test("a missing launcher cannot capture an obsolete command after a readiness delay", async (t) => {
+  const { store, settings, sync, platform, events } = setup(t)
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+  await settings.flush()
+  const gate = Promise.withResolvers()
+  store.isLauncherReady = () => gate.promise
+  const applying = sync.autoApplyIfEligible(appId)
+  await flush()
+  store.command = "--edited"
+  gate.resolve(false)
+  await applying
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--saved",
+  )
+  assert.deepEqual(events, ["save"])
+  assert.equal(store.command, "--edited")
+})
+
 test("an opted-out profile or scope still reports the authoritative post-save command", async (t) => {
   const { settings, store, sync, preferences, events } = setup(t)
   await settings.load()

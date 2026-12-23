@@ -57,7 +57,7 @@ export function LaunchOptionList({
   onEdit: (id: string) => void
 }) {
   return items.map((row) => {
-    const { launchOption, choices, selectedId } = row
+    const { launchOption, choices, selectedId, actionTargetId } = row
     const { valueId, id } = launchOption
     const focusId = valueId ? `value-id:${valueId}` : `launch-option:${id}`
     return (
@@ -95,6 +95,7 @@ export function LaunchOptionList({
                       "\u00A0\u00A0",
                   }))}
                   selectedOption={selectedId}
+                  strDefaultLabel="None"
                   onChange={(option: SingleDropdownOption) => {
                     onFocusTarget(focusId)
                     api.selectValueId(valueId, option.data)
@@ -113,9 +114,9 @@ export function LaunchOptionList({
           </LaunchOptionControl>
           <LaunchOptionControl control="actions">
             <LaunchOptionActionButton
-              onEdit={() => onEdit(selectedId)}
-              onDuplicate={() => api.duplicateOption(selectedId)}
-              onDelete={() => api.requestDeleteOption(selectedId)}
+              onEdit={() => onEdit(actionTargetId)}
+              onDuplicate={() => api.duplicateOption(actionTargetId)}
+              onDelete={() => api.requestDeleteOption(actionTargetId)}
             />
           </LaunchOptionControl>
         </LaunchOptionControls>

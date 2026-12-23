@@ -188,9 +188,15 @@ test("the acknowledgement deadline starts at the Steam setter and stays bounded"
     "",
     info.COMMAND,
     () => true,
+    "steam",
   )
   t.mock.timers.tick(4950)
   deliver({ strLaunchOptions: "" })
+  // Matching text from another scope is not an acknowledgement.
+  deliver({
+    strShortcutExe: "/bin/game",
+    strShortcutLaunchOptions: info.COMMAND,
+  })
   t.mock.timers.tick(4999)
   await flush()
   assert.equal(closed, false)

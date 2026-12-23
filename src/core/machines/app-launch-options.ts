@@ -258,7 +258,11 @@ function optionLists(inputs: Service<Schema>) {
             ),
           choices,
           selectedOption,
-          selectedId: selectedOption?.id ?? choices[0]?.id ?? launchOption.id,
+          // A selection on another tab (or no selection) leaves this picker
+          // empty. The menu still needs a visible definition to act on.
+          selectedId: valueId ? selectedOption?.id : launchOption.id,
+          actionTargetId:
+            selectedOption?.id ?? choices[0]?.id ?? launchOption.id,
         },
       ]
     })

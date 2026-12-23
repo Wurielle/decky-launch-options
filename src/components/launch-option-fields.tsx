@@ -46,7 +46,9 @@ function confirmationDialog(pending: EditorApi["pendingConfirmation"]) {
     description:
       count !== null
         ? `Do you want to remove ${count} launch option${count === 1 ? "" : "s"}?`
-        : `Do you want to remove the "${pending.name}" launch option?`,
+        : pending.type === "deleteValue"
+          ? `Do you want to remove the "${pending.name}" dropdown value?`
+          : `Do you want to remove the "${pending.name}" launch option?`,
     okText: "Confirm",
     cancelText: "Cancel",
   }

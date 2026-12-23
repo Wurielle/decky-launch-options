@@ -691,6 +691,10 @@ test("Set cannot reuse a pre-save command when the shortcut is unreadable", asyn
 
 test("Set rechecks Steam if the launcher is missing and a save overlaps an edit", async () => {
   withApiOptions()
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "--saved",
+  }
   fixture.hasScript = false
   fixture.live = "--before"
   const save = fixture.platform.saveSettings
@@ -703,6 +707,48 @@ test("Set rechecks Steam if the launcher is missing and a save overlaps an edit"
   assert.equal(result.ok, true)
   assert.equal(result.managed, true)
   assert.equal((await request(getEvent, { appid: 620 })).managed, true)
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--saved")
+})
+
+test("Get reads the live command after delayed launcher metadata", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  fixture.infoRequest = () => {
+    started.resolve()
+    return gate.promise
+  }
+  const getting = request(getEvent, { appid: 620 })
+  await started.promise
+  fixture.live = "--edited"
+  gate.resolve(info)
+  const result = await getting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set preserves an original edited while launcher readiness is pending", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  fixture.store.isLauncherReady = () => {
+    started.resolve()
+    return gate.promise
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await started.promise
+  const { settingsService } = fixture.services
+  settingsService.actions.setAppOriginalLaunchOptions("620", "--typed")
+  await settingsService.flush()
+  gate.resolve(true)
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--typed")
   assert.deepEqual(fixture.writes, [])
 })
 
@@ -928,6 +974,27 @@ test("a per-app opt-out also wins during the final comparison", async () => {
   assert.deepEqual(fixture.writes, [])
 })
 
+for (const shortcut of [true, false]) {
+  test(`Set refuses an equal command reclassified as ${shortcut ? "a shortcut" : "a Steam app"} at the setter`, async () => {
+    withApiOptions()
+    fixture.live = fixture.shortcutRead = "--before"
+    fixture.nonSteam = !shortcut
+    fixture.prefs.autoManageByScope[shortcut ? "steam-non-steam" : "steam"] =
+      false
+    const register = SteamClient.Apps.RegisterForAppDetails
+    let reads = 0
+    SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+      if (++reads === 3) fixture.nonSteam = shortcut
+      return register(id, callback)
+    }
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.ok, true)
+    assert.equal(result.managed, false)
+    assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "")
+    assert.deepEqual(fixture.writes, [])
+  })
+}
+
 test("Set reports the unmanaged edit that prevented a conditional write", async () => {
   withApiOptions()
   fixture.live = info.COMMAND
@@ -991,6 +1058,14 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
     originalLaunchOptions: "--original",
   }
   for (const wrapper of [
+    `bash -c 'echo "#"; exec "$@"' -- ~/.dlo/run %command%`,
+    `bash -c 'echo ready # preparation\nexec "$@"' -- ~/.dlo/run %command%`,
+    `bash -c 'echo status#1 && exec "$@"' -- ~/.dlo/run %command%`,
+    `bash -c 'exec "$@" -- ~/.dlo/run %command%' -- gamescope -f`,
+    `bash -c 'exec "$@" ~/.dlo/run %command%' -- mangohud`,
+    `bash -c 'exec "$@" ~/.dlo/run %command%' -- env`,
+    `bash -c 'exec "$@" /home/deck/.dlo/run %command%' -- mangohud`,
+    `/usr/bin/time -f "%e seconds" -o output nice --adjustment=3 ~/.dlo/run %command%`,
     `bash -c 'exec "$@"' -- ~/.dlo/run %command%`,
     `bash -c 'exec "$@"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'printf "ready"; exec "\${@}"' label sh -c 'exec "$@"' -- mangohud ~/.dlo/run %command%`,
@@ -1033,6 +1108,76 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   assert.deepEqual(fixture.writes, [])
 })
 
+test("Set never backs up a forwarding script with an appended launcher as the original", async () => {
+  withApiOptions()
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "--saved",
+  }
+  const backups = []
+  fixture.platform.saveBackup = async (_, command) => backups.push(command)
+  for (const wrapper of [
+    `bash -c 'exec "$@" -- ~/.dlo/run %command%' -- gamescope -f`,
+    `bash -c 'exec "\${@}" ~/.dlo/run %command%' -- mangohud`,
+    `bash -c 'exec "$@" ~/.dlo/run "$0"' %command%`,
+    `bash -c 'exec "$@" ~/.dlo/run %command%' -- custom-wrapper`,
+  ]) {
+    fixture.live = wrapper
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.ok, true)
+    assert.equal(fixture.live, wrapper)
+    assert.equal(
+      fixture.settings.profiles[620].originalLaunchOptions,
+      "--saved",
+    )
+  }
+  assert.deepEqual(backups, [])
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("commented forwarding and time option data cannot authorize a dismount write", async () => {
+  withApiOptions()
+  fixture.prefs.autoManageByScope.steam = false
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  for (const command of [
+    `bash -c 'echo "$@" # && exec "$@"' -- ~/.dlo/run %command%`,
+    `bash -c 'printf "%s" "$@" # debug only && exec "$@"' -- ~/.dlo/run %command%`,
+    `echo ok # ; ~/.dlo/run %command%`,
+    `/usr/bin/time -f ~/.dlo/run %command%`,
+    `/usr/bin/time -o ~/.dlo/run echo %command%`,
+  ]) {
+    fixture.live = command
+    assert.equal((await request(getEvent, { appid: 620 })).managed, false)
+    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(fixture.live, command)
+  }
+  assert.deepEqual(fixture.writes, [])
+})
+
+for (const prefix of ["/usr/bin/time -p", "nice -n 5"]) {
+  test(`${prefix} survives Set and reload and restores the original if the launcher disappears`, async () => {
+    withApiOptions()
+    const profile = { state: {}, originalLaunchOptions: "--saved" }
+    fixture.settings.profiles[620] = profile
+    const wrapper = `${prefix} ${info.COMMAND}`
+    fixture.live = wrapper
+    assert.equal((await request(getEvent, { appid: 620 })).managed, true)
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.managed, true)
+    const restored = await restoreAppLaunchOptions(620, profile, info)
+    await applyProfileLaunchOptions(
+      620,
+      profile,
+      info,
+      { steam: false },
+      restored,
+    )
+    fixture.hasScript = false
+    await actions.autoApplyIfEligible("620")
+    assert.deepEqual(fixture.writes, ["--saved", wrapper, "--saved"])
+  })
+}
+
 test("a forwarded launcher can be unloaded, resumed and recovered if missing", async () => {
   const wrapper = `bash -c 'exec "$@"' -- ~/.dlo/run %command%`
   const profile = { state: {}, originalLaunchOptions: "--saved" }
@@ -1055,6 +1200,10 @@ test("unknown inline wrappers and expansions cannot authorize capture, startup o
   fixture.settings.profiles[1] = profile
   fixture.release()
   for (const wrapper of [
+    `bash -c 'exec "$@" ~/.dlo/run %command%' -- custom-wrapper`,
+    `bash -c 'exec "$@" ~/.dlo/run "$0"' %command%`,
+    `/usr/bin/time --unknown ~/.dlo/run %command%`,
+    `nice -n invalid ~/.dlo/run %command%`,
     `bash -c 'exec /opt/custom-wrapper ~/.dlo/run "$@"' -- %command%`,
     `bash -e -c 'exec "$@"' ~/.dlo/run %command%`,
     `bash -c 'exec "\${@:1}"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
@@ -1090,6 +1239,7 @@ test("path mentions and lookalike executables are not managed commands", async (
     'echo "/home/deck/.dlo/run" && %command%',
     "env echo ~/.dlo/run %command%",
     `bash -c 'exec "$@"' -- echo ~/.dlo/run %command%`,
+    `bash -c 'exec "$@" ~/.dlo/run %command%' -- echo`,
     `bash -c 'exec "$@"' -- bash -c 'printf "%s" ~/.dlo/run; exec "$@"' -- %command%`,
     `bash -c 'printf "%s" "$@"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b echo' ~/.dlo/run %command%`,

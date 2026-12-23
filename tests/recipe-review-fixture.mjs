@@ -75,6 +75,8 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
       load: async () => globalThis.__dloRecipeFixture.settings,
       store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
       persisted: () => globalThis.__dloRecipeFixture.settings,
+      committedSettings: () => undefined,
+      lateCommit: () => undefined,
       update: mutate => globalThis.__dloRecipeFixture.update(mutate),
     };
   `),

@@ -29,11 +29,17 @@ interface BackupsSchema {
     backups: Backup[]
     pendingId: string | null
     confirmationId: number
+    restoreId: number
   }
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
     | { type: "RESTORE"; backupId: string }
-    | { type: "RESTORE_FINISHED"; notification: Notification }
+    | {
+        type: "RESTORE_FINISHED"
+        notification: Notification
+        restored: boolean
+      }
+    | { type: "LATE_RESTORE"; restoreId: number; notification: Notification }
     | { type: "COPY"; backupId: string }
     | { type: "REQUEST_DELETE"; backupId: string }
     | ConfirmationEvent
@@ -62,6 +68,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
   initialState: () => "loading",
   context: ({ bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
+    restoreId: bindable(() => ({ defaultValue: 0, sync: true })),
     backups: bindable<Backup[]>(() => ({ defaultValue: [] })),
     pendingId: bindable<string | null>(() => ({ defaultValue: null })),
   }),
@@ -90,6 +97,11 @@ export const backupsMachine = createMachine<BackupsSchema>({
     ready: {
       entry: ["clear"],
       on: {
+        LATE_RESTORE: {
+          guard: ({ context, event }) =>
+            event.restoreId === context.get("restoreId"),
+          actions: ["finishRestore"],
+        },
         RESTORE: {
           guard: "hasBackup",
           target: "restoring",
@@ -121,13 +133,29 @@ export const backupsMachine = createMachine<BackupsSchema>({
   },
   implementations: {
     guards: {
-      hasBackup: ({ context, event, prop }) =>
-        prop("capabilities").backups &&
-        (event.type !== "RESTORE" ||
-          prop("capabilities").originalLaunchOptions) &&
-        (event.type !== "COPY" || prop("capabilities").copyCommand) &&
-        "backupId" in event &&
-        context.get("backups").some((backup) => backup.id === event.backupId),
+      hasBackup: ({ context, event, prop }) => {
+        const capabilities = prop("capabilities")
+        if (
+          !capabilities.backups ||
+          (event.type === "RESTORE" && !capabilities.originalLaunchOptions) ||
+          (event.type === "COPY" && !capabilities.copyCommand) ||
+          !("backupId" in event)
+        )
+          return false
+        // A queued action can run before BACKUPS_UPDATED has retired a row.
+        const settings = prop("settings")
+        const { queryKey } = settings.backupsQuery(prop("profileKey"))
+        const current = settings.queryClient.getQueryData<Backup[]>(queryKey)
+        const row = context
+          .get("backups")
+          .find((item) => item.id === event.backupId)
+        return (
+          !!row &&
+          !!current?.some(
+            (item) => item.id === row.id && item.command === row.command,
+          )
+        )
+      },
     },
     effects: {
       observeBackups({ prop, send }) {
@@ -194,36 +222,68 @@ export const backupsMachine = createMachine<BackupsSchema>({
           .find((item) => item.id === event.backupId)
         if (!backup) return
         const { command } = backup
-        const notify = (notification: Notification) =>
-          send({
-            type: event.type === "RESTORE" ? "RESTORE_FINISHED" : "NOTIFY",
-            notification,
-          })
         const body = command || "(empty)"
         if (event.type === "RESTORE") {
           const settings = prop("settings")
+          const restoreId = context.get("restoreId") + 1
+          context.set("restoreId", restoreId)
+          const success = {
+            tone: "success",
+            title: "Backup restored",
+            body,
+          } as const
           const actions = createProfileActions(
             () => settings.store.state,
             async (recipe) => {
               try {
                 await settings.update(recipe)
-                notify({ tone: "success", title: "Backup restored", body })
+                send({
+                  type: "RESTORE_FINISHED",
+                  notification: success,
+                  restored: true,
+                })
               } catch (error) {
-                notify(failure("Restore failed", error))
+                const restored = !!settings.committedSettings(error)
+                const late = settings.lateCommit(error)
+                send({
+                  type: "RESTORE_FINISHED",
+                  restored,
+                  notification: failure(
+                    restored
+                      ? "Backup restored with a save warning"
+                      : late
+                        ? "Backup restore unconfirmed"
+                        : "Restore failed",
+                    error,
+                  ),
+                })
+                if (late && (await late))
+                  send({
+                    type: "LATE_RESTORE",
+                    restoreId,
+                    notification: success,
+                  })
               }
             },
           )
           actions.setAppOriginalLaunchOptions(prop("profileKey"), command)
           return
         }
-        notify(
-          await copyCommand(prop("platform"), prop("capabilities"), command),
-        )
+        send({
+          type: "NOTIFY",
+          notification: await copyCommand(
+            prop("platform"),
+            prop("capabilities"),
+            command,
+          ),
+        })
       },
       finishRestore({ prop, event }) {
-        if (event.type !== "RESTORE_FINISHED") return
+        if (event.type !== "RESTORE_FINISHED" && event.type !== "LATE_RESTORE")
+          return
         prop("onNotify")?.(event.notification)
-        if (event.notification.tone === "success") prop("onRestored")?.()
+        if (event.type === "LATE_RESTORE" || event.restored)
+          prop("onRestored")?.()
       },
       async deleteBackup({ prop, context, send }) {
         const id = context.get("pendingId")

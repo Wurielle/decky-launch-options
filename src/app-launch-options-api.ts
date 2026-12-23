@@ -123,14 +123,13 @@ async function handleAppRequest(
     return fail("state must map launch option ids to true or false")
   if (!launchOptionsLifecycle.active)
     return fail("Decky Launch Options is unloading")
-  // Steam answers an unknown appid with empty details: refuse it before
-  // anything is saved for it.
   const profileKey = storeAdapter.toProfileKey(String(appid))
-  const current = await readAppLaunchOptions(appid)
-  if (current === undefined) return fail(`unknown app ${appid}`)
-
   const info = await platformAdapter.getInfo()
   let settings = await settingsService.load()
+  // Get must observe Steam after the potentially slow metadata and settings
+  // reads. Set still verifies the app before saving anything for it.
+  const current = await readAppLaunchOptions(appid)
+  if (current === undefined) return fail(`unknown app ${appid}`)
   let command = current
 
   const activeOptions = () =>

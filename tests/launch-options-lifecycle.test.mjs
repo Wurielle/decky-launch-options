@@ -631,3 +631,78 @@ for (const change of ["scope", "profile", "original"]) {
     assert.equal(current, "")
   })
 }
+
+for (const timedOut of [false, true]) {
+  test(`fresh Decky bundles fence an old host write across reload (timeout=${timedOut})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const stores = compile(new URL("../src/stores.ts", import.meta.url))
+    const gate = Promise.withResolvers()
+    let file = null
+    const calls = []
+    async function bundle(id) {
+      // Load distinct module state and adapter objects. Only window and the
+      // host's storage survive a real Decky reload.
+      const modules = {
+        "./adapters/decky": {
+          storeAdapter: { autoManageScopes: [] },
+          platformAdapter: {
+            loadSettings: async () => structuredClone(file),
+            async saveSettings(data) {
+              calls.push(id)
+              if (id === "old") await gate.promise
+              file = structuredClone(data)
+            },
+          },
+        },
+        "./core/settings-service": await import(
+          `../src/core/settings-service.ts?bundle=${id}-${timedOut}`
+        ),
+        "./core/preferences-store": { createPreferencesStore: () => ({}) },
+        "./core/launch-options-sync-service": {
+          createLaunchOptionsSyncService: () => ({}),
+        },
+        "./queries/preset-persistence": { createPresetPersistence: () => ({}) },
+      }
+      const exports = {}
+      vm.runInNewContext(`(function(exports, require){${stores}\n})`, {
+        window,
+        console,
+      })(exports, (name) => modules[name])
+      t.after(() => exports.settingsService.dispose())
+      return exports.settingsService
+    }
+
+    const old = await bundle("old")
+    await old.load()
+    old.actions.setAppOriginalLaunchOptions("7", "old")
+    const first = timedOut
+      ? assert.rejects(old.flush(), /timed out/)
+      : old.flush()
+    await flush()
+    if (timedOut) {
+      t.mock.timers.tick(5000)
+      await first
+    }
+    old.dispose()
+    const replacement = await bundle("new")
+    const opening = replacement.load()
+    await flush()
+    assert.equal(replacement.persisted(), undefined)
+    assert.deepEqual(calls, ["old"])
+    if (timedOut) {
+      const blocked = assert.rejects(opening, /timed out/)
+      t.mock.timers.tick(5000)
+      await blocked
+    }
+    gate.resolve()
+    await first
+    await flush()
+    const loaded = await (timedOut ? replacement.load() : opening)
+    assert.equal(loaded.profiles[7].originalLaunchOptions, "old")
+    replacement.actions.setAppOverrideCommand("7", "new")
+    await replacement.flush()
+    assert.equal(file.profiles[7].originalLaunchOptions, "old")
+    assert.equal(file.profiles[7].overrideCommand, "new")
+    assert.deepEqual(calls, ["old", "new"])
+  })
+}

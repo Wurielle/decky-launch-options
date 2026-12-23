@@ -24,11 +24,25 @@ export function resolveImportDefaults(
   const globalIds = new Set(
     existing.filter((item) => item.enableGlobally).map((item) => item.id),
   )
-  const preservedGlobalIdByValueId = new Map(
-    incoming
-      .filter((item) => item.valueId && globalIds.has(item.id))
-      .map((item) => [item.valueId, item.id]),
-  )
+  const destinations = new Map(incoming.map((item) => [item.id, item.valueId]))
+  const touched = new Set(destinations.values())
+  const preservedGlobalIdByValueId = new Map<string, string>()
+  function choose({ id, valueId }: LaunchOption) {
+    if (valueId && !preservedGlobalIdByValueId.has(valueId))
+      preservedGlobalIdByValueId.set(valueId, id)
+  }
+  // An omitted sibling still belongs to the dropdown. Prefer a retained
+  // selection, then a global moving into the group, then a recipe default.
+  for (const item of existing) {
+    if (
+      item.enableGlobally &&
+      touched.has(item.valueId) &&
+      (destinations.get(item.id) ?? item.valueId) === item.valueId
+    )
+      choose(item)
+  }
+  for (const item of incoming) if (globalIds.has(item.id)) choose(item)
+  for (const item of incoming) if (item.enableGlobally) choose(item)
   const options = incoming.map((item) => {
     const preserved = preservedGlobalIdByValueId.get(item.valueId)
     const enableGlobally = preserved
@@ -59,8 +73,17 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         })
       })
     },
-    swapLaunchOptions: (id: string, targetId: string) => {
+    swapLaunchOptions: (
+      id: string,
+      targetId: string,
+      reviewed: LaunchOption[],
+    ) => {
       setSettings((draft) => {
+        if (
+          !reviewed.some((item) => item.id === targetId) ||
+          !isEqual(launchOptionTargets(draft.launchOptions, id), reviewed)
+        )
+          throw new Error("The dropdown changed. Review it before reordering.")
         const index = draft.launchOptions.findIndex((item) => item.id === id)
         const targetIndex = draft.launchOptions.findIndex(
           (item) => item.id === targetId,
@@ -91,7 +114,19 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         // A failed optimistic deletion can restore the ID before replay.
         if (draft.launchOptions.some(({ id }) => id === nextLaunchOption.id))
           throw new Error("Launch option already exists")
-        draft.launchOptions.unshift(nextLaunchOption)
+        // Without an explicit default, the first sibling is selected. Keep
+        // that position for the original without changing any of its flags.
+        if (
+          source &&
+          !source.reviewed.some(
+            (item) => item.enableGlobally || item.fallbackValue,
+          )
+        ) {
+          const first = draft.launchOptions.findIndex(
+            (item) => item.valueId === nextLaunchOption.valueId,
+          )
+          draft.launchOptions.splice(first + 1, 0, nextLaunchOption)
+        } else draft.launchOptions.unshift(nextLaunchOption)
         normalizeFallbackValues(draft)
       })
     },
@@ -285,7 +320,10 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           throw new Error(
             "The dropdown value changed. Review it before deleting.",
           )
-        if (index !== -1) draft.launchOptions.splice(index, 1)
+        if (index !== -1) {
+          draft.launchOptions.splice(index, 1)
+          clearProfileState(draft, [id])
+        }
         normalizeFallbackValues(draft)
       })
     },

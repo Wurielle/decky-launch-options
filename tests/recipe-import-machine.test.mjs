@@ -401,6 +401,131 @@ test("a global choice restored during confirmation must be reviewed again", asyn
   assert.deepEqual(events, [])
 })
 
+for (const skip of [false, true]) {
+  const path = skip ? "skip review" : "regular review"
+  const approve = async (api) => {
+    if (skip) {
+      api().requestAddAllWithoutReview()
+      await settle()
+      api().confirm()
+    } else api().submit()
+    await settle()
+  }
+
+  test(
+    path + " rejects replay after a reviewed global promotion fails",
+    async (t) => {
+      const { api, settings, platform, events } = await start(t, {
+        launchOptions: [launchOptionFactory({ ...option, on: "--before" })],
+      })
+      const gate = Promise.withResolvers()
+      const save = platform.saveSettings
+      platform.saveSettings = () => {
+        platform.saveSettings = save
+        return gate.promise
+      }
+      const failed = assert.rejects(
+        settings.update((d) => {
+          d.launchOptions[0].enableGlobally = true
+        }),
+        /promotion/,
+      )
+      api().open(recipe)
+      await settle()
+      assert.equal(api().hasGlobalOptions, true)
+      await approve(api)
+      gate.reject(Error("promotion failed"))
+      await failed
+      await settle()
+      assert.equal(api().state, "reviewing")
+      assert.equal(api().hasGlobalOptions, false)
+      assert.equal(platform.data.launchOptions[0].on, "--before")
+      assert.deepEqual(events, [])
+      await approve(api)
+      assert.equal(api().state, "closed")
+      assert.equal(platform.data.launchOptions[0].on, option.on)
+    },
+  )
+
+  test(
+    path + " finishes once with a warning when the import was committed",
+    async (t) => {
+      const { settings, platform } = setup(t)
+      await settings.load()
+      const notices = [],
+        callbacks = []
+      const { api } = startMachine(t, recipeImportMachine, connect, {
+        settings,
+        initialRecipe: [{ ...option, enableGlobally: true }],
+        onSubmit: () => callbacks.push("submitted"),
+        onCancel: () => callbacks.push("cancelled"),
+        onNotify: (n) => notices.push(n),
+      })
+      platform.saveSettings = async (d) => {
+        platform.data = structuredClone(d)
+        throw Error("durability failed")
+      }
+      await approve(api)
+      assert.equal(api().state, "closed")
+      api().cancel()
+      await settle()
+      assert.equal(platform.data.launchOptions[0].enableGlobally, true)
+      assert.deepEqual(callbacks, ["submitted"])
+      assert.equal(notices.length, 1)
+      assert.match(notices[0].title, /warning/i)
+      assert.match(notices[0].body, /durability failed/)
+    },
+  )
+}
+
+for (const outcome of ["success", "failure", "replacement"]) {
+  test(
+    "late recipe save reconciles only its own review: " + outcome,
+    async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { platform, settings } = setup(t)
+      await settings.load()
+      const callbacks = []
+      const { api } = startMachine(t, recipeImportMachine, connect, {
+        settings,
+        initialRecipe: recipe,
+        onSubmit: () => callbacks.push("submitted"),
+        onCancel: () => callbacks.push("cancelled"),
+      })
+      const gate = Promise.withResolvers()
+      platform.saveSettings = async (d) => {
+        await gate.promise
+        platform.data = structuredClone(d)
+      }
+      api().submit()
+      await settle()
+      t.mock.timers.tick(5000)
+      await settle()
+      assert.equal(api().canSubmit, false)
+      if (outcome === "replacement") {
+        api().cancel()
+        api().open([{ id: "replacement" }])
+        await settle()
+      }
+      if (outcome === "failure") gate.reject(Error("save failed"))
+      else gate.resolve()
+      await settle()
+      if (outcome === "success") {
+        assert.equal(api().state, "closed")
+        assert.deepEqual(callbacks, ["submitted"])
+        assert.equal(platform.data.launchOptions[0].id, option.id)
+      } else {
+        assert.equal(api().canSubmit, true)
+        assert.deepEqual(callbacks, outcome === "failure" ? [] : ["cancelled"])
+        assert.equal(
+          api().launchOptions[0].id,
+          outcome === "failure" ? option.id : "replacement",
+        )
+      }
+    },
+  )
+}
+
 test("a later edit queued by a settings listener cannot mask an import failure", async (t) => {
   const { api, settings, platform, notifications } = await start(t)
   const save = platform.saveSettings
