@@ -1,4 +1,4 @@
-# Two-game regression suite
+# Steam games and non-Steam shortcut regression suite
 
 Run from the repository root with Node 24, the installed pnpm dependencies and Python 3. The full suite also uses Git, Bash and `python3` on PATH. On Windows, put Git Bash on PATH and set `$env:PYTHONUTF8 = "1"` for the changelog fixtures. The focused run accepts `PYTHON` as a Python executable path.
 
@@ -10,6 +10,10 @@ pnpm test:e2e
 The first command includes the second suite. Both are local. Neither connects to a Deck, changes Steam options or starts a game. The two-game tests drive the production app, recipe, backup and editor machines with in-memory Steam fields and persistence. They pass serialized settings to the existing Python launcher in a child process that only resolves the command and environment. The [device run](steam-deck.md) separately checks the installed build, controller, real Steam writes, launcher and title menus.
 
 ## What to check after a change
+
+- `shortcut.test.mjs` uses the real Steam adapter with simulated callbacks and a synthetic high-bit app ID. Check that Steam-only automation ignores Google Chrome, non-Steam automation and manual Apply each capture one exact Original, Flatpak arguments survive resolution, and Revert restores the quoted string.
+- `launch-options-mutations.test.mjs` and `adapters.test.mjs` guard stale Revert acknowledgements and executable Bash expansions. These checks use inert strings and simulated replies.
+- With-store tests cover recovery across chained and swapped dropdown names, conversions from standalone toggles, Off markers, reimport and untouched profiles. Verify commands before applying a preset and after reload.
 
 | Area                              | Automated coverage                                                                                                                                                                                                                                                                                 |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

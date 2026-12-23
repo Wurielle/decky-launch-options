@@ -23,7 +23,7 @@ import { portal, hollow, marker, checkLaunch, stages } from "./launches.mjs"
 import handheld from "./handheld.json" with { type: "json" }
 
 // Use the same serialized library as the launcher. Resolve only, never execute.
-export function resolveGame(data, id) {
+export function resolveGame(data, id, executable = "/fixture/game") {
   const result = spawnSync(
     process.env.PYTHON || "python3",
     [
@@ -32,12 +32,16 @@ export function resolveGame(data, id) {
       `
 import json, sys
 from run import get_final_args_details
-settings, appid = json.load(sys.stdin)
-sys.argv = ["run.py", "/fixture/game"]
+settings, appid, executable = json.load(sys.stdin)
+sys.argv = ["run.py", executable]
 print(json.dumps(get_final_args_details(settings, appid)))
 `,
     ],
-    { input: JSON.stringify([data, id]), encoding: "utf8", timeout: 10000 },
+    {
+      input: JSON.stringify([data, id, executable]),
+      encoding: "utf8",
+      timeout: 10000,
+    },
   )
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)

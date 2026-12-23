@@ -62,7 +62,14 @@ Repeat on a disposable copy of the test library so the remaining launch expectat
 - **Advanced.** Open the override file picker and cancel. Verify the field is unchanged. With both games closed, select Portal’s own executable if available. Check the displayed path, clear it and leave override disabled before pressing Play. Use an actual replacement executable only with a separately approved known-good test target. If a non-Steam shortcut already exists, confirm the independent automation switch leaves it untouched during Steam-only testing.
 - **Automation.** With automation off and no games running, use Portal Revert to restore the marker and Hollow Knight Reset to return to empty. Reset is expected only for a bare DLO command with no Original. Set Hollow Knight’s app-level automation opt-out. Enable Steam automation, revisit Portal and Hollow Knight, and inspect Steam Properties. Portal should regain one DLO launcher and retain its marker. Hollow Knight should stay empty. Disable automation before the final Revert. Verify Portal has the original marker and Hollow Knight has an empty field.
 
-## 5 · Leave the Deck as found
+## 5 · Google Chrome as a non-Steam shortcut
+
+1. Use an existing Google Chrome Flatpak shortcut. Record its own Steam ID, exact Target, Start In and quoted Launch Options before any changes. Verify that Chrome is closed and the live field agrees with the saved shortcut. Include its DLO profile and history in the private snapshot. If absent or unverifiable, record the check as blocked.
+2. With the shortcut unmanaged and only Steam automation enabled, visit Chrome. The field must remain byte-for-byte unchanged. Disable automation and manually Apply. Confirm that Original and the backup preserve the Flatpak arguments including `@@u` and `@@` in order. Never use a Steam game's ID for the shortcut.
+3. Use a disposable Chrome-only option with a unique temporary user data directory, first-run prompts disabled and an offline blank page. Keep all personal profile paths out of the fixture. Verify the resolved Flatpak invocation before starting. Launch from Steam, check the fresh AppID and argument order in the run log, verify the isolated browser window responds, then close it normally. Do not interact with personal tabs.
+4. Revert and compare the entire field, including quotes. With Steam automation off, enable only non-Steam automation for the candidate, revisit Chrome and confirm one managed field. Verify neither game changed. Disable automation, Revert, and verify both Steam and the saved shortcut. Restore all three apps and remove temporary browser data.
+
+## 6 · Leave the Deck as found
 
 Exit the games. With automation disabled, restore the original package, library, history, store configuration, override values and preferences using the protected snapshot and normal plugin lifecycle. Reconcile both Steam fields to the exact pre-test strings, including empties. Leave automation off through the final game launches to avoid changing restored fields. Verify both games' selections and Steam fields after reopening, no QA rows or merge rules remain, and the original managed apps are unchanged. Launch both once under the original configuration and confirm normal exit. If the restored configuration used an override, check its target before pressing Play. If a step fails, stop new launches and recover the baseline before resuming. Restore automation last, away from both game pages. Compare both fields, library, history, plugin, debug log and preferences to the snapshot before deleting the private test directory.
 
@@ -70,20 +77,21 @@ Exit the games. With automation disabled, restore the original package, library,
 
 For each managed launch, note the timestamp, AppID, relevant arguments and only the QA variable values. The launch passes when the choices match, the title menu responds to the controller, and exiting returns Steam to Play. Use **Pass**, **Fail**, **Blocked** or **Not run**. If the baseline intro never appears, use the presence and subsequent removal of `-novid` as evidence for that argument.
 
-| Checkpoint                           | Expected result                                                                                    | Actual / log time | Menu / exit | Result |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------- | ----------------- | ----------- | ------ |
-| Portal baseline                      | Starts with the original marker. Note intro behavior.                                              |                   |             |        |
-| Hollow Knight baseline               | Starts with an empty Steam field.                                                                  |                   |             |        |
-| Portal after setup                   | Original marker, intro skipped, overlay on, default quality, 60, CPU then GPU                      |                   |             |        |
-| Hollow Knight control                | Overlay off, default quality, 60 and standalone 30 marker. No Portal arguments.                    |                   |             |        |
-| Portal after correcting Quick Select | Default quality and 60 retained. No 30 marker.                                                     |                   |             |        |
-| Portal after rename and reload       | Low quality, 60, overlay off, GPU then CPU, no added intro flag                                    |                   |             |        |
-| Hollow Knight after reload           | Default quality, 60, overlay off, no sensors or 30 marker                                          |                   |             |        |
-| Separate detach and move             | Portal retains 60, Hollow Knight retains 90, old group stays off                                   |                   | —           |        |
-| Portal preset if available           | Only approved changes in addition to the prior profile                                             |                   |             |        |
-| Automation and recovery              | Portal reapplies once. Hollow Knight stays opted out. Revert and Reset restore the correct fields. |                   | —           |        |
-| Portal after cleanup                 | Original field and choices restored                                                                |                   |             |        |
-| Hollow Knight after cleanup          | Original field and choices restored                                                                |                   |             |        |
-| Final snapshot check                 | Previous plugin, history, preferences and all other managed fields intact. No test entries left.   |                   | —           |        |
+| Checkpoint                           | Expected result                                                                                                               | Actual / log time | Menu / exit | Result |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------- | ------ |
+| Portal baseline                      | Starts with the original marker. Note intro behavior.                                                                         |                   |             |        |
+| Hollow Knight baseline               | Starts with an empty Steam field.                                                                                             |                   |             |        |
+| Portal after setup                   | Original marker, intro skipped, overlay on, default quality, 60, CPU then GPU                                                 |                   |             |        |
+| Hollow Knight control                | Overlay off, default quality, 60 and standalone 30 marker. No Portal arguments.                                               |                   |             |        |
+| Portal after correcting Quick Select | Default quality and 60 retained. No 30 marker.                                                                                |                   |             |        |
+| Portal after rename and reload       | Low quality, 60, overlay off, GPU then CPU, no added intro flag                                                               |                   |             |        |
+| Hollow Knight after reload           | Default quality, 60, overlay off, no sensors or 30 marker                                                                     |                   |             |        |
+| Separate detach and move             | Portal retains 60, Hollow Knight retains 90, old group stays off                                                              |                   | —           |        |
+| Portal preset if available           | Only approved changes in addition to the prior profile                                                                        |                   |             |        |
+| Google Chrome shortcut               | Steam-only automation ignores Chrome. Apply preserves Flatpak arguments. Isolated window opens and Revert restores the field. |                   |             |        |
+| Automation and recovery              | Portal reapplies once. Hollow Knight stays opted out. Revert and Reset restore the correct fields.                            |                   | —           |        |
+| Portal after cleanup                 | Original field and choices restored                                                                                           |                   |             |        |
+| Hollow Knight after cleanup          | Original field and choices restored                                                                                           |                   |             |        |
+| Final snapshot check                 | Previous plugin, history, preferences and all other managed fields intact. No test entries left.                              |                   | —           |        |
 
 Record any failure with the last input, the expected and actual choices, and whether it persisted after reopening. Do not mark an unexercised integration as passed.

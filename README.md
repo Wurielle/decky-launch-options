@@ -633,7 +633,7 @@ to play games on regardless of your GPU.
 
 ## Development
 
-Run `pnpm test` for the regression suite or `pnpm test:e2e` for the two-game scenarios. See the [Portal and Hollow Knight test guide](tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
+Run `pnpm test` for the regression suite or `pnpm test:e2e` for the Portal, Hollow Knight and Google Chrome scenarios. See the [test guide](tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
 
 This project uses [just](https://github.com/casey/just) as an IDE-agnostic task runner.
 
