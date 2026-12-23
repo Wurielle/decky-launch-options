@@ -64,12 +64,47 @@ export function createValueIdEdit(source: Settings, ids: string[]) {
   ])
   function baseFor(settings: Settings) {
     const step = steps.get(settings.launchOptions)
-    return step?.profiles === settings.profiles ? step.base : undefined
+    if (!step) return settings
+    const { base, profiles } = step
+    if (profiles === settings.profiles) return base
+
+    // Keep intervening profile writes, undoing only this edit's temporary
+    // selection changes. Never undo a new choice on a participating value.
+    const keys = new Set([
+      ...Object.keys(profiles),
+      ...Object.keys(settings.profiles),
+    ])
+    const rebased = produce(settings.profiles, (draft) => {
+      for (const key of keys) {
+        const before = ownValue(base.profiles, key)?.state
+        const typed = ownValue(profiles, key)?.state
+        const current = ownValue(settings.profiles, key)?.state
+        const changed = (id: string) =>
+          ownValue(typed, id) !== ownValue(current, id)
+        if (typed !== current && ids.some(changed))
+          throw new Error("The dropdown changed. Review it before editing.")
+        if (before === typed) continue
+        const state = new Map(Object.entries(current ?? {}))
+        for (const id of new Set([
+          ...Object.keys(before ?? {}),
+          ...Object.keys(typed ?? {}),
+        ])) {
+          const value = ownValue(before, id)
+          if (value === ownValue(typed, id)) continue
+          if (changed(id))
+            throw new Error("The dropdown changed. Review it before editing.")
+          if (value === undefined) state.delete(id)
+          else state.set(id, value)
+        }
+        draft[key].state = Object.fromEntries(state)
+      }
+    })
+    return { ...base, profiles: rebased }
   }
   return {
     source,
     ids,
-    includes: (settings: Settings) => !!baseFor(settings),
+    includes: (settings: Settings) => steps.has(settings.launchOptions),
     apply(
       save: SetSettings,
       option: LaunchOption,
@@ -81,7 +116,7 @@ export function createValueIdEdit(source: Settings, ids: string[]) {
       return (recipe) =>
         save((draft) => {
           const current = original(draft)!
-          const base = baseFor(current) ?? current
+          const base = baseFor(current)
           reviewed ??= base
           if (
             base !== reviewed &&
@@ -157,17 +192,28 @@ function preserveOff(
   leaving: Set<string>,
   destinations?: Map<string, Destination>,
 ) {
-  const selections: { key: string; valueId: string; selected: string }[] = []
+  const selections: {
+    key: string
+    valueId: string
+    selected: string
+    id: string
+  }[] = []
   const groups = new Map<string, LaunchOption[]>()
+  const toggles: LaunchOption[][] = []
   const retained = new Set<string>()
   for (const option of draft.launchOptions) {
-    if (!option.valueId) continue
+    // A standalone Off marker belongs to this toggle alone. Treat it as a
+    // single departing value when it joins an existing dropdown.
+    if (!option.valueId) {
+      if (destinations?.get(option.id)?.valueId) toggles.push([option])
+      continue
+    }
     if (leaving.has(option.id)) groups.set(option.valueId, [])
     else retained.add(option.valueId)
   }
   for (const option of draft.launchOptions)
     groups.get(option.valueId)?.push(option)
-  for (const siblings of groups.values()) {
+  for (const siblings of [...groups.values(), ...toggles]) {
     const survivor = siblings.find((item) => !leaving.has(item.id))
     // Keep Off through a whole-group rename. A merge into an existing
     // dropdown must instead respect that destination's own selection.
@@ -184,19 +230,23 @@ function preserveOff(
     })
     if (!departing.length && !detached.length) continue
     for (const [key, profile] of Object.entries(draft.profiles)) {
-      if (siblings.some((item) => ownValue(profile.state, item.id) === true))
-        continue
       if (
-        detached.length &&
-        siblings.some((item) => ownValue(profile.state, item.id) === false)
-      ) {
-        for (const item of detached)
-          if (ownValue(profile.state, item.id) !== false)
-            profile.state = { ...profile.state, [item.id]: false }
-      }
-      const moved = departing.filter(
-        (item) => ownValue(profile.state, item.id) === false,
+        siblings.some((item) => ownValue(profile.state, item.id) === true) ||
+        !siblings.some((item) => ownValue(profile.state, item.id) === false)
       )
+        continue
+      for (const item of detached)
+        if (ownValue(profile.state, item.id) !== false)
+          profile.state = { ...profile.state, [item.id]: false }
+      const moved = departing.filter((item) => {
+        const next = destinations?.get(item.id)
+        // Moving the global directly must honor the same opt-out as
+        // detaching it first, even when a sibling carries the marker.
+        return (
+          ownValue(profile.state, item.id) === false ||
+          (next?.enableGlobally && retained.has(next.valueId))
+        )
+      })
       if (!moved.length) continue
       if (
         survivor &&
@@ -213,17 +263,25 @@ function preserveOff(
         if (!valueId) continue
         const selected = getSelectedValueIdLaunchOptionId(draft, key, valueId)
         if (selected && !leaving.has(selected))
-          selections.push({ key, valueId, selected })
+          selections.push({ key, valueId, selected, id: item.id })
       }
     }
   }
   // An incoming first sibling could silently replace an implicit selection.
   // Preserve it only for affected apps, without reordering other users' lists.
   return () => {
-    for (const { key, valueId, selected } of selections) {
+    for (const { key, valueId, selected, id } of selections) {
       const current = getSelectedValueIdLaunchOptionId(draft, key, valueId)
       const profile = draft.profiles[key]
+      // Keep the opt-out if this global is detached again. The explicit
+      // destination choice takes precedence while they share a dropdown.
       if (
+        draft.launchOptions.some(
+          (item) => item.id === id && item.enableGlobally,
+        )
+      )
+        profile.state = { ...profile.state, [id]: false, [selected]: true }
+      else if (
         current &&
         leaving.has(current) &&
         ownValue(profile.state, current) !== true
