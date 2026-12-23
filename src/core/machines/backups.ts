@@ -263,6 +263,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
               try {
                 await settings.update(recipe)
               } catch (error) {
+                if (!settings.isActive()) return
                 const restored = !!settings.committedSettings(error)
                 const late = settings.lateCommit(error)
                 send({ type: "RESTORE_FINISHED", restored })
@@ -276,12 +277,30 @@ export const backupsMachine = createMachine<BackupsSchema>({
                     error,
                   ),
                 )
-                if (late && (await late)) {
-                  notify?.(success)
+                if (late) {
+                  const saved = await late
+                  if (!settings.isActive()) return
+                  if (!saved) {
+                    notify?.({
+                      tone: "error",
+                      title: "Restore failed",
+                      body: "The restored command was not saved. Check the current Original before retrying.",
+                    })
+                    return
+                  }
+                  const warning = settings.lateWarning(error)
+                  notify?.(
+                    warning
+                      ? failure("Backup restored with a save warning", warning)
+                      : success,
+                  )
                   send({ type: "LATE_RESTORE", restoreId })
                 }
                 return
               }
+              // A retired bundle can't verify a replacement owner's repair.
+              // Closing just the list leaves the service and its toasts live.
+              if (!settings.isActive()) return
               send({ type: "RESTORE_FINISHED", restored: true })
               notify?.(success)
             },

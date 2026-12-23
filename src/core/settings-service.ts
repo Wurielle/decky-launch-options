@@ -15,7 +15,7 @@ import { createEnvironmentVariableMergeActions } from "./settings/environment-va
 import { createLaunchOptionActions } from "./settings/launch-option-actions.ts"
 import { createProfileActions } from "./settings/profile-actions.ts"
 import type { SetSettings } from "./settings/types.ts"
-import { normalizeSettings } from "./utils/settings.ts"
+import { normalizeSettings, ownValue } from "./utils/settings.ts"
 
 const settingsKey = ["settings"] as const
 const backupsKey = (profileKey: string) => [
@@ -54,11 +54,13 @@ type IssuedWrite = {
   changes: Observations
   revision: number
   depth: number
+  failure?: Error
 }
 
 type BackupState = {
   deleting: Map<string, Set<{ id?: string }>>
   clearing: Map<string, Set<Promise<void>>>
+  adding?: Map<string, Set<Promise<void>>>
   owner?: {
     verifyDeletion(profileKey: string, backupId?: string): Promise<void>
     refreshAddition(profileKey: string): Promise<void>
@@ -130,6 +132,7 @@ export function createSettingsService(
   const fence: SettingsWriteFence = options.fence ?? fences.get(platform) ?? {}
   fences.set(platform, fence)
   const lateCommits = new WeakMap<Error, Promise<Settings | undefined>>()
+  const lateWarnings = new WeakMap<Error, string>()
   // Only one host write can be unconfirmed. Keep its completion alive across
   // transient verification failures, until we know the outcome or dismount.
   let finishLateCommit: ((actual?: Snapshot) => void) | undefined
@@ -147,7 +150,7 @@ export function createSettingsService(
   let originalWrite:
     | {
         before: Settings["profiles"]
-        submitted: Settings["profiles"]
+        submitted: Settings
         conflicts: Set<string>
       }
     | undefined
@@ -179,11 +182,21 @@ export function createSettingsService(
     )
     // Include validated reads that never reach the cache (a provider can
     // discover a replacement during a save). A later match cannot undo it.
-    if (owner && owner === originalWrite) {
-      for (const [id, profile] of Object.entries(owner.before)) {
+    if (
+      owner &&
+      owner === originalWrite &&
+      !isEqual(result.raw, owner.submitted)
+    ) {
+      const profiles = result.settings.profiles
+      // A replacement may introduce an Original for a previously absent
+      // profile. A read of our own submitted file isn't a replacement.
+      for (const id of new Set([
+        ...Object.keys(owner.before),
+        ...Object.keys(profiles),
+      ])) {
         if (
-          result.settings.profiles[id]?.originalLaunchOptions !==
-          profile?.originalLaunchOptions
+          ownValue(profiles, id)?.originalLaunchOptions !==
+          ownValue(owner.before, id)?.originalLaunchOptions
         )
           owner.conflicts.add(id)
       }
@@ -205,7 +218,7 @@ export function createSettingsService(
           typeof profile?.originalLaunchOptions === "string" &&
           !owner.conflicts.has(id) &&
           profile.originalLaunchOptions ===
-            owner.submitted[id]?.originalLaunchOptions &&
+            owner.submitted.profiles[id]?.originalLaunchOptions &&
           profile.originalLaunchOptions === latest[id]?.originalLaunchOptions,
       ),
     )
@@ -400,6 +413,37 @@ export function createSettingsService(
     }
   }
 
+  // An RPC can reject after replacing the file. A failed verification read
+  // therefore needs the same recovery evidence and completion as a timeout.
+  // Bind the result to this edit, even if a repair has since replaced issued.
+  function unconfirmedSave(error: unknown, submitted: Settings): never {
+    if (disposed || !issued) throw error
+    const record = issued
+    const reason = error instanceof Error ? error.message : String(error)
+    const unconfirmed = new Error(
+      `Settings save unconfirmed (${reason}). Refresh settings before retrying.`,
+    )
+    lateCommits.set(
+      unconfirmed,
+      new Promise((resolve) => {
+        finishLateCommit = (actual) => {
+          if (!actual || !isEqual(actual.raw, submitted))
+            return resolve(undefined)
+          // A verified file match doesn't undo a host durability failure.
+          if (!record.depth && record.failure)
+            lateWarnings.set(
+              unconfirmed,
+              new CommittedSaveError(record.failure, submitted).message,
+            )
+          resolve(actual.settings)
+        }
+      }),
+    )
+    fence.recovery = issued
+    startRecovery()
+    throw unconfirmed
+  }
+
   // The backend has no compare-and-swap or cancellation API. Never start a
   // second whole-file write while a timed-out request could still land.
   async function write(changes: Observations, depth = 0) {
@@ -414,26 +458,19 @@ export function createSettingsService(
     writing = true
     const revision = (fence.revision ?? 0) + 1
     fence.revision = revision
-    issued = { changes, depth, revision }
+    const record: IssuedWrite = { changes, depth, revision }
+    issued = record
     // A replacement owner must recheck this repair even if its RPC rejects
     // before writing, or the verification of a successful repair fails.
     if (depth && readOnly.state) fence.recovery = issued
-    fence.pending = request.catch(() => undefined)
+    fence.pending = request.catch((error) => {
+      record.failure = error instanceof Error ? error : new Error(String(error))
+    })
     try {
       await bounded(request, "Saving settings")
     } catch (error) {
       if (writing && !disposed) {
         fence.recovery = issued
-        if (!depth && error instanceof Error)
-          lateCommits.set(
-            error,
-            new Promise((resolve) => {
-              finishLateCommit = (actual) =>
-                resolve(
-                  isEqual(actual?.raw, settings) ? actual?.settings : undefined,
-                )
-            }),
-          )
         startRecovery()
       }
       throw error
@@ -522,7 +559,7 @@ export function createSettingsService(
     const changes: Observations = { before: current.raw, settings: next }
     originalWrite = {
       before: current.settings.profiles,
-      submitted: next.profiles,
+      submitted: next,
       conflicts: new Set(),
     }
     observations = changes
@@ -549,27 +586,21 @@ export function createSettingsService(
     } catch (error) {
       // main.py can raise on directory fsync *after* os.replace. Reconcile
       // from disk before replaying later edits or telling an API caller.
-      if (disposed) throw error
+      if (disposed || !issued) throw error
       const actual = await readCurrent(readOnly.state).catch(() => undefined)
-      if (!actual) throw error
+      // A timeout read can already match our submission while a displaced
+      // restore is still waiting for the host reply. Only recovery can decide.
+      if (!actual || readOnly.state) unconfirmedSave(error, next)
       if (!isEqual(actual.raw, next)) {
         if (!isEqual(actual.raw, current.raw)) return conflict(actual)
         throw error
       }
       committedError = new CommittedSaveError(error, next)
     }
-    if (!readOnly.state) {
-      const replacement = await checkForRestore(changes).catch((error) => {
-        // A failed post-write read is just as uncertain as a missing
-        // response. Keep the observation until a fresh check succeeds.
-        if (!disposed && !readOnly.state && issued) {
-          fence.recovery = issued
-          startRecovery()
-        }
-        throw error
-      })
-      if (replacement) return conflict(replacement)
-    }
+    const replacement = await checkForRestore(changes).catch((error) =>
+      unconfirmedSave(error, next),
+    )
+    if (replacement) return conflict(replacement)
     await publish({ raw: next, settings: next })
     if (committedError) throw committedError
     return next
@@ -692,6 +723,8 @@ export function createSettingsService(
     clearing: new Map(),
   })
   const { deleting, clearing } = backups
+  // A prior bundle may have created the shared maps before adding was tracked.
+  const adding = (backups.adding ??= new Map<string, Set<Promise<void>>>())
   function isBackupDeleting(profileKey: string, id: string) {
     const requests = deleting.get(profileKey)
     if (requests)
@@ -795,14 +828,25 @@ export function createSettingsService(
     }
   }
 
-  async function removeBackups(
-    request: Promise<void>,
-    profileKey: string,
-    backupId?: string,
-  ) {
+  async function removeBackups(profileKey: string, backupId?: string) {
     const release = markDeleting(profileKey, backupId)
     retireBackups(profileKey, backupId)
+    let request: Promise<void> | undefined
     try {
+      // Apply only waits for dispatch. A clear must include all history
+      // already dispatched for this app, including by a retired bundle.
+      const earlier = adding.get(profileKey)
+      if (backupId === undefined && earlier) {
+        await bounded(
+          Promise.allSettled(earlier),
+          "Waiting for previous backup saves",
+        )
+        assertWritable()
+      }
+      request =
+        backupId === undefined
+          ? platform.deleteAllBackups(profileKey)
+          : platform.deleteBackup(profileKey, backupId)
       await bounded(
         request,
         backupId === undefined ? "Deleting backups" : "Deleting backup",
@@ -817,7 +861,8 @@ export function createSettingsService(
           .catch(() => undefined)
       }
       refresh()
-      if (error instanceof OperationTimeout) void request.then(refresh, refresh)
+      if (error instanceof OperationTimeout)
+        void request?.then(refresh, refresh)
       throw error
     }
     // The current owner takes over the exclusion synchronously and starts
@@ -833,6 +878,9 @@ export function createSettingsService(
     saveError,
     readOnly,
     isWritePending,
+    hasOriginalConflict: (profileKey: string) =>
+      originalWrite?.conflicts.has(profileKey) ?? false,
+    isActive: () => !disposed && backups.owner === owner,
     whenWriteSettled,
     restorableProfiles,
     inFlightSettings: () => issued?.changes.settings,
@@ -841,10 +889,12 @@ export function createSettingsService(
     update,
     committedSettings: (error: unknown) =>
       error instanceof CommittedSaveError ? error.settings : undefined,
-    // Only the timeout from this exact write carries a completion. A read
-    // timeout or an edit refused behind a slow write cannot claim its result.
+    // Only the unconfirmed edit carries a completion. Failed preflights and
+    // refused edits behind a slow write cannot claim its result.
     lateCommit: (error: unknown): Promise<Settings | undefined> | undefined =>
       error instanceof Error ? lateCommits.get(error) : undefined,
+    lateWarning: (error: unknown) =>
+      error instanceof Error ? lateWarnings.get(error) : undefined,
     persisted,
     flush: () => lastSave,
     backupsQuery,
@@ -862,8 +912,17 @@ export function createSettingsService(
         if (clearing.has(profileKey))
           throw new Error("Another backup deletion is still pending")
       }
-      const saved = platform
-        .saveBackup(profileKey, command)
+      const request = platform.saveBackup(profileKey, command)
+      const additions = adding.get(profileKey) ?? new Set<Promise<void>>()
+      additions.add(request)
+      adding.set(profileKey, additions)
+      // Track the actual insertion, independent of list refreshes and the
+      // caller's bounded wait. A timeout does not cancel the host operation.
+      const saved = request
+        .finally(() => {
+          additions.delete(request)
+          if (!additions.size) adding.delete(profileKey)
+        })
         .then(() => backups.owner?.refreshAddition(profileKey))
       // Apply only needs the history RPC dispatched. Its response and any
       // later list refresh must not stall the per-app Steam operation queue.
@@ -872,18 +931,11 @@ export function createSettingsService(
     },
     async deleteBackup(profileKey: string, backupId: string) {
       assertWritable()
-      await removeBackups(
-        platform.deleteBackup(profileKey, backupId),
-        profileKey,
-        backupId,
-      )
+      await removeBackups(profileKey, backupId)
     },
     async deleteAllBackups(profileKey: string) {
       assertWritable()
-      const removal = removeBackups(
-        platform.deleteAllBackups(profileKey),
-        profileKey,
-      )
+      const removal = removeBackups(profileKey)
       const removals = clearing.get(profileKey) ?? new Set<Promise<void>>()
       removals.add(removal)
       clearing.set(profileKey, removals)

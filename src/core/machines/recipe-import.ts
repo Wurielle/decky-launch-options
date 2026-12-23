@@ -214,9 +214,12 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         const settings = prop("settings")
         const { launchOptions, environmentVariableMerges } =
           context.get("preview")
-        const complete = (warning?: string) =>
-          send({ type: "IMPORTED", confirmationId, warning })
+        const complete = (warning?: string) => {
+          if (settings.isActive?.() !== false)
+            send({ type: "IMPORTED", confirmationId, warning })
+        }
         const handleError = async (error: unknown) => {
+          if (settings.isActive?.() === false) return
           if (settings.committedSettings(error)) {
             complete(error instanceof Error ? error.message : String(error))
             return
@@ -225,9 +228,13 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           if (late) {
             send({ type: "PENDING" })
             if (await late) {
-              complete()
+              complete(settings.lateWarning(error))
               return
             }
+            if (settings.isActive?.() === false) return
+            error = new Error(
+              "The recipe was not saved. Review the current settings before retrying.",
+            )
           }
           send({ type: "FAILED", confirmationId, error })
         }
