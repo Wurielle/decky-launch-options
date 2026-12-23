@@ -19,6 +19,8 @@ export function createLaunchOptionsSyncService(
 ) {
   const { capabilities } = store
   const pendingWrite = () => !!settings.isWritePending?.()
+  const originalConflict = (key: string) =>
+    !!settings.hasOriginalConflict?.(key)
   // Keep the last field restored by missing-launcher recovery separate from
   // fresh Steam input. A user edit to Original may still be saving at the time.
   const recoveries = new Map<
@@ -165,10 +167,12 @@ export function createLaunchOptionsSyncService(
     snapshot: StoreAppSnapshot,
     command: string,
     allowed: () => boolean,
+    onIssued?: () => void,
   ) {
     const canWrite = () =>
       isActive() &&
       !pendingWrite() &&
+      !originalConflict(snapshot.profileKey) &&
       store.toProfileKey(snapshot.appId) === snapshot.profileKey &&
       allowed()
     if (!canWrite()) return false
@@ -179,6 +183,7 @@ export function createLaunchOptionsSyncService(
         command,
         canWrite,
         snapshot.autoManageScopeId,
+        onIssued,
       )
     // Adapters without a conditional setter can at least reject a stale
     // snapshot and recheck preferences after the asynchronous read.
@@ -204,7 +209,10 @@ export function createLaunchOptionsSyncService(
       isLauncherReady(),
       store.getManagedCommand(),
     ])
-    const allowed = () => !pendingWrite() && (!automatic || eligible(snapshot))
+    const allowed = () =>
+      !pendingWrite() &&
+      !originalConflict(profileKey) &&
+      (!automatic || eligible(snapshot))
     if (!isActive()) return
     // An API caller needs a fresh observation if eligibility changed during
     // readiness. Its earlier snapshot may already have been superseded.
@@ -304,9 +312,22 @@ export function createLaunchOptionsSyncService(
         (!recovering || savedOriginal(profileKey) === command) &&
         (!capture ||
           settings.actions.getAppOriginalLaunchOptions(profileKey) === original)
+      // Dismount can finish waiting for the host setter before this await
+      // resumes. Publish the evidence in the setter's own turn when possible.
+      const rememberRecovery = () =>
+        recoveries.set(profileKey, {
+          originalLaunchOptions: command,
+          managedLaunchOptions: currentCommand,
+          autoManageScopeId: snapshot.autoManageScopeId,
+        })
       const result =
         launcherReady || recovering
-          ? await write(snapshot, command, stillAllowed)
+          ? await write(
+              snapshot,
+              command,
+              stillAllowed,
+              recovering ? rememberRecovery : undefined,
+            )
           : (await stillCurrent(snapshot)) && stillAllowed()
       // Only a definite refusal permits rollback. Steam can miss the
       // acknowledgement of a successful install, which still needs its original.
@@ -325,12 +346,7 @@ export function createLaunchOptionsSyncService(
           else profile.originalLaunchOptions = previousOriginal ?? ""
         })
       }
-      if (recovering && result !== false)
-        recoveries.set(profileKey, {
-          originalLaunchOptions: command,
-          managedLaunchOptions: currentCommand,
-          autoManageScopeId: snapshot.autoManageScopeId,
-        })
+      if (recovering && result !== false) rememberRecovery()
       else if (result === true && launcherReady) recoveries.delete(profileKey)
       if (result !== true) return "unconfirmed" as const
     }
@@ -350,6 +366,8 @@ export function createLaunchOptionsSyncService(
     await settings.load()
     if (pendingWrite())
       throw new Error("Previous settings write is still pending")
+    if (originalConflict(snapshot.profileKey))
+      throw new Error("Original launch options changed during Apply")
     const expectedOriginal = original ?? savedOriginal(snapshot.profileKey)
     // A queued button click can describe the command from before another
     // Apply. Reject it before it can replace that installation's original.
@@ -376,8 +394,9 @@ export function createLaunchOptionsSyncService(
   ) {
     if (!isActive() || !capabilities.autoManage) return
     await settings.load()
-    if (pendingWrite()) return "unconfirmed" as const
     const profileKey = store.toProfileKey(appId)
+    if (pendingWrite() || originalConflict(profileKey))
+      return "unconfirmed" as const
     const expectedOriginal = original ?? savedOriginal(profileKey)
     if (!onObserved && optedOut(profileKey)) return
     const snapshot = await readApp(appId, !onObserved)
@@ -392,6 +411,8 @@ export function createLaunchOptionsSyncService(
     original: string,
   ) {
     const { profileKey } = snapshot
+    if (originalConflict(profileKey))
+      throw new Error("Original launch options changed during restore")
     await settings.load()
     const allowed = () =>
       snapshot.isAuthoritative &&

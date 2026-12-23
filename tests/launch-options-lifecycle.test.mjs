@@ -49,10 +49,12 @@ function mount({
     state: { autoManageByScope: { steam: false, "steam-non-steam": false } },
   },
   deferDetails,
+  setterOnly = false,
   events = [],
   routes = [],
 } = {}) {
   let saved
+  let delivering
   const platformAdapter = {
     observeInfo(notify) {
       let active = true
@@ -77,11 +79,13 @@ function mount({
         RegisterForAppDetails(_appid, callback) {
           listeners.add(callback)
           ;(deferDetails ?? queueMicrotask)(() => {
-            if (listeners.has(callback))
+            if (listeners.has(callback)) {
+              delivering = callback
               callback({
                 strShortcutExe: "/bin/game",
                 strShortcutLaunchOptions: current,
               })
+            }
           })
           return {
             unregister() {
@@ -90,11 +94,12 @@ function mount({
           }
         },
         SetAppLaunchOptions(appid, value) {
+          const setter = delivering
           writes.push({ appid, value })
           const publish = () => {
             current = value
             queueMicrotask(() => {
-              for (const callback of listeners)
+              for (const callback of setterOnly ? [setter] : listeners)
                 callback({
                   strShortcutExe: "/bin/game",
                   strShortcutLaunchOptions: current,
@@ -497,6 +502,99 @@ test("a missed Steam callback keeps an unconsumed manual handoff for the next re
   mount()
   await flush()
   assert.equal(current, info.COMMAND)
+})
+
+test("manual startup acknowledged only to the setter refreshes an open page", async () => {
+  const file = sharedFile("--old", true)
+  file.gate.resolve()
+  current = "--old"
+  window.dloLaunchOptionsRestored = Promise.resolve({
+    1: { originalLaunchOptions: current, managedLaunchOptions: info.COMMAND },
+  })
+  const ready = Promise.withResolvers()
+  const plugin = mount({
+    service: file.service(),
+    shellReady: ready.promise,
+    setterOnly: true,
+  })
+  const page = []
+  const stop = plugin.storeAdapter.subscribeApp("1", (s) => page.push(s))
+  await flush()
+  assert.equal(page.at(-1).status, "unmanaged")
+  ready.resolve(true)
+  await flush()
+  assert.equal(page.at(-1).isAuthoritative, true)
+  assert.equal(page.at(-1).status, "managed")
+  assert.equal(listeners.size, 1)
+  await plugin.sync.revertToOriginal(page.at(-1))
+  stop()
+  assert.equal(listeners.size, 0)
+  assert.equal(current, "--old")
+})
+
+test("startup checks for a newly observed Original conflict in the Steam callback", async () => {
+  const file = sharedFile("--old")
+  current = "--old"
+  const service = file.service()
+  let deliver
+  mount({
+    service,
+    preferences: enabled(),
+    deferDetails(callback) {
+      deliver = callback
+    },
+  })
+  await flush()
+  service.actions.setAppOverrideCommandEnabled("1", true)
+  const stale = assert.rejects(service.flush(), /changed externally/)
+  await flush()
+  file.replaceOriginal("--external")
+  await service.load()
+  assert.equal(service.hasOriginalConflict("1"), true)
+  deliver()
+  await flush()
+  assert.deepEqual(writes, [])
+  file.gate.resolve()
+  await stale
+  assert.equal(file.original(), "--external")
+  service.dispose()
+})
+
+test("noncanonical profile keys cannot manage a Steam field at startup or unload", async () => {
+  current = "--alias"
+  const alias = { state: {}, originalLaunchOptions: current }
+  const profiles = {
+    1: {
+      ...alias,
+      originalLaunchOptions: "--real",
+      disableAutoManageLaunchOptions: true,
+    },
+    "01": alias,
+    "1e0": alias,
+    0: alias,
+    4294967296: alias,
+    "other:1": alias,
+  }
+  let registrations = 0
+  const plugin = mount({
+    settingsReady: Promise.resolve({ profiles }),
+    preferences: enabled(),
+    deferDetails(callback) {
+      registrations++
+      queueMicrotask(callback)
+    },
+  })
+  await flush()
+  assert.equal(registrations, 1)
+  assert.deepEqual(writes, [])
+  assert.equal(plugin.storeAdapter.toProfileKey("01"), "1")
+  current = info.COMMAND
+  plugin.onDismount()
+  const restored = await restoredWithinTurn()
+  assert.equal(registrations, 2)
+  assert.deepEqual(Object.keys(restored), ["1"])
+  assert.deepEqual(writes, [{ appid: 1, value: "--real" }])
+  assert.deepEqual(plugin.settingsService.persisted().profiles, profiles)
 })
 
 test("a completed Reset retires its own handoff while another profile is blocked", async () => {
@@ -941,6 +1039,115 @@ for (const edit of ["", "--typed"]) {
     await flush()
     assert.equal(current, info.COMMAND)
     assert.equal(file.original(), edit)
+  })
+}
+
+for (const manual of [true, false]) {
+  for (const change of ["before unload", "profile", "scope"]) {
+    test(`an opted-out recovery retains Original for ${manual ? "manual" : "automatic"} Apply (${change})`, async () => {
+      const wrapper = "mangohud " + info.COMMAND
+      current = wrapper
+      const file = sharedFile("--old")
+      file.gate.resolve()
+      const first = mount({
+        service: file.service(),
+        preferences: enabled(),
+        shellReady: Promise.resolve(false),
+      })
+      await flush()
+      await first.sync.autoApplyIfEligible("1")
+      first.settingsService.actions.setAppOriginalLaunchOptions("1", "--typed")
+      if (change === "before unload")
+        first.settingsService.actions.setAppDisableAutoManageLaunchOptions(
+          "1",
+          true,
+        )
+      await first.settingsService.flush()
+      first.onDismount()
+      const restored = await restoredWithinTurn()
+      assert.equal(restored[1].automaticRecovery, true)
+      let deliver
+      const preferences = enabled()
+      const next = mount({
+        service: file.service(),
+        preferences,
+        deferDetails(callback) {
+          if (!deliver) deliver = callback
+          else queueMicrotask(callback)
+        },
+      })
+      await flush()
+      if (change === "profile") {
+        next.settingsService.actions.setAppDisableAutoManageLaunchOptions(
+          "1",
+          true,
+        )
+        await next.settingsService.flush()
+      }
+      if (change === "scope")
+        preferences.state.autoManageByScope["steam-non-steam"] = false
+      deliver()
+      await flush()
+      await next.sync.autoApplyIfEligible("1")
+      assert.deepEqual(
+        writes.map(({ value }) => value),
+        ["--old"],
+      )
+      const backups = []
+      next.settingsService.saveBackup = async (_, command) =>
+        backups.push(command)
+      if (manual) await next.sync.applyManagedCommand(await snapshot(next))
+      else {
+        preferences.state.autoManageByScope["steam-non-steam"] = true
+        next.settingsService.actions.setAppDisableAutoManageLaunchOptions(
+          "1",
+          false,
+        )
+        await next.settingsService.flush()
+        await next.sync.autoApplyIfEligible("1")
+      }
+      assert.equal(current, manual ? info.COMMAND : wrapper)
+      assert.equal(file.original(), "--typed")
+      assert.deepEqual(backups, [])
+      next.settingsService.dispose()
+    })
+  }
+}
+
+for (const edit of [false, true]) {
+  test(`unload during a missing-launcher setter preserves its handoff (edit=${edit})`, async () => {
+    const wrapper = "mangohud " + info.COMMAND
+    current = wrapper
+    const file = sharedFile("--old")
+    file.gate.resolve()
+    const first = mount({
+      service: file.service(),
+      preferences: enabled(),
+      shellReady: Promise.resolve(false),
+    })
+    await flush()
+    heldWrites = []
+    const recovering = first.sync.autoApplyIfEligible("1")
+    await flush()
+    assert.equal(heldWrites.length, 1)
+    if (edit) {
+      first.settingsService.actions.setAppOriginalLaunchOptions("1", "--typed")
+      await first.settingsService.flush()
+    }
+    first.onDismount()
+    const [publish] = heldWrites
+    heldWrites = undefined
+    publish()
+    await recovering
+    const handoff = await restoredWithinTurn()
+    assert.equal(handoff[1].managedLaunchOptions, wrapper)
+    assert.equal(handoff[1].automaticRecovery, true)
+    const next = mount({ service: file.service(), preferences: enabled() })
+    await flush()
+    await next.sync.autoApplyIfEligible("1")
+    assert.equal(current, wrapper)
+    assert.equal(file.original(), edit ? "--typed" : "--old")
+    next.settingsService.dispose()
   })
 }
 

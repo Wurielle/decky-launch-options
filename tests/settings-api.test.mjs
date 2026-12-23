@@ -134,6 +134,95 @@ test("Set reports partial success when the file changed before fsync failed", as
   assert.equal(store.command, "--custom")
 })
 
+test("Set reports a confirmed save after a temporary verification outage", async (t) => {
+  const { platform, settings, store, set, getAll } = await start(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  const read = platform.loadSettings.bind(platform)
+  let failures = 0
+  platform.loadSettings = async () => {
+    if (failures > 0) {
+      failures--
+      throw new Error("temporarily unavailable")
+    }
+    return read()
+  }
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+    failures = 2
+  }
+  const setting = set()
+  await settle()
+  await getAll()
+  gate.resolve()
+  const result = await setting
+  assert.equal(failures, 0)
+  assert.equal(settings.isWritePending(), false)
+  assert.equal(result.ok, false)
+  assert.equal(result.settingsSaved, true)
+  assert.equal(result.managed, null)
+  assert.equal(result.launchOptions[0].id, "one")
+  assert.doesNotMatch(result.error, /unconfirmed/)
+  assert.equal(store.command, "--custom")
+})
+
+for (const outcome of ["saved", "replaced", "durability failure"]) {
+  test(`Set waits for the final outcome of a provisional file match (${outcome})`, async (t) => {
+    const replacement = outcome === "replaced"
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { platform, settings, store, set, getAll } = await start(t)
+    const write = Promise.withResolvers()
+    const reply = Promise.withResolvers()
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      await write.promise
+      await save(data)
+      await reply.promise
+    }
+    let responses = 0
+    const setting = set().then((result) => {
+      responses++
+      return result
+    })
+    await settle()
+    if (replacement)
+      platform.data = {
+        launchOptions: [shared.launchOptionFactory({ id: "two" })],
+      }
+    await getAll()
+    write.resolve()
+    await settle()
+    t.mock.timers.tick(5000)
+    await settle()
+    assert.equal(platform.data.profiles[1].state.one, true)
+    assert.equal(responses, 0)
+    if (outcome === "durability failure")
+      reply.reject(new Error("fsync failed"))
+    else reply.resolve()
+    const result = await setting
+    assert.equal(result.ok, false)
+    assert.equal(!!result.settingsSaved, !replacement)
+    assert.equal(settings.isWritePending(), false)
+    assert.equal(platform.data.launchOptions[0].id, replacement ? "two" : "one")
+    if (replacement) {
+      assert.equal(result.launchOptions, undefined)
+      assert.match(result.error, /did not survive recovery/)
+    } else {
+      assert.equal(result.managed, null)
+      assert.equal(result.launchOptions[0].id, "one")
+      assert.match(result.error, /Steam launch options were not verified/)
+      if (outcome === "durability failure")
+        assert.match(
+          result.error,
+          /durability could not be confirmed: fsync failed/,
+        )
+    }
+    assert.equal(store.command, "--custom")
+    assert.equal(responses, 1)
+  })
+}
+
 test("Get observes the command after a delayed settings read", async (t) => {
   const { platform, store, get } = await start(t)
   const gate = Promise.withResolvers()
@@ -240,6 +329,39 @@ test("Set reports the latest confirmed selection after a delayed Steam reply", a
   assert.deepEqual(await reading, result)
 })
 
+for (const pending of [true, false]) {
+  test(`a partial Set failure reports only confirmed changes (UI edit pending=${pending})`, async (t) => {
+    const { store, settings, platform, set } = await start(t)
+    const check = Promise.withResolvers()
+    const edit = Promise.withResolvers()
+    store.isLauncherReady = () => check.promise
+    const setting = set()
+    await settle()
+    assert.equal(platform.data.profiles[1].state.one, true)
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      await edit.promise
+      await save(data)
+    }
+    settings.actions.setAppLaunchOptionState("1", "one", false)
+    if (!pending) {
+      edit.resolve()
+      await settings.flush()
+    }
+    check.reject(Error("offline"))
+    const result = await setting
+    assert.equal(result.ok, false)
+    assert.equal(result.settingsSaved, true)
+    assert.equal(result.managed, null)
+    assert.deepEqual(
+      result.launchOptions.map((item) => item.id),
+      pending ? ["one"] : [],
+    )
+    edit.resolve()
+    await settings.flush()
+  })
+}
+
 for (const delay of ["metadata", "preflight", "queue"]) {
   test(`Set keeps an Original edited during ${delay}`, async (t) => {
     const { settings, adapters, platform, store, set } = await start(t)
@@ -311,7 +433,14 @@ for (const late of ["success", "failure"]) {
     const read = get(1)
     await settle()
     t.mock.timers.tick(5000)
-    assert.equal((await first).ok, false)
+    await settle()
+    // The host never replied. The bounded verification window must release
+    // the same-app queue without claiming a successful or rejected write.
+    t.mock.timers.tick(5000)
+    const unconfirmed = await first
+    assert.equal(unconfirmed.ok, false)
+    assert.match(unconfirmed.error, /unconfirmed/)
+    assert.equal(unconfirmed.settingsSaved, undefined)
     assert.equal((await second).ok, false)
     assert.deepEqual((await read).launchOptions, [])
     if (late === "success") gate.resolve()

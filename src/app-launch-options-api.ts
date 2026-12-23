@@ -113,6 +113,28 @@ async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
   }
 }
 
+// Recovery may immediately verify a write after a transient read failure.
+// Bound the extra wait so an orphaned RPC cannot stall this app's queue.
+async function waitForVerification<T>(late: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            "Settings save unconfirmed. Read the app again before retrying.",
+          ),
+        ),
+      5000,
+    )
+  })
+  try {
+    return await Promise.race([late, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function handleAppRequest(
   request: AppLaunchOptionsRequest | undefined,
   write: boolean,
@@ -181,24 +203,48 @@ async function handleAppRequest(
         },
         originalUnchanged,
       )
-      // The preflight field can change during the save. A missing launcher
-      // can also leave the field untouched while the original is saved.
-      if (context === "unconfirmed" || context?.launcherReady === false)
+      // The setter registration may acknowledge an earlier write after an
+      // external edit. Read again for changed fields and uncertain outcomes.
+      if (
+        context === "unconfirmed" ||
+        context?.launcherReady === false ||
+        (context && context.currentLaunchOptions !== observed)
+      )
         observed = await readAppLaunchOptions(appid)
       else if (context) observed = context.currentLaunchOptions
       if (observed === undefined || !launchOptionsLifecycle.active)
         throw new Error(`could not verify launch options for app ${appid}`)
       command = observed
     } catch (error) {
+      let message = error instanceof Error ? error.message : String(error)
       if (!selectionSaved) {
-        const committed = settingsService.committedSettings(error)
-        if (!committed) throw error
+        const late = settingsService.lateCommit(error)
+        const committed = late
+          ? await waitForVerification(late)
+          : settingsService.committedSettings(error)
+        if (!committed) {
+          if (
+            late &&
+            launchOptionsLifecycle.active &&
+            settingsService.isActive()
+          )
+            return fail(
+              "The requested settings write did not survive recovery.",
+            )
+          throw error
+        }
         settings = committed
+        if (late) {
+          const warning = settingsService.lateWarning(error)
+          message = `${warning ?? "Settings saved after recovery."} Steam launch options were not verified.`
+        }
       }
+      // The selection can change again while Steam or recovery is pending.
+      settings = settingsService.persisted() ?? settings
       // Keep the v1 error shape while identifying a committed selection.
       return {
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
         settingsSaved: true,
         appid,
         managed: null,

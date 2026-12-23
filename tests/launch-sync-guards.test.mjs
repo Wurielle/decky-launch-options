@@ -259,6 +259,64 @@ test("Apply waits for history dispatch after a pending Delete All", async (t) =>
   assert.deepEqual(events, ["backup", "save", "write"])
 })
 
+for (const operation of ["Revert", "Reset", "recovery"]) {
+  for (const timing of ["load", "setter"]) {
+    test(`${operation} rejects an external Original observed at ${timing}`, async (t) => {
+      const { settings, platform, store, sync, preferences, events } = setup(t)
+      const automatic = operation === "recovery"
+      const original = operation === "Reset" ? "" : "--saved"
+      platform.data.profiles = {
+        [profileKey]: { state: {}, originalLaunchOptions: original },
+      }
+      await settings.load()
+      preferences.setState((p) => {
+        p.autoManageByScope.games = automatic
+      })
+      store.command = "launcher"
+      store.isLauncherReady = async () => false
+      const gate = Promise.withResolvers()
+      const save = platform.saveSettings.bind(platform)
+      platform.saveSettings = async (data) => {
+        await gate.promise
+        await save(data)
+      }
+      settings.actions.setAppOverrideCommandEnabled(profileKey, true)
+      const rejected = assert.rejects(settings.flush(), /changed externally/)
+      await flush()
+      const replace = () => {
+        platform.data.profiles[profileKey].originalLaunchOptions = "--external"
+      }
+      if (timing === "load") replace()
+      let comparisons = 0
+      store.writeAppCommandIfCurrent = async (id, _, command, allowed) => {
+        comparisons++
+        replace()
+        await settings.load()
+        if (!allowed()) return false
+        await store.writeAppCommand(id, command)
+        return true
+      }
+      if (automatic)
+        assert.equal(await sync.autoApplyIfEligible(appId), "unconfirmed")
+      else {
+        const restore =
+          operation === "Reset" ? sync.resetToEmpty : sync.revertToOriginal
+        await assert.rejects(restore(store.snapshot()), /changed/)
+      }
+      assert.equal(settings.hasOriginalConflict(profileKey), true)
+      assert.equal(comparisons, timing === "load" ? 0 : 1)
+      assert.equal(store.command, "launcher")
+      assert.deepEqual(events, [])
+      gate.resolve()
+      await rejected
+      assert.equal(
+        platform.data.profiles[profileKey].originalLaunchOptions,
+        "--external",
+      )
+    })
+  }
+}
+
 test("provisional data cannot authorize Apply, Reset or Revert", async (t) => {
   const { settings, store, sync, preferences, events } = setup(t)
   await settings.load()
