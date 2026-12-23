@@ -1,7 +1,82 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { onlineManager } from "@tanstack/query-core"
 import { createSettingsService } from "../src/core/settings-service.ts"
 import { setup, appId, profileKey } from "./core-fixture.mjs"
+
+test("offline settings, profile writes and backup reads use local I/O", async (t) => {
+  const { settings, platform } = setup(t)
+  const previous = onlineManager.isOnline()
+  onlineManager.setOnline(false)
+  t.after(() => onlineManager.setOnline(previous))
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--offline")
+  await settings.flush()
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--offline",
+  )
+  assert.deepEqual(
+    await settings.queryClient.fetchQuery(settings.backupsQuery(profileKey)),
+    [],
+  )
+})
+
+test("refreshing unchanged legacy settings retains generated merge IDs", async (t) => {
+  const { platform, settings } = setup(t)
+  platform.data = { envVariableMerges: [{ name: "FLAGS", delimiter: ":" }] }
+  const first = await settings.load()
+  const next = await settings.load()
+  assert.ok(first.environmentVariableMerges[0].id)
+  assert.deepEqual(
+    next.environmentVariableMerges,
+    first.environmentVariableMerges,
+  )
+})
+
+test("a restore after startup survives reopening and an unrelated save", async (t) => {
+  const { platform } = setup(t)
+  delete platform.subscribeExternalChanges
+  const service = createSettingsService(platform)
+  t.after(() => service.dispose())
+  platform.data = null
+  await service.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    profiles: { other: { state: { restored: true } } },
+  }
+  await service.load()
+  assert.equal(service.store.state.launchOptions[0].id, "restored")
+  service.actions.setAppOriginalLaunchOptions(profileKey, "--other")
+  await service.flush()
+  assert.equal(platform.data.profiles.other.state.restored, true)
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+})
+
+test("an external restore while editing rejects stale queued saves and permits a fresh edit", async (t) => {
+  const { platform, events } = setup(t)
+  delete platform.subscribeExternalChanges
+  const service = createSettingsService(platform)
+  t.after(() => service.dispose())
+  await service.load()
+  platform.data = { launchOptions: [{ id: "restored" }] }
+  service.actions.setAppOriginalLaunchOptions(profileKey, "old")
+  const first = assert.rejects(service.flush(), /changed externally/)
+  service.actions.setAppOriginalLaunchOptions(profileKey, "queued")
+  await Promise.all([
+    first,
+    assert.rejects(service.flush(), /changed externally/),
+  ])
+  assert.deepEqual(events, [])
+  assert.equal(service.store.state.launchOptions[0].id, "restored")
+  service.actions.setAppOriginalLaunchOptions(profileKey, "fresh")
+  await service.flush()
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "fresh",
+  )
+})
 
 test("all action families edit one live settings snapshot and serialize whole-file saves", async (t) => {
   const { platform, settings } = setup(t)

@@ -12,7 +12,11 @@ import {
   matchesConfirmation,
 } from "./confirmation.ts"
 import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
-import { type LaunchOption, launchOptionFactory } from "../shared.ts"
+import {
+  type LaunchOption,
+  launchOptionFactory,
+  type Settings,
+} from "../shared.ts"
 import { getCopyLabel } from "../utils/settings.ts"
 
 type Field = Exclude<keyof LaunchOption, "id">
@@ -24,8 +28,9 @@ type Confirmation =
       name: string
       deleteGroup: boolean
       ids: string[]
+      valueId: string
     }
-  | { type: "deleteValue"; id: string; name: string }
+  | { type: "deleteValue"; id: string; name: string; valueId: string }
 
 interface EditorSchema {
   props: {
@@ -94,7 +99,8 @@ type Editor = Params<EditorSchema>
 
 function current(
   { context, prop }: Pick<Editor, "context" | "prop">,
-  options = context.get("options"),
+  // Events may run before React commits the previous store notification.
+  options = prop("settings").store.state.launchOptions,
   previous?: LaunchOption,
 ) {
   const ids = new Set(context.get("syncedLaunchOptionIds"))
@@ -114,11 +120,6 @@ function current(
   return { data, options, siblings, hidePerValue }
 }
 
-function hasRemainingValues(editor: Editor) {
-  const options = editor.prop("settings").store.state.launchOptions
-  return current(editor, options, current(editor).data).siblings.length > 0
-}
-
 function dropdownValue(
   { hidePerValue, siblings }: ReturnType<typeof current>,
   id: string,
@@ -130,20 +131,30 @@ function isCurrent(
   snapshot: ReturnType<typeof current>,
   pending: Confirmation,
 ) {
-  return pending.type === "deleteValue"
-    ? !!dropdownValue(snapshot, pending.id)
-    : snapshot.data?.id === pending.id
+  if (pending.type === "deleteValue")
+    return (
+      snapshot.data?.valueId === pending.valueId &&
+      !!dropdownValue(snapshot, pending.id)
+    )
+  if (snapshot.data?.id !== pending.id) return false
+  if (pending.type !== "delete" || !pending.deleteGroup) return true
+  const ids = new Set(pending.ids)
+  return (
+    snapshot.data.valueId === pending.valueId &&
+    snapshot.siblings.length === ids.size &&
+    snapshot.siblings.every((item) => ids.has(item.id))
+  )
 }
 
 // Observe this recipe's own save, even when other editors queue writes.
-function actions({ prop }: Editor, done?: (saved: boolean) => void) {
+function actions({ prop }: Editor, done?: (saved?: Settings) => void) {
   return createLaunchOptionActions((recipe) => {
     void prop("settings")
       .update(recipe)
       .then(
-        () => done?.(true),
+        (saved) => done?.(saved),
         (error: unknown) => {
-          done?.(false)
+          done?.()
           prop("onNotify")?.({
             tone: "error",
             title: "Unable to save launch option",
@@ -209,6 +220,8 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
     submitting: bindable(() => ({ defaultValue: false, sync: true })),
     activeId: bindable<string | undefined>(() => ({
       defaultValue: prop("launchOptionId"),
+      // Consecutive removals must retarget from the latest sibling.
+      sync: true,
     })),
     syncedLaunchOptionIds: bindable<string[]>(() => ({
       defaultValue: [],
@@ -216,7 +229,10 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
     })),
     deleteGroup: bindable(() => ({ defaultValue: false })),
     showAdvanced: bindable(() => ({ defaultValue: false })),
-    priorityInput: bindable<string | null>(() => ({ defaultValue: null })),
+    priorityInput: bindable<string | null>(() => ({
+      defaultValue: null,
+      sync: true,
+    })),
     pending: bindable<Confirmation | null>(() => ({ defaultValue: null })),
     options: bindable(() => ({
       defaultValue: prop("settings").store.state.launchOptions,
@@ -297,10 +313,14 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           }
         }
         refresh()
+        // While every value is optimistically absent, a rollback can restore
+        // a different sibling before the pending active deletion settles.
+        let lastActive: LaunchOption | undefined
         return settings.store.subscribe(({ prevVal, currentVal }) => {
           if (prevVal.launchOptions === currentVal.launchOptions) return
           const before = current(editor, prevVal.launchOptions).data
-          refresh(before)
+          if (before) lastActive = before
+          refresh(lastActive)
           const after = current(editor, currentVal.launchOptions)
           if (
             before?.id !== after.data?.id ||
@@ -364,6 +384,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
               type: "deleteValue",
               id: value.id,
               name: value.name || "Unnamed",
+              valueId: value.valueId,
             })
         } else if (event.type === "REQUEST_DELETE") {
           const deleteGroup = context.get("deleteGroup")
@@ -372,6 +393,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             id: data.id,
             name: data.name || "Unnamed",
             deleteGroup,
+            valueId: data.valueId,
             ids: deleteGroup ? siblings.map((item) => item.id) : [data.id],
           })
         } else {
@@ -392,12 +414,17 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           change(editor, "enableGlobally", true)
           return
         }
-        const remove = actions(editor, (deleted) => {
-          if (!deleted) {
+        const remove = actions(editor, (saved) => {
+          if (!saved) {
             if (data?.id === pending.id) context.set("activeId", data.id)
             return
           }
-          if (pending.type === "delete" || !hasRemainingValues(editor))
+          // A later optimistic deletion can already have emptied the list.
+          // Only close for the write that actually removed the last value.
+          if (
+            pending.type === "delete" ||
+            !current(editor, saved.launchOptions, data).siblings.length
+          )
             prop("onDelete")?.()
           prop("onNotify")?.({
             tone: "success",
@@ -408,19 +435,23 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           })
         })
         if (pending.type === "delete" && pending.deleteGroup)
-          remove.deleteLaunchOptionsByIds([...pending.ids])
-        else remove.deleteLaunchOption(pending.id)
+          remove.deleteLaunchOptionsByIds([...pending.ids], {
+            valueId: pending.valueId,
+          })
+        else
+          remove.deleteLaunchOption(
+            pending.id,
+            pending.type === "deleteValue" ? pending.valueId : undefined,
+          )
       },
       valueDeleted(editor) {
-        if (!hasRemainingValues(editor)) editor.prop("onDelete")?.()
+        const saved = editor.prop("settings").persisted()
+        if (saved && !current(editor, saved.launchOptions).data)
+          editor.prop("onDelete")?.()
       },
       editValue(editor) {
         const { context, event } = editor
-        // A previous duplicate can already be in the store before React renders it.
-        const { siblings, hidePerValue } = current(
-          editor,
-          editor.prop("settings").store.state.launchOptions,
-        )
+        const { siblings, hidePerValue } = current(editor)
         const value = siblings.find((item) => item.id === event.id)
         if (!hidePerValue || !value) return
         if (event.type === "MOVE_VALUE") {
@@ -469,7 +500,10 @@ export function quickSelectChoices(
 
 export function connect(service: Service<EditorSchema>) {
   const { context, state, send, prop } = service
-  const { data, options, siblings, hidePerValue } = current(service)
+  const { data, options, siblings, hidePerValue } = current(
+    service,
+    context.get("options"),
+  )
   return {
     state: state.get(),
     mode: prop("mode"),

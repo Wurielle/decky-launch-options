@@ -65,15 +65,23 @@ export default definePlugin(() => {
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
   })
+  // Recovery also needs the bounded metadata retries when no view is open.
+  let stopMetadata: () => void
+  const metadata = new Promise<
+    Awaited<ReturnType<typeof platformAdapter.getInfo>>
+  >((resolve) => {
+    stopMetadata = platformAdapter.observeInfo(resolve)
+  })
   void Promise.race([
     Promise.all([
       previousRestoration,
       settingsService.load(),
-      platformAdapter.getInfo(),
+      metadata,
       storeAdapter.isLauncherReady(),
     ]),
     stopped,
   ])
+    .finally(() => stopMetadata())
     .then(async (ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [restored, settings, info, hasShellScript] = ready

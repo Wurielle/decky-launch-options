@@ -4,7 +4,9 @@ import type {
   Notification,
   OriginalLaunchOptionsBackup as Backup,
   PlatformAdapter,
+  StoreCapabilities,
 } from "../adapters/index.ts"
+import { copyCommand } from "../clipboard.ts"
 import type { SettingsService } from "../settings-service.ts"
 import {
   type ConfirmationEvent,
@@ -17,6 +19,7 @@ interface BackupsSchema {
   props: {
     settings: SettingsService
     platform: PlatformAdapter
+    capabilities: StoreCapabilities
     profileKey: string
     onNotify?: (notification: Notification) => void
     onRestored?: () => void
@@ -92,7 +95,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
           target: "restoring",
           actions: ["restoreOrCopy"],
         },
-        COPY: { actions: ["restoreOrCopy"] },
+        COPY: { guard: "hasBackup", actions: ["restoreOrCopy"] },
         REQUEST_DELETE: {
           guard: "hasBackup",
           target: "confirmingDelete",
@@ -118,12 +121,20 @@ export const backupsMachine = createMachine<BackupsSchema>({
   },
   implementations: {
     guards: {
-      hasBackup: ({ context, event }) =>
+      hasBackup: ({ context, event, prop }) =>
+        prop("capabilities").backups &&
+        (event.type !== "RESTORE" ||
+          prop("capabilities").originalLaunchOptions) &&
+        (event.type !== "COPY" || prop("capabilities").copyCommand) &&
         "backupId" in event &&
         context.get("backups").some((backup) => backup.id === event.backupId),
     },
     effects: {
       observeBackups({ prop, send }) {
+        if (!prop("capabilities").backups) {
+          send({ type: "BACKUPS_UPDATED", backups: [], error: null })
+          return () => {}
+        }
         const settings = prop("settings")
         const observer = new QueryObserver(settings.queryClient, {
           ...settings.backupsQuery(prop("profileKey")),
@@ -138,7 +149,9 @@ export const backupsMachine = createMachine<BackupsSchema>({
               error: result.error,
             })
         }
-        update(observer.getCurrentResult())
+        // A previous mount's error must not be announced on reopening.
+        const cached = observer.getCurrentResult()
+        if (cached.isSuccess) update(cached)
         return observer.subscribe(update)
       },
     },
@@ -186,15 +199,9 @@ export const backupsMachine = createMachine<BackupsSchema>({
           actions.setAppOriginalLaunchOptions(prop("profileKey"), command)
           return
         }
-        try {
-          const platform = prop("platform")
-          if (!platform.copyToClipboard)
-            throw new Error("Clipboard unavailable.")
-          await platform.copyToClipboard(command)
-          notify({ tone: "success", title: "Copied to clipboard", body })
-        } catch {
-          notify(failure("Copy failed", "Clipboard unavailable."))
-        }
+        notify(
+          await copyCommand(prop("platform"), prop("capabilities"), command),
+        )
       },
       finishRestore({ prop, event }) {
         if (event.type !== "RESTORE_FINISHED") return

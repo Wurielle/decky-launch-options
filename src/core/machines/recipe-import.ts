@@ -7,7 +7,10 @@ import {
   connectConfirmation,
   matchesConfirmation,
 } from "./confirmation.ts"
-import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
+import {
+  createLaunchOptionActions,
+  resolveImportDefaults,
+} from "../settings/launch-option-actions.ts"
 import {
   environmentVariableMergeFactory,
   launchOptionFactory,
@@ -44,6 +47,7 @@ interface RecipeImportSchema {
   state: "closed" | "reviewing" | "confirmingSkipReview" | "importing"
   context: {
     preview: ReturnType<typeof preview>
+    existing: LaunchOption[]
     loading: boolean
     confirmationId: number
   }
@@ -76,6 +80,9 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
     return {
       confirmationId: bindable(() => ({ defaultValue: 0 })),
       preview: bindable(() => ({ defaultValue: initial.get()! })),
+      existing: bindable(() => ({
+        defaultValue: prop("settings").store.state.launchOptions,
+      })),
       loading: bindable(() => ({
         defaultValue: !prop("settings").persisted(),
       })),
@@ -119,10 +126,21 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       canApprove: (params) => matchesConfirmation(params) && canImport(params),
     },
     effects: {
-      watchLoading({ prop, context }) {
-        if (!context.get("loading")) return
+      watchLoading({ prop, context, state, send }) {
         const settings = prop("settings")
-        const refresh = () => context.set("loading", !settings.persisted())
+        const refresh = () => {
+          const current = settings.store.state.launchOptions
+          if (
+            state.matches("confirmingSkipReview") &&
+            current !== context.get("existing")
+          )
+            send({
+              type: "CANCEL",
+              confirmationId: context.get("confirmationId"),
+            })
+          context.set("existing", current)
+          context.set("loading", !settings.persisted())
+        }
         refresh()
         return settings.store.subscribe(refresh)
       },
@@ -144,10 +162,30 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         const settings = prop("settings")
         const { launchOptions, environmentVariableMerges } =
           context.get("preview")
+        const reviewed = resolveImportDefaults(
+          context.get("existing"),
+          launchOptions,
+        ).options
         // Await this write even if a store listener queues another edit.
         const actions = createLaunchOptionActions(async (recipe) => {
           try {
-            await settings.update(recipe)
+            await settings.update((draft) => {
+              recipe(draft)
+              // A failed optimistic edit may change global defaults on replay.
+              const globals = new Set(
+                draft.launchOptions
+                  .filter((item) => item.enableGlobally)
+                  .map((item) => item.id),
+              )
+              if (
+                reviewed.some(
+                  (item) => !item.enableGlobally && globals.has(item.id),
+                )
+              )
+                throw new Error(
+                  "Global launch options changed. Review the recipe again.",
+                )
+            })
             send({ type: "IMPORTED" })
           } catch (error) {
             send({ type: "FAILED", error })
@@ -179,7 +217,12 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
 export function connect(service: Service<RecipeImportSchema>) {
   const { state, context, send } = service
   const confirmationId = context.get("confirmationId")
-  const { launchOptions, environmentVariableMerges } = context.get("preview")
+  const { launchOptions: incoming, environmentVariableMerges } =
+    context.get("preview")
+  const { options: launchOptions } = resolveImportDefaults(
+    context.get("existing"),
+    incoming,
+  )
   const both = launchOptions.length > 0 && environmentVariableMerges.length > 0
   const importItems = both
     ? "launch options and environment variable merges"

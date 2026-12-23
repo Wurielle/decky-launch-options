@@ -1,5 +1,5 @@
 import { toaster } from "@decky/api"
-import { ConfirmModal, showModal } from "@decky/ui"
+import { ConfirmModal, DialogButton, showModal } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
 import {
   createContext,
@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useState,
 } from "react"
 import { platformAdapter, storeAdapter } from "../adapters/decky"
 import type {
@@ -57,19 +58,44 @@ export function PluginProvider({ children }: PropsWithChildren) {
     () => !settingsService.persisted(),
   )
   const value = useMemo(() => ({ ...services, loading }), [loading])
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
-    if (!loading) return
-    // Share startup's in-flight load and retry it if a later root opens.
-    void settingsService.load().catch((error) => {
-      services.onNotify({
-        tone: "error",
-        title: "Failed to load settings",
-        body: error instanceof Error ? error.message : String(error),
+    if (failed) return
+    // Refresh on each new root, including after an out-of-band restore.
+    // Retry here so startup and API calls still fail promptly without a UI.
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function load(attempt: number) {
+      void settingsService.load().catch((error) => {
+        if (!active) return
+        if (attempt < 3) {
+          timer = setTimeout(() => load(attempt + 1), 500 * 2 ** attempt)
+          return
+        }
+        setFailed(true)
+        services.onNotify({
+          tone: "error",
+          title: "Failed to load settings",
+          body: error instanceof Error ? error.message : String(error),
+        })
       })
-    })
-  }, [loading])
+    }
+    load(0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [failed])
   return (
-    <PluginContext.Provider value={value}>{children}</PluginContext.Provider>
+    <PluginContext.Provider value={value}>
+      {failed && loading ? (
+        <DialogButton onClick={() => setFailed(false)}>
+          Retry loading settings
+        </DialogButton>
+      ) : (
+        children
+      )}
+    </PluginContext.Provider>
   )
 }
 

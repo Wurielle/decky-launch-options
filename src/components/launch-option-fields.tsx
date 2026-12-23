@@ -54,6 +54,7 @@ function confirmationDialog(pending: EditorApi["pendingConfirmation"]) {
 
 function QuickSelectField({
   label,
+  disabled,
   description,
   placeholder,
   value,
@@ -63,6 +64,7 @@ function QuickSelectField({
   onChange,
 }: {
   label: string
+  disabled?: boolean
   description: string
   placeholder: string
   value: string
@@ -93,6 +95,7 @@ function QuickSelectField({
               {...{ placeholder }}
               style={{ width: "100%" }}
               value={value}
+              disabled={disabled}
               onChange={(event) => onChange(event.target.value)}
             />
           </LaunchOptionControl>
@@ -101,6 +104,7 @@ function QuickSelectField({
             style={{ flex: "0 0 calc(30% - 5px)" }}
           >
             <Dropdown
+              disabled={disabled}
               rgOptions={options.map((data) => ({
                 data,
                 label: `${data || "None"}\u00A0\u00A0`,
@@ -124,6 +128,7 @@ function QuickSelectField({
 
 interface GroupFieldProps {
   value: string
+  disabled?: boolean
   onChange: (value: string) => void
   description?: string
   restoreFocus?: boolean
@@ -141,6 +146,7 @@ export function LaunchOptionGroupField(props: GroupFieldProps) {
 
 function GroupField({
   value,
+  disabled,
   options,
   onChange,
   description = "Groups this launch option under a named tab",
@@ -150,6 +156,7 @@ function GroupField({
   return (
     <QuickSelectField
       label="Group"
+      disabled={disabled}
       description={description}
       placeholder="E.g.: Favorites"
       value={value}
@@ -178,6 +185,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
           key={api.confirmationId}
           label={"Enable globally"}
           checked={api.enableGlobally}
+          disabled={api.submitting}
           onChange={(value) => setField("enableGlobally", value)}
         />
       </Focusable>
@@ -187,6 +195,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
             {...{ placeholder: "E.g.: Steam Deck Mode" }}
             style={{ width: "100%" }}
             value={data.name}
+            disabled={api.submitting}
             onChange={(e) => setField("name", e.target.value)}
           />
         </Field>
@@ -201,6 +210,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
               }}
               style={{ width: "100%" }}
               value={data.on}
+              disabled={api.submitting}
               onChange={(e) => setField("on", e.target.value)}
             />
           </Field>
@@ -216,6 +226,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
               }}
               style={{ width: "100%" }}
               value={data.off}
+              disabled={api.submitting}
               onChange={(e) => setField("off", e.target.value)}
             />
           </Field>
@@ -240,6 +251,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
             <GroupField
               options={api.groupOptions}
               value={data.group}
+              disabled={api.submitting}
               restoreFocus={
                 quickSelectFocus?.id === data.id &&
                 quickSelectFocus.field === "group"
@@ -254,6 +266,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
               description="Launch options sharing the same Value ID are displayed as a dropdown"
               placeholder="E.g.: proton-version"
               value={data.valueId}
+              disabled={api.submitting}
               options={api.valueIdOptions}
               restoreFocus={
                 quickSelectFocus?.id === data.id &&
@@ -280,6 +293,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
                   {...{ placeholder: "E.g.: Version 7" }}
                   style={{ width: "100%" }}
                   value={data.valueName}
+                  disabled={api.submitting}
                   onChange={(e) => setField("valueName", e.target.value)}
                 />
               </Field>
@@ -290,7 +304,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
               <ToggleField
                 label={"Set as fallback value"}
                 checked={data.fallbackValue}
-                disabled={!data.valueId}
+                disabled={api.submitting || !data.valueId}
                 description={
                   "Selected by default in the dropdown when no other value is chosen"
                 }
@@ -313,6 +327,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
                 {...{ placeholder: "0" }}
                 style={{ width: "100%" }}
                 value={api.priorityInput}
+                disabled={api.submitting}
                 onChange={(e) => api.setPriorityInput(e.target.value)}
                 onBlur={api.blurPriority}
               />

@@ -33,14 +33,20 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return this.resolvedInfo
   }
 
-  onInfoReady = (listener: (info: Info) => void) => {
-    this.infoListeners.add(listener)
-    return () => this.infoListeners.delete(listener)
+  get canPickFile() {
+    return !!this.resolvedInfo?.DECKY_USER_HOME
   }
+
+  // A Steam subscription has already tried getInfo once before subscribing.
+  onInfoReady = (listener: (info: Info) => void) => this.watchInfo(listener, 1)
 
   // Mounted views share getInfo's in-flight request. After the bounded retries,
   // a successful request from another consumer can still wake this view.
   observeInfo(listener: (info: Info) => void) {
+    return this.watchInfo(listener, 0)
+  }
+
+  private watchInfo(listener: (info: Info) => void, firstAttempt: number) {
     if (this.resolvedInfo) {
       listener(this.resolvedInfo)
       return () => {}
@@ -48,39 +54,54 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
 
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
-    const unsubscribe = this.onInfoReady((info) => {
+    const ready = (info: Info) => {
       clearTimeout(timer)
       listener(info)
-    })
+    }
+    this.infoListeners.add(ready)
     const load = (attempt: number) => {
       void this.getInfo().catch((error) => {
         if (!active || this.resolvedInfo) return
-        if (attempt < 3)
-          timer = setTimeout(() => load(attempt + 1), 1000 * 2 ** attempt)
+        if (attempt < 3) schedule(attempt + 1)
         else console.error("DLO metadata unavailable", error)
       })
     }
-    load(0)
+    const schedule = (attempt: number) => {
+      timer = setTimeout(() => load(attempt), 1000 * 2 ** (attempt - 1))
+    }
+    if (firstAttempt) schedule(firstAttempt)
+    else load(0)
     return () => {
       active = false
       clearTimeout(timer)
-      unsubscribe()
+      this.infoListeners.delete(ready)
     }
   }
 
-  getInfo = () => {
-    return (this.info ??= api.get_info().then(
-      (info) => {
-        this.resolvedInfo = info
-        for (const listener of this.infoListeners) listener(info)
-        this.infoListeners.clear()
-        return info
-      },
-      (error) => {
-        this.info = undefined
-        throw error
-      },
-    ))
+  getInfo = () => (this.info ??= this.loadInfo())
+
+  private async loadInfo() {
+    // Decky can leave an RPC pending across a backend restart. Only the
+    // winning request may populate the cache or wake the mounted observers.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("DLO metadata timed out")),
+        5000,
+      )
+    })
+    try {
+      const info = await Promise.race([api.get_info(), timeout])
+      this.resolvedInfo = info
+      for (const listener of this.infoListeners) listener(info)
+      this.infoListeners.clear()
+      return info
+    } catch (error) {
+      this.info = undefined
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async pickFile() {

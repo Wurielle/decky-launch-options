@@ -7,6 +7,7 @@ import ts from "typescript"
 import { createSettingsService } from "../src/core/settings-service.ts"
 import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 import {
+  applyProfileLaunchOptions,
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
 } from "../src/adapters/decky/steam.ts"
@@ -112,6 +113,7 @@ beforeEach(async () => {
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
       if(method==='has_shell_script')return f.hasScript;
+      if(method==='get_info' && f.infoRequest)return f.infoRequest();
       if(method==='get_info' && f.infoError)throw f.infoError;
       if(method==='get_info')return ${JSON.stringify(info)};
       if(method==='get_settings')return structuredClone(f.settings);
@@ -304,6 +306,34 @@ test("a failed shortcut read neither saves a profile nor changes Steam", async (
   assert.equal(fixture.saves, 0)
   assert.deepEqual(fixture.writes, [])
   assert.equal(fixture.live, "--moondeck")
+})
+
+test("VDF-only shortcuts skip saves and writes until Steam provides live arguments", async () => {
+  fixture.nonSteam = true
+  fixture.live = undefined
+  fixture.shortcutRead = "--file"
+  fixture.settings.profiles[1] = { originalLaunchOptions: "--saved", state: {} }
+  fixture.release()
+
+  const snapshot = await new Promise((resolve) => {
+    const stop = fixture.store.subscribeApp("1", (value) => {
+      if (value.status === "loading") return
+      stop()
+      resolve(value)
+    })
+  })
+  assert.equal(snapshot.currentCommand, "--file")
+  assert.equal(snapshot.isAuthoritative, false)
+  await assert.rejects(actions.applyManagedCommand(snapshot), /Cannot apply/)
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--saved")
+
+  fixture.live = "--newer"
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--newer")
+  assert.deepEqual(fixture.writes, [info.COMMAND])
 })
 
 test("a missing launcher leaves unwrapped arguments intact", async () => {
@@ -698,6 +728,65 @@ test("a successful info retry reclassifies an open page without a new Steam even
   stop()
 })
 
+test("an isolated Steam subscription retries metadata and enables Browse without an external read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.live = info.COMMAND
+  fixture.infoError = Error("backend starting")
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, false)
+  assert.equal(snapshots.at(-1).status, "unknown")
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, true)
+  assert.equal(snapshots.at(-1).status, "managed")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+})
+
+test("a hung metadata request times out for Browse and cannot overwrite a successful retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const pending = Promise.withResolvers()
+  let reads = 0
+  fixture.infoRequest = () => (++reads === 1 ? pending.promise : info)
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  const browse = assert.rejects(
+    fixture.platform.pickFile(),
+    /metadata timed out/,
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, false)
+  assert.equal(reads, 1)
+  t.mock.timers.tick(5000)
+  await browse
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "unknown")
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(fixture.platform.canPickFile, true)
+  assert.equal(snapshots.at(-1).status, "unmanaged")
+  pending.resolve({ ...info, DECKY_USER_HOME: "/stale" })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.cachedInfo, info)
+  assert.equal(snapshots.length, 2)
+})
+
+test("a closed app page cancels its own metadata retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.infoError = Error("backend starting")
+  const stop = fixture.store.subscribeApp("1", () => {})
+  await new Promise((resolve) => setImmediate(resolve))
+  stop()
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.cachedInfo, undefined)
+})
+
 test("shortcut completion supersedes a loading snapshot waiting for metadata recovery", async (t) => {
   fixture.nonSteam = true
   fixture.live = info.COMMAND
@@ -858,6 +947,10 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   }
   for (const wrapper of [
     `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec ~/.dlo/run "\${@}"' -- %command%`,
+    `bash -c 'exec mangohud ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec /usr/bin/gamemoderun mangohud --dlsym /home/deck/.dlo/run "\${*}"' -- %command%`,
+    `sh -c 'exec gamescope -f -- env FOO=1 ~/.dlo/run "\${1}"' -- %command%`,
     `bash -c 'env -S ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'env --split-string="/home/deck/.dlo/run --flag" "$@"' -- %command%`,
     `bash -c 'env -S "-u LD_PRELOAD ~/.dlo/run" "$@"' -- %command%`,
@@ -887,6 +980,29 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   assert.deepEqual(fixture.writes, [])
 })
 
+test("unknown inline wrappers and expansions cannot authorize capture, startup or dismount writes", async () => {
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  fixture.settings.profiles[1] = profile
+  fixture.release()
+  for (const wrapper of [
+    `bash -c 'exec /opt/custom-wrapper ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec ~/.dlo/run "\${@:1}"' -- %command%`,
+  ]) {
+    fixture.live = wrapper
+    await actions.autoApplyIfEligible("1")
+    await restoreAppLaunchOptions(1, profile, info)
+    await applyProfileLaunchOptions(
+      1,
+      { ...profile, originalLaunchOptions: wrapper },
+      info,
+      { steam: true },
+    )
+    assert.equal(fixture.live, wrapper)
+  }
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
 test("path mentions and lookalike executables are not managed commands", async () => {
   withApiOptions()
   for (const command of [
@@ -896,6 +1012,7 @@ test("path mentions and lookalike executables are not managed commands", async (
     "%command% ~/.dlo/run",
     'LABEL="use ~/.dlo/run for this" %command%',
     'echo "/home/deck/.dlo/run" && %command%',
+    "env echo ~/.dlo/run %command%",
     "echo ~/.dlo/run&&wrapper %command%",
     `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run' && %command%`,
@@ -903,6 +1020,8 @@ test("path mentions and lookalike executables are not managed commands", async (
     `bash -c 'env --split-string echo ~/.dlo/run "$@"; exec "$@"' -- %command%`,
     `bash -c 'env -u LD_PRELOAD echo ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run "$1"; exec "$@"' -- %command%`,
+    `bash -c 'printf "%s" ~/.dlo/run "\${@}"; exec "$@"' -- %command%`,
+    `bash -c 'echo mangohud ~/.dlo/run "$@"; exec "$@"' -- %command%`,
   ]) {
     fixture.live = command
     assert.equal(

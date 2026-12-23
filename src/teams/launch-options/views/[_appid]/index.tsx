@@ -347,6 +347,7 @@ function AppLaunchOptions({ appId }: { appId: string }) {
   const service = useMachine(appLaunchOptionsMachine, {
     appId,
     settings,
+    loadSettings: false,
     preferences,
     store,
     platform,
@@ -404,7 +405,9 @@ function AppLaunchOptions({ appId }: { appId: string }) {
             },
             optionsTab("local", "Local"),
             optionsTab("global", "Global"),
-            ...api.groups.map((group) => optionsTab(group, group, group)),
+            ...api.groups.map((group) =>
+              optionsTab(api.groupTabId(group), group, group),
+            ),
           ]}
         />
       </div>

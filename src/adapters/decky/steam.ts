@@ -53,14 +53,24 @@ function shellClauses(command: string): string[][] {
   return clauses
 }
 
-// Skip command prefixes without mistaking an env flag or its operand for
-// the executable. Stop at the first real command, including echo or printf.
+// Follow known launch wrappers, but stop at data-only commands such as echo.
 function inlineCommand(words: string[]) {
   let index = 0
   while (index < words.length) {
     const word = words[index]
     if (/^(?:exec|command|--)$|^[A-Za-z_]\w*=/.test(word)) {
       index++
+      continue
+    }
+    if (/(?:^|\/)(?:gamemoderun|mangohud)$/.test(word)) {
+      index++
+      if (words[index] === "--dlsym") index++
+      continue
+    }
+    if (/(?:^|\/)gamescope$/.test(word)) {
+      const separator = words.indexOf("--", index + 1)
+      if (separator < 0) break
+      index = separator + 1
       continue
     }
     if (!/(?:^|\/)env$/.test(word)) break
@@ -92,17 +102,21 @@ function inlineCommand(words: string[]) {
   return words.slice(index)
 }
 
-export function appLaunchOptionsIncludesSupportedDloCommand(
+function classifyCommand(
   appLaunchOptions: string,
   info: DloCommandInfo,
-): boolean {
+): "managed" | "unmanaged" | "unknown" {
   const isLauncher = (word: string) =>
     !!word &&
     (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
+  const isDataCommand = (word: string) =>
+    /(?:^|\/)(?:echo|printf|test)$/.test(word)
 
-  return shellClauses(appLaunchOptions).some((words) => {
+  let uncertain = false
+  const managed = shellClauses(appLaunchOptions).some((words) => {
     const game = words.indexOf("%command%")
-    const prefix = game < 0 ? words : words.slice(0, game)
+    const prefix = inlineCommand(game < 0 ? words : words.slice(0, game))
+    if (isDataCommand(prefix[0])) return false
     if (game >= 0 && prefix.some(isLauncher)) return true
 
     // Saving sh -c 'exec ~/.dlo/run "$@"' -- %command% as the original
@@ -117,17 +131,32 @@ export function appLaunchOptionsIncludesSupportedDloCommand(
       )
         return false
       return shellClauses(script).some((parts) => {
-        const [executable, ...args] = inlineCommand(parts)
-        return (
-          isLauncher(executable) &&
-          args.some(
+        const command = inlineCommand(parts)
+        const launcher = command.findIndex(isLauncher)
+        if (launcher < 0 || isDataCommand(command[0])) return false
+        const forwardsGame = command
+          .slice(launcher + 1)
+          .some(
             (arg) =>
-              arg === "%command%" || (game >= 0 && /^\$[@*0-9]$/.test(arg)),
+              arg === "%command%" ||
+              (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
           )
-        )
+        if (launcher === 0 && forwardsGame) return true
+        // An unfamiliar wrapper or expansion may launch DLO. Do not capture
+        // its script as an original or claim ownership during dismount.
+        if (game >= 0 || forwardsGame) uncertain = true
+        return false
       })
     })
   })
+  return managed ? "managed" : uncertain ? "unknown" : "unmanaged"
+}
+
+export function appLaunchOptionsIncludesSupportedDloCommand(
+  appLaunchOptions: string,
+  info: DloCommandInfo,
+): boolean {
+  return classifyCommand(appLaunchOptions, info) === "managed"
 }
 
 function setAppLaunchOptions(appid: number, launchOptions: string) {
@@ -267,12 +296,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           ? "loading"
           : !isAuthoritative || !metadata
             ? "unknown"
-            : appLaunchOptionsIncludesSupportedDloCommand(
-                  currentCommand,
-                  metadata,
-                )
-              ? "managed"
-              : "unmanaged",
+            : classifyCommand(currentCommand, metadata),
       })
     }
 
@@ -294,8 +318,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
         lastLiveCommand = shortcut
           ? details.strShortcutLaunchOptions
           : details.strLaunchOptions
-        // Use the file for the initial shortcut read. Subsequent Steam
-        // notifications can confirm a write before the file is flushed.
+        // The file can lag Steam edits. Show it as a fallback, but only
+        // authorize changes when the live field can be compared at write time.
         if (!shortcut || (current > 1 && typeof lastLiveCommand === "string")) {
           void publish(lastLiveCommand)
           return
@@ -307,9 +331,9 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           .then((command) => {
             if (active && current === revision)
               void publish(
-                command === null ? undefined : (lastLiveCommand ?? command),
+                command === null ? undefined : lastLiveCommand,
                 false,
-                details.strLaunchOptions,
+                command ?? details.strLaunchOptions,
               )
           })
       },
@@ -433,7 +457,7 @@ export async function applyProfileLaunchOptions(
     // Only recover the original value left by unload. Other edits still go
     // through the existing page-visit flow.
     return current === profile.originalLaunchOptions &&
-      !appLaunchOptionsIncludesSupportedDloCommand(current, info)
+      classifyCommand(current, info) === "unmanaged"
       ? info.COMMAND
       : undefined
   })

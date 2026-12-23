@@ -228,6 +228,8 @@ test("reimport updates by ID without resetting profile or global choices and unr
       environmentVariableMerges: [{ ...rule, delimiter: ";" }],
     })
     await settle()
+    assert.equal(api().launchOptions[0].enableGlobally, true)
+    assert.match(api().warning, /Globally enabled/)
     api().submit()
     await settle()
   }
@@ -318,6 +320,25 @@ test("unloaded settings and empty recipes cannot be submitted", async (t) => {
   await settle()
   assert.equal(api().state, "reviewing")
   assert.equal(api().canSubmit, false)
+  assert.deepEqual(events, [])
+})
+
+test("a global choice restored during confirmation must be reviewed again", async (t) => {
+  const { api, settings, events } = await start(t)
+  api().open(recipe)
+  api().requestAddAllWithoutReview()
+  await settle()
+  const stale = api()
+  assert.equal(stale.hasGlobalOptions, false)
+  settings.queryClient.setQueryData(["settings"], {
+    ...settings.persisted(),
+    launchOptions: [launchOptionFactory({ ...option, enableGlobally: true })],
+  })
+  await settle()
+  stale.confirm()
+  await settle()
+  assert.equal(api().state, "reviewing")
+  assert.equal(api().hasGlobalOptions, true)
   assert.deepEqual(events, [])
 })
 

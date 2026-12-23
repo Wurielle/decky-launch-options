@@ -106,6 +106,7 @@ export interface PlatformAdapter {
   }
 
   formatExecutablePath(path: string): string
+  readonly canPickFile?: boolean
   pickFile?(): Promise<string | null>
   copyToClipboard?(text: string): Promise<void>
 }

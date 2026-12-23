@@ -6,7 +6,10 @@ import {
 } from "../../../core/machines"
 import { FaPlus, FaCodeBranch } from "react-icons/fa"
 import { usePlugin } from "../../../components/plugin-provider"
-import { CreateEnvironmentVariableMergeForm } from "../../../components/create-environment-variable-merge-form"
+import {
+  CreateEnvironmentVariableMergeContent,
+  useCreateEnvironmentVariableMerge,
+} from "../../../components/create-environment-variable-merge-form"
 import { UpdateEnvironmentVariableMergeForm } from "../../../components/update-environment-variable-merge-form"
 import { routes } from "../../../core/shared"
 
@@ -18,6 +21,8 @@ export function EnvironmentVariableMergesPage() {
       collection: "environmentVariableMerges",
     }),
   )
+  // Optimistic additions and rollbacks remount the keyed sidebar.
+  const create = useCreateEnvironmentVariableMerge()
   if (loading) return <SteamSpinner width="100%" height="100%" />
 
   const route = routes.environmentVariableMergesManagerItem
@@ -39,7 +44,7 @@ export function EnvironmentVariableMergesPage() {
           route: route("new"),
           content: (
             <DialogBody>
-              <CreateEnvironmentVariableMergeForm />
+              <CreateEnvironmentVariableMergeContent api={create} />
             </DialogBody>
           ),
         },

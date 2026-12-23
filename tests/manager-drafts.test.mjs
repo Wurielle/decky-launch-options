@@ -1,0 +1,127 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { compileFunction } from "node:vm"
+import ts from "typescript"
+import * as machines from "../src/core/machines/index.ts"
+import { routes } from "../src/core/shared.ts"
+import { setup } from "./core-fixture.mjs"
+import { settle, startMachine } from "./machine-fixture.mjs"
+
+function component(path, modules) {
+  const file = new URL(`../src/${path}.tsx`, import.meta.url)
+  const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  })
+  const exports = {}
+  compileFunction(outputText, ["exports", "require"])(
+    exports,
+    (id) => modules[id],
+  )
+  return exports
+}
+
+// Keep the page's hook instances across renders. The keyed sidebar's contents
+// must be able to remount with no local state after each optimistic list change.
+function manager(t, settings, stem, page) {
+  const pageServices = new Map()
+  const childServices = new Map()
+  let services, previousKey
+  const jsx = (type, props, key) => ({ type, props, key })
+  const provider = { usePlugin: () => ({ settings }) }
+  const modules = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react-icons/fa": {},
+    "@decky/ui": {},
+    "@zag-js/react": {
+      useMachine(machine, props) {
+        if (!services.has(machine)) {
+          const { actor } = startMachine(
+            t,
+            machine,
+            (service) => service,
+            props,
+          )
+          services.set(machine, actor.service)
+        }
+        return services.get(machine)
+      },
+    },
+    "../core/machines": machines,
+    "../../../core/machines": machines,
+    "../../../core/shared": { routes },
+    "./plugin-provider": provider,
+    "../../../components/plugin-provider": provider,
+    [`./${stem}-fields`]: {},
+    [`../../../components/update-${stem}-form`]: {},
+  }
+  modules[`../../../components/create-${stem}-form`] = component(
+    `components/create-${stem}-form`,
+    modules,
+  )
+  const Page = component(`teams/${stem}s/views/index`, modules)[page]
+  return () => {
+    services = pageServices
+    const sidebar = Page()
+    if (previousKey !== sidebar.key) {
+      childServices.clear()
+      previousKey = sidebar.key
+    }
+    services = childServices
+    const content = sidebar.props.pages[0].content.props.children
+    const form = content.type(content.props)
+    const [fields, button] = form.props.children
+    return {
+      key: sidebar.key,
+      fields: fields.props.api?.data ?? fields.props.data,
+      change: fields.props.api?.setField ?? fields.props.onChange,
+      submit: button.props.onClick,
+      disabled: button.props.disabled,
+    }
+  }
+}
+
+for (const [stem, page, collection] of [
+  ["launch-option", "LaunchOptionsPage", "launchOptions"],
+  [
+    "environment-variable-merge",
+    "EnvironmentVariableMergesPage",
+    "environmentVariableMerges",
+  ],
+]) {
+  test(`${page} keeps the submitted draft across optimistic remount and rollback`, async (t) => {
+    const { platform, settings } = setup(t)
+    await settings.load()
+    const render = manager(t, settings, stem, page)
+    const save = platform.saveSettings
+    const gate = Promise.withResolvers()
+    platform.saveSettings = () => gate.promise
+    const initial = render()
+    initial.change("name", "Retry me")
+    initial.submit()
+    await settle()
+    const pending = render()
+    assert.notEqual(pending.key, initial.key)
+    assert.equal(pending.disabled, true)
+    assert.equal(pending.fields.name, "Retry me")
+    pending.change("name", "Ignored during save")
+    pending.submit()
+    await settle()
+    assert.equal(settings.store.state[collection].length, 1)
+    platform.saveSettings = save
+    gate.reject(Error("disk full"))
+    await settle()
+    const retry = render()
+    assert.equal(retry.key, initial.key)
+    assert.equal(retry.disabled, false)
+    assert.deepEqual(retry.fields, pending.fields)
+    retry.submit()
+    await settle()
+    assert.deepEqual(platform.data[collection], [pending.fields])
+    assert.notEqual(render().fields.id, pending.fields.id)
+  })
+}

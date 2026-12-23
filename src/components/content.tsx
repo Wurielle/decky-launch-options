@@ -6,6 +6,7 @@ import {
 } from "@decky/ui"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { routes } from "../core/shared"
+import { copyCommand } from "../core/clipboard"
 import { usePlugin } from "./plugin-provider"
 import { DeveloperOptions } from "./developer-options"
 import { PluginSettings } from "./plugin-settings"
@@ -83,24 +84,10 @@ export function Content() {
               !platform.copyToClipboard
             }
             onClick={() => {
-              if (!command || !platform.copyToClipboard) return
-
-              platform.copyToClipboard(command).then(
-                () => {
-                  onNotify({
-                    tone: "success",
-                    title: "Copied to clipboard",
-                    body: command,
-                  })
-                },
-                () => {
-                  onNotify({
-                    tone: "error",
-                    title: "Copy failed",
-                    body: "Clipboard unavailable.",
-                  })
-                },
-              )
+              if (command)
+                void copyCommand(platform, store.capabilities, command).then(
+                  onNotify,
+                )
             }}
           >
             Copy DLO command

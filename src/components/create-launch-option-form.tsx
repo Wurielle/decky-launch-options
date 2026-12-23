@@ -8,13 +8,15 @@ import type { LaunchOption } from "../core/shared"
 import { LaunchOptionFields } from "./launch-option-fields"
 import { usePlugin } from "./plugin-provider"
 
-export function CreateLaunchOptionForm({
-  defaultValue,
-  onSubmit,
-}: {
+interface CreateLaunchOptionFormProps {
   defaultValue?: Partial<LaunchOption>
   onSubmit?: (values: LaunchOption) => void
-}) {
+}
+
+export function useCreateLaunchOption({
+  defaultValue,
+  onSubmit,
+}: CreateLaunchOptionFormProps = {}) {
   const { settings, onNotify } = usePlugin()
   const service = useMachine(launchOptionEditorMachine, {
     settings,
@@ -23,8 +25,19 @@ export function CreateLaunchOptionForm({
     onSubmit,
     onNotify,
   })
-  const api = connectLaunchOptionEditor(service)
+  return connectLaunchOptionEditor(service)
+}
 
+export function CreateLaunchOptionForm(props: CreateLaunchOptionFormProps) {
+  const api = useCreateLaunchOption(props)
+  return <CreateLaunchOptionContent api={api} />
+}
+
+export function CreateLaunchOptionContent({
+  api,
+}: {
+  api: ReturnType<typeof connectLaunchOptionEditor>
+}) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
       <LaunchOptionFields api={api} />

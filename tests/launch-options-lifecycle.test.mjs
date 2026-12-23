@@ -47,8 +47,15 @@ function mount({
 } = {}) {
   let saved
   const platformAdapter = {
-    getInfo: () =>
-      infoReady.then((value) => (platformAdapter.cachedInfo = value)),
+    observeInfo(notify) {
+      let active = true
+      infoReady.then((value) => {
+        if (active) notify((platformAdapter.cachedInfo = value))
+      })
+      return () => {
+        active = false
+      }
+    },
   }
   const context = vm.createContext({
     window,

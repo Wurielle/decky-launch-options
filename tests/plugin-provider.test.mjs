@@ -35,6 +35,7 @@ function fixture(t) {
     react: {
       createContext: () => ({ Provider: "Provider" }),
       useContext: () => context,
+      useState: (initial) => [initial, () => {}],
       useMemo: (read) => read(),
       useEffect(effect, deps) {
         if (previous && deps.every((item, i) => Object.is(item, previous[i])))
@@ -141,6 +142,24 @@ test("a standalone provider retries a failed startup settings load", async (t) =
   assert.equal(renderProvider().loading, false)
 })
 
+test("a mounted provider recovers from a transient failure without a second root", async (t) => {
+  const { platform, renderProvider, toasts, unmount } = fixture(t)
+  let reads = 0
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  platform.loadSettings = async () => {
+    if (++reads === 1) throw Error("starting")
+    return {}
+  }
+  assert.equal(renderProvider().loading, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(500)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(renderProvider().loading, false)
+  assert.deepEqual(toasts, [])
+  unmount()
+})
+
 test("settings controls persist the provider's preferences and adapter scopes", async (t) => {
   const { platform, settings, renderProvider, modules } = fixture(t)
   await settings.load()
@@ -165,6 +184,19 @@ test("settings controls persist the provider's preferences and adapter scopes", 
     showCommands: false,
     launchOptionSort: "local-active",
   })
+})
+
+test("settings hide all scope toggles when the store cannot auto-manage", async (t) => {
+  const { store, settings, renderProvider, modules } = fixture(t)
+  await settings.load()
+  store.capabilities.autoManage = false
+  renderProvider()
+  const { PluginSettings } = component("plugin-settings", modules)
+  const rows = PluginSettings().props.children.flat().filter(Boolean)
+  assert.deepEqual(
+    rows.map((row) => row.props.children.props.label),
+    ["Sort launch options", "Enable hierarchy display", "Show commands"],
+  )
 })
 
 const dialog = {

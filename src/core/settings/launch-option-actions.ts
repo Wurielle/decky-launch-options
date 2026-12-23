@@ -14,6 +14,31 @@ import {
 } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
+// Preview and persistence must agree about inherited global defaults.
+export function resolveImportDefaults(
+  existing: LaunchOption[],
+  incoming: LaunchOption[],
+) {
+  const globalIds = new Set(
+    existing.filter((item) => item.enableGlobally).map((item) => item.id),
+  )
+  const preservedGlobalIdByValueId = new Map(
+    incoming
+      .filter((item) => item.valueId && globalIds.has(item.id))
+      .map((item) => [item.valueId, item.id]),
+  )
+  const options = incoming.map((item) => {
+    const preserved = preservedGlobalIdByValueId.get(item.valueId)
+    const enableGlobally = preserved
+      ? item.id === preserved
+      : item.enableGlobally || globalIds.has(item.id)
+    return enableGlobally === item.enableGlobally
+      ? item
+      : { ...item, enableGlobally }
+  })
+  return { options, preservedGlobalIdByValueId }
+}
+
 export function createLaunchOptionActions(setSettings: SetSettings) {
   return {
     updateLaunchOptionsGroup: (group: string, nextGroup: string) => {
@@ -51,31 +76,16 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       environmentVariableMerges: EnvironmentVariableMerge[] = [],
     ) => {
       setSettings((draft) => {
-        const nextLaunchOptions = launchOptions.map(launchOptionFactory)
-        const existingGlobalIds = new Set(
-          draft.launchOptions
-            .filter((item) => item.enableGlobally)
-            .map((item) => item.id),
-        )
         // Keep the current global valueId choice during reimport. Apps without
         // explicit profile state inherit enableGlobally, so replacing it would
         // reset their visible selection.
-        const preservedGlobalIdByValueId = new Map(
-          nextLaunchOptions
-            .filter((item) => item.valueId && existingGlobalIds.has(item.id))
-            .map((item) => [item.valueId, item.id]),
-        )
+        const { options: nextLaunchOptions, preservedGlobalIdByValueId } =
+          resolveImportDefaults(
+            draft.launchOptions,
+            launchOptions.map(launchOptionFactory),
+          )
 
         nextLaunchOptions.forEach((nextLaunchOption) => {
-          if (existingGlobalIds.has(nextLaunchOption.id)) {
-            nextLaunchOption.enableGlobally = true
-          } else if (
-            nextLaunchOption.valueId &&
-            preservedGlobalIdByValueId.has(nextLaunchOption.valueId)
-          ) {
-            nextLaunchOption.enableGlobally = false
-          }
-
           const existingLaunchOptionIndex = draft.launchOptions.findIndex(
             (item) => item.id === nextLaunchOption.id,
           )
@@ -193,9 +203,16 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         normalizeFallbackValues(draft)
       })
     },
-    deleteLaunchOption: (id: LaunchOption["id"]) => {
+    deleteLaunchOption: (id: LaunchOption["id"], expectedValueId?: string) => {
       setSettings((draft) => {
         const index = draft.launchOptions.findIndex((item) => item.id === id)
+        if (
+          expectedValueId !== undefined &&
+          draft.launchOptions[index]?.valueId !== expectedValueId
+        )
+          throw new Error(
+            "The dropdown value changed. Review it before deleting.",
+          )
         if (index !== -1) draft.launchOptions.splice(index, 1)
         normalizeFallbackValues(draft)
       })
@@ -221,10 +238,29 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         normalizeFallbackValues(draft)
       })
     },
-    deleteLaunchOptionsByIds: (ids: string[]) => {
+    deleteLaunchOptionsByIds: (
+      ids: string[],
+      expected: { valueId: string } | { group: string },
+    ) => {
       setSettings((draft) => {
         const idsToDelete = new Set(ids)
         if (idsToDelete.size === 0) return
+        // A failed optimistic move can change membership before replay.
+        // Reject the whole confirmation before removing options or profile state.
+        if (
+          draft.launchOptions.filter(
+            (item) =>
+              idsToDelete.has(item.id) &&
+              ("group" in expected
+                ? item.group === expected.group
+                : item.valueId === expected.valueId),
+          ).length !== idsToDelete.size
+        )
+          throw new Error(
+            "group" in expected
+              ? "The group changed. Review it before deleting."
+              : "The dropdown changed. Review it before deleting.",
+          )
         draft.launchOptions = draft.launchOptions.filter(
           (item) => !idsToDelete.has(item.id),
         )

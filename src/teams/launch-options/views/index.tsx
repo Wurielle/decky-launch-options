@@ -6,7 +6,10 @@ import {
 } from "../../../core/machines"
 import { FaPlus, FaTerminal } from "react-icons/fa"
 import { usePlugin } from "../../../components/plugin-provider"
-import { CreateLaunchOptionForm } from "../../../components/create-launch-option-form"
+import {
+  CreateLaunchOptionContent,
+  useCreateLaunchOption,
+} from "../../../components/create-launch-option-form"
 import { UpdateLaunchOptionForm } from "../../../components/update-launch-option-form"
 import { routes } from "../../../core/shared"
 
@@ -15,6 +18,8 @@ export function LaunchOptionsPage() {
   const api = connectMasterDetail(
     useMachine(masterDetailMachine, { settings, collection: "launchOptions" }),
   )
+  // Optimistic additions and rollbacks remount the keyed sidebar.
+  const create = useCreateLaunchOption()
   if (loading) return <SteamSpinner width="100%" height="100%" />
 
   const route = routes.launchOptionsManagerItem
@@ -36,7 +41,7 @@ export function LaunchOptionsPage() {
           route: route("new"),
           content: (
             <DialogBody>
-              <CreateLaunchOptionForm />
+              <CreateLaunchOptionContent api={create} />
             </DialogBody>
           ),
         },

@@ -38,6 +38,7 @@ const jsx = dataURL(
 )
 const react = dataURL(`
   export const useRef = () => ({current:null});
+  export const useState = initial => [initial, () => {}];
   export const createContext = () => ({
     Provider: ({value, children}) => {
       globalThis.__dloRecipeFixture.plugin = value;
@@ -68,6 +69,8 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   "../stores": dataURL(`
     export const launchOptionsSyncService = {}, preferencesStore = {};
     export const settingsService = {
+      load: async () => globalThis.__dloRecipeFixture.settings,
+      store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
       persisted: () => globalThis.__dloRecipeFixture.settings,
       update: mutate => globalThis.__dloRecipeFixture.update(mutate),
     };

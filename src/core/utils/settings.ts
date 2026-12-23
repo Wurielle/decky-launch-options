@@ -20,6 +20,7 @@ export function normalizeSettings(
     profiles: nextSettings?.profiles || {},
     launchOptions: (nextSettings?.launchOptions || []).map((item) => ({
       ...item,
+      group: item.group || "",
       valueId: item.valueId || "",
       valueName: item.valueName || "",
       fallbackValue: !!item.fallbackValue,

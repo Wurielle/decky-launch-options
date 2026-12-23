@@ -63,7 +63,14 @@ export function createProfileActions(
         const siblings = draft.launchOptions.filter(
           (item) => item.valueId === valueId,
         )
-        if (siblings.length === 0) return
+        // A preceding save can fail after selection, removing the selected
+        // copy or changing the scope before this mutation is replayed.
+        if (
+          !valueId ||
+          !siblings.some((item) => item.id === selectedLaunchOptionId) ||
+          siblings.some((item) => item.enableGlobally) !== setAsDefault
+        )
+          throw new Error("The dropdown changed. Select a value again.")
 
         if (setAsDefault) {
           siblings.forEach((item) => {

@@ -40,6 +40,8 @@ type Schema = {
     sync: ReturnType<typeof createLaunchOptionsSyncService>
     preferences: PreferencesStore
     appId: string
+    /** Set to false when the host owns loading, retries and error feedback. */
+    loadSettings?: boolean
     onNotify?: (notification: Notification) => void
   }
   state: "loading" | "ready" | "applying"
@@ -56,7 +58,12 @@ type Schema = {
     | { type: "SNAPSHOT"; snapshot: StoreAppSnapshot }
     | { type: "SELECT_TAB"; tab: string }
     | { type: "TOGGLE_OPTION"; id: string; value: boolean }
-    | { type: "SELECT_VALUE_ID"; valueId: string; id: string }
+    | {
+        type: "SELECT_VALUE_ID"
+        valueId: string
+        id: string
+        scope: LaunchOptionScope
+      }
     | { type: "SET_ORIGINAL" | "SET_OVERRIDE"; value: string }
     | {
         type: "SET_DISABLE_AUTO_MANAGE" | "SET_OVERRIDE_ENABLED"
@@ -116,7 +123,9 @@ function controls(inputs: Inputs) {
       ? actions.getAppOverrideCommand(key)
       : "",
     canBrowseOverride:
-      capabilities.overrideCommand && !!prop("platform").pickFile,
+      capabilities.overrideCommand &&
+      !!prop("platform").pickFile &&
+      prop("platform").canPickFile !== false,
     canManuallyChange,
     showApply:
       capabilities.manualApply &&
@@ -138,15 +147,27 @@ function controls(inputs: Inputs) {
   }
 }
 
+const builtInTabs = new Set(["local", "global", "__advanced"])
+
+// Keep ordinary group IDs stable. Escape the prefix itself so even a group
+// named "group:local" is distinct from a group named "local".
+function groupTabId(group: string) {
+  return builtInTabs.has(group) ||
+    group.startsWith("group:") ||
+    group in Object.prototype
+    ? `group:${group}`
+    : group
+}
+
 function validTab(tab: string, options: LaunchOption[]) {
-  return ["local", "global", "__advanced"].includes(tab) ||
-    options.some((item) => item.group && item.group === tab)
+  return builtInTabs.has(tab) ||
+    options.some((item) => item.group && groupTabId(item.group) === tab)
     ? tab
     : "local"
 }
 
-function optionLists(inputs: Inputs) {
-  const { prop } = inputs
+function optionLists(inputs: Service<Schema>) {
+  const { prop, send } = inputs
   const key = profileKey(inputs)
   const { store, actions } = prop("settings")
   const options = store.state.launchOptions
@@ -221,7 +242,7 @@ function optionLists(inputs: Inputs) {
   const groupedItems = Object.fromEntries(
     groups.map((group) => {
       const { local, global } = partition(group)
-      tabCounts[group] = count([...local, ...global])
+      tabCounts[groupTabId(group)] = count([...local, ...global])
       return [group, { local: rows(local), global: rows(global) }] as const
     }),
   )
@@ -232,12 +253,22 @@ function optionLists(inputs: Inputs) {
     : ["local", "global"]
   return {
     groups,
+    groupTabId,
     localItems: rows(local),
     globalItems: rows(global),
     groupedItems,
     tabCounts,
     groupSectionOrder,
     showCommands,
+    // Capture the rendered scope. A menu callback can outlive an optimistic
+    // change that moved its row between Local and Global.
+    selectValueId: (valueId: string, id: string) =>
+      send({
+        type: "SELECT_VALUE_ID",
+        valueId,
+        id,
+        scope: globalIds.has(valueId) ? "global" : "local",
+      }),
   }
 }
 
@@ -261,13 +292,20 @@ function edit(params: Params<Schema>) {
       break
     case "SELECT_VALUE_ID": {
       const siblings = options.filter((item) => item.valueId === event.valueId)
-      if (!event.valueId || !siblings.some((item) => item.id === event.id))
+      const scope = siblings.some((item) => item.enableGlobally)
+        ? "global"
+        : "local"
+      if (
+        !event.valueId ||
+        scope !== event.scope ||
+        !siblings.some((item) => item.id === event.id)
+      )
         return
       actions.setAppValueIdState(
         key,
         event.valueId,
         event.id,
-        siblings.some((item) => item.enableGlobally),
+        event.scope === "global",
       )
       break
     }
@@ -296,7 +334,10 @@ function edit(params: Params<Schema>) {
       if (pending.type === "renameGroup") {
         if (!options.some((item) => item.group === pending.group)) return
         actions.updateLaunchOptionsGroup(pending.group, pending.nextGroup)
-        context.set("tab", pending.nextGroup || "local")
+        context.set(
+          "tab",
+          pending.nextGroup ? groupTabId(pending.nextGroup) : "local",
+        )
       } else {
         // Exclude siblings added or moved since the dialog opened.
         const targets = options.filter(
@@ -307,7 +348,12 @@ function edit(params: Params<Schema>) {
               : item.valueId === pending.valueId),
         )
         if (!targets.length) return
-        actions.deleteLaunchOptionsByIds(targets.map((item) => item.id))
+        actions.deleteLaunchOptionsByIds(
+          targets.map((item) => item.id),
+          pending.type === "deleteOption"
+            ? { valueId: pending.valueId }
+            : { group: pending.group },
+        )
       }
       break
     }
@@ -555,7 +601,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
           refresh()
         })
         if (!waitingForSettings) send({ type: "SETTINGS_READY" })
-        else
+        else if (prop("loadSettings") !== false)
           void settings.load().catch((error) =>
             send({
               type: "ERROR",
@@ -610,8 +656,6 @@ export function connect(service: Service<Schema>) {
     selectTab: (tab: string) => send({ type: "SELECT_TAB", tab }),
     toggleOption: (id: string, value: boolean) =>
       send({ type: "TOGGLE_OPTION", id, value }),
-    selectValueId: (valueId: string, id: string) =>
-      send({ type: "SELECT_VALUE_ID", valueId, id }),
     duplicateOption: (id: string) => send({ type: "DUPLICATE_OPTION", id }),
     setOriginalLaunchOptions: (value: string) =>
       send({ type: "SET_ORIGINAL", value }),

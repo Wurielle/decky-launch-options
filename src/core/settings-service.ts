@@ -1,8 +1,9 @@
-import { QueryClient } from "@tanstack/query-core"
+import { QueryClient, type QueryFunctionContext } from "@tanstack/query-core"
 import { Store } from "@tanstack/store"
+import { isEqual } from "es-toolkit"
 import { produce } from "immer"
 import type { PlatformAdapter } from "./adapters/index.ts"
-import type { Settings } from "./shared.ts"
+import type { Settings, StoredSettings } from "./shared.ts"
 import { createEnvironmentVariableMergeActions } from "./settings/environment-variable-merge-actions.ts"
 import { createLaunchOptionActions } from "./settings/launch-option-actions.ts"
 import { createProfileActions } from "./settings/profile-actions.ts"
@@ -19,10 +20,21 @@ export function createSettingsService(
   platform: PlatformAdapter,
   queryClient = new QueryClient(),
 ) {
+  // Compare the file as read, before normalization assigns IDs to legacy rules.
+  let baseline: StoredSettings | null | undefined
+  let generation = 0
   const settingsQuery = {
     queryKey: settingsKey,
-    queryFn: async () => normalizeSettings(await platform.loadSettings()),
-    staleTime: Infinity,
+    networkMode: "always" as const,
+    queryFn: async ({ signal }: QueryFunctionContext) => {
+      const raw = await platform.loadSettings()
+      // Reopening a modal must not regenerate IDs for unchanged legacy rules.
+      const saved = persisted()
+      if (saved && isEqual(raw, baseline)) return saved
+      if (!signal.aborted && !pending.length) baseline = raw
+      return normalizeSettings(raw)
+    },
+    staleTime: 0,
     // Dismount needs the last persisted originals even with no mounted views.
     gcTime: Infinity,
   }
@@ -48,6 +60,8 @@ export function createSettingsService(
   // Consumers outside the editor (including the public API) need the data
   // the launcher can actually read, even while the UI shows pending edits.
   function load() {
+    const saved = persisted()
+    if (pending.length && saved) return Promise.resolve(saved)
     return queryClient.fetchQuery(settingsQuery)
   }
 
@@ -62,9 +76,11 @@ export function createSettingsService(
     if (!persisted()) throw new Error("Settings have not loaded")
     let next = produce(store.state, recipe)
     if (next === store.state && !pending.length) return next
+    const editGeneration = generation
     const previousError = saveError.state
     let replayError: unknown
     pending.push((base) => {
+      if (editGeneration !== generation) return base
       try {
         next = produce(base, recipe)
         replayError = undefined
@@ -82,11 +98,31 @@ export function createSettingsService(
         let failed = false
         try {
           assertActive()
+          if (editGeneration !== generation)
+            throw new Error(
+              "Settings changed externally. Please retry your edit.",
+            )
           if (replayError) throw replayError
           if (next === persisted()) return next
+          // Decky has no file watcher. Never replace a library restored since
+          // the editor opened with a whole-file save from the previous library.
+          if (!platform.subscribeExternalChanges && baseline !== undefined) {
+            const current = await platform.loadSettings()
+            assertActive()
+            if (!isEqual(current, baseline)) {
+              generation++
+              baseline = current
+              await queryClient.cancelQueries({ queryKey: settingsKey })
+              queryClient.setQueryData(settingsKey, normalizeSettings(current))
+              throw new Error(
+                "Settings changed externally. Please retry your edit.",
+              )
+            }
+          }
           await queryClient
             .getMutationCache()
             .build(queryClient, {
+              networkMode: "always",
               mutationFn: (settings: Settings) => {
                 // A paused mutation can resume after the plugin has dismounted.
                 assertActive()
@@ -94,6 +130,7 @@ export function createSettingsService(
               },
             })
             .execute(next)
+          baseline = next
           await queryClient.cancelQueries({ queryKey: settingsKey })
           queryClient.setQueryData(settingsKey, next)
           if (saveError.state === previousError) saveError.setState(() => null)
@@ -137,8 +174,12 @@ export function createSettingsService(
     })
   })
 
-  const invalidateBackups = (profileKey: string) =>
-    queryClient.invalidateQueries({ queryKey: backupsKey(profileKey) })
+  async function invalidateBackups(profileKey: string) {
+    const filter = { queryKey: backupsKey(profileKey) }
+    // Invalidation alone reuses a pending first fetch, even after deletion.
+    await queryClient.cancelQueries(filter)
+    await queryClient.invalidateQueries(filter)
+  }
 
   return {
     queryClient,
@@ -152,6 +193,7 @@ export function createSettingsService(
     flush: () => lastSave,
     backupsQuery: (profileKey: string) => ({
       queryKey: backupsKey(profileKey),
+      networkMode: "always" as const,
       queryFn: () => platform.listBackups(profileKey),
     }),
     async saveBackup(profileKey: string, command: string) {

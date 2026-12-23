@@ -234,6 +234,81 @@ test("priority keeps a partial minus, resets on blur, and follows external edits
   assert.equal(api().priorityInput, "9")
 })
 
+// Vanilla Zag commits all context immediately. Delay ordinary bindables through
+// the current event batch to exercise the reads that must also work in React.
+const batchedEditor = {
+  ...launchOptionEditorMachine,
+  context(params) {
+    return launchOptionEditorMachine.context({
+      ...params,
+      bindable(props) {
+        const field = params.bindable(props)
+        if (props().sync) return field
+        return {
+          ...field,
+          set: (value) => queueMicrotask(() => field.set(value)),
+        }
+      },
+    })
+  },
+}
+
+test("batched priority blur and submit read the latest input", async (t) => {
+  const { settings } = setup(t)
+  await settings.load()
+  const { api } = startMachine(t, batchedEditor, connect, {
+    settings,
+    mode: "create",
+    defaultValue: { priority: 4 },
+  })
+  api().setPriorityInput("-")
+  api().blurPriority()
+  api().submit()
+  await settle()
+  assert.equal(settings.persisted().launchOptions[0].priority, 0)
+  api().setPriorityInput("-")
+  await settle()
+  api().setPriorityInput("-8")
+  api().blurPriority()
+  api().submit()
+  await settle()
+  assert.equal(settings.persisted().launchOptions[0].priority, -8)
+})
+
+test("batched removals retarget twice and a duplicate joins same-tick rename and delete", async (t) => {
+  const { settings, platform } = setup(t)
+  platform.data.launchOptions = ["a", "b", "c"].map((id) =>
+    launchOptionFactory({ id, valueId: "version" }),
+  )
+  await settings.load()
+  const { api } = startMachine(t, batchedEditor, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId: "a",
+    deleteByValueId: true,
+  })
+  await settle()
+  settings.actions.deleteLaunchOption("a")
+  settings.actions.deleteLaunchOption("c")
+  await settle()
+  assert.equal(api().activeId, "b")
+  api().duplicateValue("b")
+  api().setField("name", "New")
+  api().requestDelete()
+  await settle()
+  assert.deepEqual(
+    api().siblings.map((item) => item.name),
+    ["New", "New"],
+  )
+  assert.deepEqual(
+    api().pendingConfirmation.ids,
+    api().siblings.map((item) => item.id),
+  )
+  api().confirm()
+  await settle()
+  assert.deepEqual(settings.persisted().launchOptions, [])
+})
+
 test("dropdown uses reverse display order, unique copies, fallback and bounded moves", async (t) => {
   const { api, events, find } = await editor(t)
   const ids = () => api().siblings.map((item) => item.id)
@@ -468,6 +543,138 @@ test("nested deletion retargets the parent and closes it only after the last sav
   await remove(last)
   assert.equal(api().data, undefined)
   assert.equal(closed, 1)
+})
+
+test("legacy options without a group accept typed and quick-selected groups", async (t) => {
+  const { platform, settings, events } = setup(t)
+  platform.data.launchOptions = [
+    { id: "a", name: "Old", on: "--old", off: "", enableGlobally: false },
+    launchOptionFactory({ id: "b", group: "Tools" }),
+  ]
+  await settings.load()
+  const { api } = startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId: "a",
+  })
+  assert.equal(api().data.group, "")
+  api().setField("group", "Typed")
+  await settle()
+  assert.equal(platform.data.launchOptions[0].group, "Typed")
+  api().setField(
+    "group",
+    api().groupOptions.find((name) => name === "Tools"),
+  )
+  await settle()
+  assert.equal(platform.data.launchOptions[0].group, "Tools")
+  assert.deepEqual(events, ["save", "save"])
+})
+
+for (const [target, replay] of [
+  ["group", false],
+  ["group", true],
+  ["value", true],
+]) {
+  test(`a failed rejoin invalidates ${target} deletion ${replay ? "during replay" : "before confirmation"}`, async (t) => {
+    let closed = 0
+    const { api, settings, platform, notifications, find } = await editor(t, {
+      deleteByValueId: true,
+      onDelete: () => closed++,
+    })
+    const move = (valueId) =>
+      settings.actions.updateLaunchOption(find("b"), "valueId", valueId, false)
+    move("channel")
+    await settings.flush()
+    const before = structuredClone(platform.data)
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings
+    platform.saveSettings = () => gate.promise
+    move("version")
+    if (target === "group") api().requestDelete()
+    else api().requestDeleteValue("b")
+    await settle()
+    const dialog = api()
+    assert.equal(dialog.pendingConfirmation.valueId, "version")
+    if (replay) {
+      dialog.confirm()
+      await settle()
+      assert.equal(find("b"), undefined)
+    }
+    platform.saveSettings = save
+    gate.reject(Error("move failed"))
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    if (!replay) {
+      dialog.confirm()
+      await settle()
+    } else {
+      assert.equal(notifications.at(-1).tone, "error")
+    }
+    assert.equal(closed, 0)
+    assert.equal(api().activeId, "a")
+    assert.deepEqual(settings.store.state, before)
+    assert.deepEqual(platform.data, before)
+  })
+}
+
+for (const failLast of [true, false]) {
+  test(`overlapping deletes wait for the last save to ${failLast ? "fail" : "succeed"}`, async (t) => {
+    let closed = 0
+    const { api, platform, settings } = await editor(
+      t,
+      { onDelete: () => closed++ },
+      [
+        { id: "a", valueId: "version" },
+        { id: "b", valueId: "version" },
+      ],
+    )
+    const first = Promise.withResolvers()
+    const last = Promise.withResolvers()
+    const gates = [first, last]
+    platform.saveSettings = () => gates.shift().promise
+    for (const id of ["a", "b"]) {
+      api().requestDeleteValue(id)
+      await settle()
+      api().confirm()
+      await settle()
+    }
+    assert.equal(api().data, undefined)
+    first.resolve()
+    await settle()
+    assert.equal(closed, 0)
+    if (failLast) last.reject(Error("last failed"))
+    else last.resolve()
+    await settle()
+    assert.equal(closed, failLast ? 0 : 1)
+    assert.equal(api().activeId, failLast ? "b" : undefined)
+    assert.equal(settings.persisted().launchOptions.length, failLast ? 1 : 0)
+  })
+}
+
+test("a failed non-active delete restores the editor when the active deletion succeeds", async (t) => {
+  let closed = 0
+  const { api, platform } = await editor(t, { onDelete: () => closed++ }, [
+    { id: "a", valueId: "version" },
+    { id: "b", valueId: "version" },
+  ])
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => gate.promise
+  for (const id of ["b", "a"]) {
+    api().requestDeleteValue(id)
+    await settle()
+    api().confirm()
+    await settle()
+  }
+  platform.saveSettings = save
+  gate.reject(Error("first failed"))
+  await settle()
+  assert.equal(closed, 0)
+  assert.equal(api().activeId, "b")
+  assert.deepEqual(
+    platform.data.launchOptions.map((item) => item.id),
+    ["b"],
+  )
 })
 
 test("failed create keeps the draft for retry, failed live writes roll back and notify", async (t) => {

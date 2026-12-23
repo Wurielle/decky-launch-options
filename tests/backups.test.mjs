@@ -13,6 +13,74 @@ const first = {
 const empty = { key: profileKey, id: "2", date: "unknown", command: "" }
 const unrelated = { ...first, key: "library:other", command: "--other" }
 
+test("reopening a failed list does not announce a cached error", async (t) => {
+  const { store, settings, platform } = setup(t)
+  const notices = []
+  const open = () =>
+    startMachine(t, backupsMachine, connect, {
+      settings,
+      platform,
+      profileKey,
+      capabilities: store.capabilities,
+      onNotify: (n) => notices.push(n),
+    })
+  platform.listBackups = async () => {
+    throw Error("once")
+  }
+  const a = open()
+  await settle()
+  a.actor.stop()
+  platform.listBackups = async () => [first]
+  const b = open()
+  await settle()
+  assert.deepEqual(b.api().backups, [first])
+  assert.equal(notices.length, 1)
+})
+
+test("delete-all during the initial read never republishes a deleted row", async (t) => {
+  const { store, settings, platform } = setup(t)
+  const gate = Promise.withResolvers()
+  let reads = 0
+  platform.listBackups = async () => (++reads === 1 ? gate.promise : [])
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  await settings.deleteAllBackups(profileKey)
+  gate.resolve([first])
+  await settle()
+  assert.equal(reads, 2)
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [])
+})
+
+test("headless actions enforce unsupported backup capabilities", async (t) => {
+  const { store, settings, platform, events } = setup(t)
+  await settings.load()
+  platform.backups = [first]
+  platform.copyToClipboard = async () => events.push("copy")
+  const capabilities = {
+    ...store.capabilities,
+    originalLaunchOptions: false,
+    copyCommand: false,
+  }
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities,
+  })
+  await settle()
+  api().copy(first.id)
+  api().restore(first.id)
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "ready")
+})
+
 async function start(t, backups = [first, empty, unrelated]) {
   const fixture = setup(t)
   const { platform, settings } = fixture
@@ -21,6 +89,7 @@ async function start(t, backups = [first, empty, unrelated]) {
   const notifications = []
   const restored = []
   const machine = startMachine(t, backupsMachine, connect, {
+    capabilities: fixture.store.capabilities,
     settings,
     platform,
     profileKey,
@@ -248,7 +317,7 @@ test("restore and delete failures preserve data and never notify success", async
 })
 
 test("a query failure leaves loading, reports once and recovers after invalidation", async (t) => {
-  const { platform, settings } = setup(t)
+  const { platform, settings, store } = setup(t)
   await settings.load()
   const notifications = []
   const list = platform.listBackups
@@ -256,6 +325,7 @@ test("a query failure leaves loading, reports once and recovers after invalidati
     throw Error("unavailable")
   }
   const { api } = startMachine(t, backupsMachine, connect, {
+    capabilities: store.capabilities,
     settings,
     platform,
     profileKey,

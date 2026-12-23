@@ -10,6 +10,10 @@ import {
   appLaunchOptionsMachine,
   connect,
 } from "../src/core/machines/app-launch-options.ts"
+import {
+  launchOptionEditorMachine,
+  connect as connectEditor,
+} from "../src/core/machines/launch-option-editor.ts"
 import { launchOptionFactory } from "../src/core/shared.ts"
 import { appId, profileKey, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
@@ -247,6 +251,179 @@ test("app rows use hierarchy and sort preferences, count active commands and sel
   assert.equal(api().localItems[1].indentLevel, 0)
 })
 
+async function dropdownWithPendingSave(t, global) {
+  const fixture = await appMachine(
+    t,
+    [
+      { id: "a", valueId: "mode", enableGlobally: global },
+      { id: "b", valueId: "mode" },
+    ],
+    ({ platform }) => {
+      platform.data.profiles = {
+        [profileKey]: { state: { a: true }, originalLaunchOptions: "" },
+        other: { state: { b: true }, originalLaunchOptions: "" },
+      }
+    },
+  )
+  const { platform, settings } = fixture
+  const original = structuredClone(settings.persisted())
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => {
+    platform.saveSettings = save
+    return gate.promise
+  }
+  const editor = startMachine(t, launchOptionEditorMachine, connectEditor, {
+    mode: "edit",
+    launchOptionId: "a",
+    settings,
+  })
+  return { ...fixture, original, gate, editor }
+}
+
+for (const scope of ["local", "global"]) {
+  test(`a failed duplicate cannot replay a ${scope} selection against the remaining values`, async (t) => {
+    const { api, settings, gate, editor, original, events, notifications } =
+      await dropdownWithPendingSave(t, scope === "global")
+    editor.api().duplicateValue("b")
+    await settle()
+    editor.actor.stop()
+    const row = api()[`${scope}Items`][0]
+    const copy = row.choices.find(({ id }) => id !== "a" && id !== "b")
+    api().selectValueId("mode", copy.id)
+    await settle()
+    assert.equal(api()[`${scope}Items`][0].selectedId, copy.id)
+    gate.reject(Error("duplicate failed"))
+    await assert.rejects(settings.flush(), /dropdown changed/)
+    await settle()
+    assert.deepEqual(settings.persisted(), original)
+    assert.deepEqual(settings.store.state, original)
+    assert.deepEqual(events, [])
+    assert.match(notifications.at(-1).body, /dropdown changed/)
+  })
+}
+
+for (const timing of ["before", "after"]) {
+  test(`a Local choice made ${timing} scope rollback cannot change global defaults`, async (t) => {
+    const { api, settings, gate, editor, original, events } =
+      await dropdownWithPendingSave(t, true)
+    editor.api().setField("enableGlobally", false)
+    await settle()
+    editor.actor.stop()
+    const local = api()
+    assert.equal(local.localItems.length, 1)
+    const select = async () => {
+      local.selectValueId("mode", "b")
+      await settle()
+    }
+    if (timing === "before") {
+      await select()
+      assert.equal(api().localItems[0].selectedId, "b")
+    }
+    gate.reject(Error("scope change failed"))
+    await assert.rejects(
+      settings.flush(),
+      timing === "before" ? /dropdown changed/ : /scope change failed/,
+    )
+    await settle()
+    if (timing === "after") await select()
+    assert.equal(api().globalItems[0].selectedId, "a")
+    assert.deepEqual(settings.persisted(), original)
+    assert.deepEqual(settings.store.state, original)
+    assert.deepEqual(events, [])
+  })
+}
+
+test("a failed move cannot replay deletion of a value now in another dropdown", async (t) => {
+  const { api, settings, gate, original, events } =
+    await dropdownWithPendingSave(t, false)
+  const [a] = original.launchOptions
+  settings.actions.updateLaunchOption(a, "valueId", "other", false)
+  await settle()
+  api().requestDeleteOption("a")
+  await settle()
+  assert.deepEqual(api().pendingConfirmation.ids, ["a"])
+  api().confirm()
+  await settle()
+  gate.reject(Error("move failed"))
+  await assert.rejects(settings.flush(), /dropdown changed/)
+  assert.deepEqual(settings.persisted(), original)
+  assert.deepEqual(settings.store.state, original)
+  assert.deepEqual(events, [])
+})
+
+test("imported groups have distinct tab IDs and numeric badges even for reserved names", async (t) => {
+  const { api, settings } = await appMachine(t)
+  const names = [
+    "local",
+    "global",
+    "__advanced",
+    "__proto__",
+    "group:local",
+    "constructor",
+  ]
+  settings.actions.batchCreateLaunchOptions(
+    names.map((group) =>
+      launchOptionFactory({
+        group,
+        name: group,
+        on: "--group",
+        enableGlobally: true,
+      }),
+    ),
+  )
+  await settings.flush()
+  const { groups, groupTabId, tabCounts, groupedItems } = api()
+  assert.equal(groups.length, names.length)
+  const ids = new Set(["local", "global", "__advanced"])
+  assert.equal(tabCounts.local, 0)
+  assert.equal(tabCounts.global, 0)
+  for (const name of names) {
+    const id = groupTabId(name)
+    assert.ok(!ids.has(id))
+    ids.add(id)
+    assert.equal(tabCounts[id], 1)
+    assert.equal(groupedItems[name].global[0].launchOption.name, name)
+    api().selectTab(id)
+    await settle()
+    assert.equal(api().activeTab, id)
+  }
+  api().renameGroup("constructor", "global")
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().activeTab, groupTabId("global"))
+  assert.equal(api().tabCounts[groupTabId("global")], 2)
+  api().requestDeleteGroup("global")
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().activeTab, "local")
+})
+
+test("a failed rename cannot replay a group deletion against the restored group", async (t) => {
+  const { api, settings, platform } = await appMachine(t, [
+    { id: "one", group: "A" },
+  ])
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    platform.saveSettings = save
+    await gate.promise
+  }
+  settings.actions.updateLaunchOptionsGroup("A", "B")
+  const rejected = assert.rejects(settings.flush(), /rename failed/)
+  api().requestDeleteGroup("B")
+  await settle()
+  api().confirm()
+  await settle()
+  const deletion = assert.rejects(settings.flush(), /group changed/)
+  gate.reject(Error("rename failed"))
+  await Promise.all([rejected, deletion])
+  assert.equal(settings.store.state.launchOptions[0].group, "A")
+  assert.equal(platform.data.launchOptions[0].group, "A")
+})
+
 test("group rename and deletion wait for confirmation, block conflicting actions and fall back when a group disappears", async (t) => {
   const { api, settings, events, send } = await appMachine(t, [
     { id: "one", group: "A" },
@@ -416,6 +593,29 @@ test("unsupported capabilities hide controls and reject actions even when sent d
   assert.deepEqual(notifications, [])
 })
 
+test("Browse rechecks picker readiness even for a previously enabled button", async (t) => {
+  const { api, platform } = await appMachine(t)
+  let picks = 0
+  platform.pickFile = async () => {
+    picks++
+    return "/game"
+  }
+  const ready = api()
+  assert.equal(ready.canBrowseOverride, true)
+  platform.canPickFile = false
+  assert.equal(api().canBrowseOverride, false)
+  ready.browseOverride()
+  await settle()
+  assert.equal(picks, 0)
+  assert.equal(api().state, "ready")
+  platform.canPickFile = true
+  assert.equal(api().canBrowseOverride, true)
+  api().browseOverride()
+  await settle()
+  assert.equal(picks, 1)
+  assert.equal(api().overrideCommand, "/game")
+})
+
 test("override browsing handles cancel, path formatting and disposal while the picker is open", async (t) => {
   const { api, actor, platform } = await appMachine(t)
   platform.pickFile = async () => null
@@ -496,6 +696,32 @@ test("failed actions report errors and return to ready without a stale confirmat
   assert.equal(notifications.length, 4)
   assert.ok(notifications.every((item) => item.tone === "error"))
   assert.equal(api().state, "ready")
+})
+
+test("a hosted app waits for the provider's retry without loading or reporting its error twice", async (t) => {
+  const fixture = setup(t)
+  let reads = 0
+  fixture.platform.loadSettings = async () => {
+    if (++reads === 1) throw Error("offline")
+    return {}
+  }
+  const notifications = []
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+    loadSettings: false,
+    onNotify: (notice) => notifications.push(notice),
+  })
+  await settle()
+  assert.equal(reads, 0)
+  await assert.rejects(fixture.settings.load(), /offline/)
+  await settle()
+  assert.equal(api().state, "loading")
+  assert.deepEqual(notifications, [])
+  await fixture.settings.load()
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.equal(reads, 2)
 })
 
 test("initial settings failure reports the error and a successful reload unlocks editing", async (t) => {

@@ -39,21 +39,22 @@ export function PluginSettings() {
           />
         </Field>
       </PanelSectionRow>
-      {store.autoManageScopes.map((scope) => (
-        <PanelSectionRow key={scope.id}>
-          <ToggleField
-            checked={autoManageByScope[scope.id]}
-            onChange={(value) => {
-              preferences.setState((state) => {
-                state.autoManageByScope[scope.id] = value
-              })
-            }}
-            description={scope.description}
-            label={scope.label}
-            bottomSeparator={"none"}
-          />
-        </PanelSectionRow>
-      ))}
+      {store.capabilities.autoManage &&
+        store.autoManageScopes.map((scope) => (
+          <PanelSectionRow key={scope.id}>
+            <ToggleField
+              checked={autoManageByScope[scope.id]}
+              onChange={(value) => {
+                preferences.setState((state) => {
+                  state.autoManageByScope[scope.id] = value
+                })
+              }}
+              description={scope.description}
+              label={scope.label}
+              bottomSeparator={"none"}
+            />
+          </PanelSectionRow>
+        ))}
       <PanelSectionRow>
         <ToggleField
           checked={useHierarchy}

@@ -19,6 +19,7 @@ export function LaunchOptionsBackupsModal({
 }: LaunchOptionsBackupsModalProps) {
   const { settings, platform, store, onNotify } = usePlugin()
   const service = useMachine(backupsMachine, {
+    capabilities: store.capabilities,
     settings,
     platform,
     profileKey,

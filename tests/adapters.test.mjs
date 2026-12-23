@@ -227,7 +227,8 @@ test("shortcut reads discard stale responses and keep fallback text non-authorit
   reads[0]("--old")
   await flush()
   assert.equal(snapshots.at(-1).currentCommand, "--new")
-  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  assert.equal(snapshots.at(-1).isAuthoritative, false)
+  assert.equal(snapshots.at(-1).status, "unknown")
   callback(details)
   reads[2](null)
   await flush()
@@ -240,4 +241,28 @@ test("shortcut reads discard stale responses and keep fallback text non-authorit
   reads[3]("--late")
   await flush()
   assert.equal(snapshots.length, count)
+})
+
+test("a shortcut file cannot authorize edits and late file reads cannot replace live details", async (t) => {
+  const pending = Promise.withResolvers()
+  const { callback, snapshots, stop } = subscribe(
+    t,
+    "42",
+    () => pending.promise,
+  )
+  const details = { strShortcutExe: "/bin/game" }
+  callback(details)
+  callback({ ...details, strShortcutLaunchOptions: "--live" })
+  pending.resolve(info.COMMAND)
+  await flush()
+  assert.equal(snapshots.at(-1).currentCommand, "--live")
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  assert.equal(snapshots.at(-1).status, "unmanaged")
+  callback(details)
+  await flush()
+  assert.equal(snapshots.at(-1).currentCommand, info.COMMAND)
+  assert.equal(snapshots.at(-1).isAuthoritative, false)
+  assert.equal(snapshots.at(-1).isExactManagedCommand, false)
+  assert.equal(snapshots.at(-1).status, "unknown")
+  stop()
 })
