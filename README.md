@@ -78,9 +78,9 @@ recipe import dialog. Review and accept each recipe before it is saved. Cancelli
 import leaves the preset dialog open: **Apply available options** selects only the
 available subset and explicitly lists skipped references. The green check appears only
 when **all** referenced options are effectively selected, including inherited globals
-and manually selected choices; there is no stored “applied” flag. Older imports without
-store provenance require a reviewed import from the originating store and are not
-matched by name or by an unscoped ID.
+and manually selected choices. The plugin checks your current selections each time.
+Presets reuse installed options by stable launch-option ID across recipe stores,
+including older imports without store metadata. A matching name alone is insufficient.
 
 Store authors can publish one JSON file per preset at
 `presets/steam/<app-id>/<preset-id>.json`:
@@ -99,10 +99,11 @@ Store authors can publish one JSON file per preset at
 ```
 
 The ID must match the filename. References use stable recipe IDs and individual
-launch-option IDs, **not** the shared dropdown `valueId`. Presets contain references,
-not commands or store URLs. References resolve only against their originating store's
-repository and branch; colliding IDs from other stores do not satisfy them. Duplicate
-references, ambiguous IDs, malformed files, and conflicting dropdown choices are rejected.
+launch-option IDs. Each dropdown value has its own ID, separate from the shared
+`valueId`. Presets contain references only. If an option is missing, the plugin
+looks up the referenced recipe in the preset store's repository and branch and
+offers it for review before import. Duplicate references, ambiguous IDs, malformed
+files, and conflicting dropdown choices are rejected.
 
 `author` is required and contains a GitHub username without an `@` prefix or profile
 URL. It appears in the list and review dialog. Optional `notes` are an array of plain
@@ -114,8 +115,11 @@ current app. Matching preset IDs in the two directories remain separate entries.
 
 Discovery uses GitHub's Contents API, caches by store configuration and app ID for five
 minutes, and limits preset/catalog requests to four in flight. **Refresh presets**
-bypasses the cache. A missing app directory is an empty result; other store errors are
-shown without hiding successful stores. No GitHub login or bundled token is required.
+bypasses the cache. A missing app directory counts as an empty result. The list
+shows each store and its discovery errors only when that store has at least one
+visible preset. Cached presets remain available after a failed refresh. If
+discovery fails and no presets are available, the list shows “No presets found
+for this app.” No GitHub login or bundled token is required.
 GitHub's unauthenticated rate limit is shared by IP, so rate-limit errors may require
 waiting before retrying. Preset export, sharing, and submission are not included.
 

@@ -205,26 +205,42 @@ function classifyCommand(
     (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
   const isDataCommand = (word: string) =>
     /(?:^|\/)(?:echo|printf|test)$/.test(word)
-  // A shell may expand HOME differently. This is enough to veto capture,
-  // never sufficient to authorize a restoration.
+  const launcherVariables = new Set<string>()
+  // A shell may expand HOME or an assigned variable differently. This is
+  // enough to veto capture, never sufficient to authorize a restoration.
   const mentionsLauncher = (word: string) => {
     // Shell groups can touch the executable and adjacent quoted segments
     // form one word, e.g. ("$HOME"/.dlo/run ...). Only veto capture here.
-    const matches = (part: string) =>
-      isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~"))
+    const matches = (part: string) => {
+      const variable = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$/.exec(part)
+      return variable
+        ? launcherVariables.has(variable[1] ?? variable[2])
+        : isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~"))
+    }
     return (
-      word.split(/[\s"'();&|]+/).some(matches) ||
+      word.split(/[\s"'();&|<>]+/).some(matches) ||
       word
         .replace(/["']/g, "")
-        .split(/[\s();&|]+/)
+        .split(/[\s();&|<>]+/)
         .some(matches)
     )
+  }
+  // An assignment alone is data. If a later clause invokes the variable,
+  // we cannot safely capture it or assume what its expansion will be.
+  function rememberAssignments(words: string[]) {
+    for (const word of words) {
+      const assignment = /^([A-Za-z_]\w*)=(.*)$/s.exec(word)
+      if (assignment && mentionsLauncher(assignment[2]))
+        launcherVariables.add(assignment[1])
+    }
   }
 
   let uncertain = false
   const managed = shellClauses(appLaunchOptions).some((words) => {
     const game = words.indexOf("%command%")
-    let prefix = inlineCommand(game < 0 ? words : words.slice(0, game))
+    const beforeGame = game < 0 ? words : words.slice(0, game)
+    let prefix = inlineCommand(beforeGame)
+    if (!isDataCommand(prefix[0])) rememberAssignments(beforeGame)
     // Each forwarding shell consumes its script and $0. Follow only an
     // executable "$@" with unchanged arguments, never a printed argument.
     while (prefix.length) {
@@ -242,6 +258,7 @@ function classifyCommand(
       for (const parts of shellClauses(shell.script)) {
         const command = inlineCommand(parts)
         if (isDataCommand(command[0])) continue
+        rememberAssignments(parts)
         dataOnly = false
         if (command[0] === "shift" || command[0] === "set") changedArgs = true
         if (!changedArgs && /^(?:\$@|\$\{@\})$/.test(command[0])) {
@@ -277,7 +294,10 @@ function classifyCommand(
               (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
           )
         if (launcher === 0 && forwardsGame) return true
-        if (game >= 0 || forwardsGame) uncertain = true
+        // A redirect may touch the placeholder, or a previous clause may
+        // supply the game via positional arguments. The launcher is still
+        // executable even if we cannot establish how the game is forwarded.
+        if (launcher === 0 || game >= 0 || forwardsGame) uncertain = true
       }
       if (dataOnly) return false
       if (shell.argv0 && mentionsLauncher(shell.argv0)) uncertain = true
@@ -316,6 +336,11 @@ interface SteamBackend {
 }
 
 const scopeId = (shortcut: boolean) => (shortcut ? "steam-non-steam" : "steam")
+
+// Stored keys are opaque. Only canonical Steam IDs own fields in Steam.
+export function isSteamProfileKey(key: string) {
+  return /^[1-9]\d*$/.test(key) && Number(key) <= 0xffffffff
+}
 
 export class SteamDeckyStoreAdapter implements StoreAdapter {
   private readonly refreshListeners = new Set<(appId: string) => void>()
@@ -356,7 +381,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
   }
 
   toProfileKey(appId: string) {
-    return appId
+    // Digit strings supplied by routes and the public API name the same app.
+    return /^\d+$/.test(appId) ? appId.replace(/^0+(?=\d)/, "") : appId
   }
 
   async isLauncherReady() {
@@ -371,6 +397,10 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     setAppLaunchOptions(Number(appId), command)
   }
 
+  refreshObservers = (appId: string) => {
+    for (const refresh of this.refreshListeners) refresh(appId)
+  }
+
   // Recheck the live field after the asynchronous settings save. Compare
   // and write in the same Steam callback so an intervening edit wins.
   async writeAppCommandIfCurrent(
@@ -379,7 +409,10 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     command: string,
     isEligible: () => boolean,
     expectedScopeId: string,
+    onIssued?: () => void,
   ) {
+    const profileKey = this.toProfileKey(appId)
+    if (!isSteamProfileKey(profileKey)) return false
     let attempted = false
     const confirmed = await updateAppLaunchOptions(
       Number(appId),
@@ -394,10 +427,10 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
         attempted = true
         return command
       },
+      onIssued,
     )
-    if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(appId)
-    if (attempted && command !== expected)
-      for (const refresh of this.refreshListeners) refresh(appId)
+    if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(profileKey)
+    if (attempted && command !== expected) this.refreshObservers(profileKey)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
 
@@ -405,6 +438,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     appId: string,
     onSnapshot: (snapshot: StoreAppSnapshot) => void,
   ) {
+    const profileKey = this.toProfileKey(appId)
+    if (!isSteamProfileKey(profileKey)) throw new Error("Invalid Steam app ID")
     let active = true
     let revision = 0
     let publication = 0
@@ -412,7 +447,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     let shortcutVerified = false
     let latestShortcutRead = 0
     let lastLiveCommand: string | undefined
-    let provisional = false
+    let provisional: { previous?: string; shortcut?: boolean } | undefined
     let stopWaitingForInfo: (() => void) | undefined
 
     const publish = async (
@@ -437,7 +472,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       const currentCommand = command ?? fallback
       onSnapshot({
         appId,
-        profileKey: this.toProfileKey(appId),
+        profileKey,
         autoManageScopeId: scopeId(shortcut),
         currentCommand,
         isAuthoritative,
@@ -458,7 +493,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       // Only Steam can confirm the write. Never authorize an automatic
       // replacement using an optimistic UI notification.
       if (lastLiveCommand === detail.launchOptions) return
-      provisional = true
+      provisional = { previous: lastLiveCommand, shortcut }
       revision++
       void publish(undefined, false, detail.launchOptions)
     }
@@ -473,7 +508,15 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           lastLiveCommand = shortcut
             ? details.strShortcutLaunchOptions
             : details.strLaunchOptions
-          if (typeof lastLiveCommand === "string") provisional = false
+          // A repeated pre-write field may precede a silent landing. Keep
+          // refresh eligibility until a distinct, newer live reply arrives.
+          if (
+            provisional &&
+            typeof lastLiveCommand === "string" &&
+            (lastLiveCommand !== provisional.previous ||
+              shortcut !== provisional.shortcut)
+          )
+            provisional = undefined
           // The file can lag Steam edits. Show it as a fallback, but only
           // authorize changes when the live field can be compared at write time.
           if (
@@ -489,7 +532,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
             void publish(undefined, true)
           latestShortcutRead = current
           void this.backend
-            .readShortcut(appId)
+            .readShortcut(profileKey)
             .catch(() => null)
             .then((command) => {
               if (!active || current !== latestShortcutRead) return
@@ -512,7 +555,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       if (
         !active ||
         !provisional ||
-        id !== appId ||
+        id !== profileKey ||
         !launchOptionsLifecycle.active
       )
         return
@@ -544,6 +587,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
 function updateAppLaunchOptions(
   appid: number,
   update: (current: string, isNonSteamApp: boolean) => string | undefined,
+  onIssued?: () => void,
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     let registration: { unregister(): void } | undefined
@@ -597,6 +641,7 @@ function updateAppLaunchOptions(
                 })
                 launchOptionsLifecycle.writes.add(pending)
                 setAppLaunchOptions(appid, next)
+                onIssued?.()
                 return
               }
             }
@@ -685,35 +730,55 @@ export async function applyProfileLaunchOptions(
   info: DloCommandInfo,
   getScopes: Record<string, boolean> | (() => Record<string, boolean>),
   restored?: RestoredAppLaunchOptions,
+  refreshObservers?: (appId: string) => void,
 ): Promise<boolean> {
-  return updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
-    if (!launchOptionsLifecycle.active) return undefined
-    const profile = typeof getProfile === "function" ? getProfile() : getProfile
-    if (!profile) return undefined
-    // A manual installation removed at unload resumes even when opted out.
-    // Missing-launcher recovery had already left the app unmanaged, so it
-    // must pass the current automatic management checks before resuming.
-    const scopes = typeof getScopes === "function" ? getScopes() : getScopes
-    const automatic =
-      !profile.disableAutoManageLaunchOptions && scopes[scopeId(isNonSteamApp)]
-    if (restored && (!restored.automaticRecovery || automatic)) {
-      const resume = resumeRestoration(
-        restored,
-        current,
-        scopeId(isNonSteamApp),
-        profile,
-        info,
-      )
-      if (resume !== undefined) return resume ?? undefined
-    }
-    // Confirm an observed opt-out or external edit without issuing a setter.
-    // A timeout instead leaves the previous handoff available on next reload.
-    if (!automatic) return current
-    // Only recover the original value left by unload. Other edits still go
-    // through the existing page-visit flow.
-    return current === profile.originalLaunchOptions &&
-      classifyCommand(current, info) === "unmanaged"
-      ? info.COMMAND
-      : current
-  })
+  let issued = false
+  const confirmed = await updateAppLaunchOptions(
+    appid,
+    (current, isNonSteamApp) => {
+      if (!launchOptionsLifecycle.active) return undefined
+      const profile =
+        typeof getProfile === "function" ? getProfile() : getProfile
+      if (!profile) return undefined
+      // A manual installation removed at unload resumes even when opted out.
+      // Missing-launcher recovery had already left the app unmanaged, so it
+      // must pass the current automatic management checks before resuming.
+      const scopes = typeof getScopes === "function" ? getScopes() : getScopes
+      const automatic =
+        !profile.disableAutoManageLaunchOptions &&
+        scopes[scopeId(isNonSteamApp)]
+      if (restored) {
+        // Skipping automatic recovery is not consumption. A later manual
+        // Apply or opt-in still needs to recognize the field we restored.
+        if (restored.automaticRecovery && !automatic)
+          return restored.originalLaunchOptions === current &&
+            (!restored.autoManageScopeId ||
+              restored.autoManageScopeId === scopeId(isNonSteamApp))
+            ? undefined
+            : current
+        const resume = resumeRestoration(
+          restored,
+          current,
+          scopeId(isNonSteamApp),
+          profile,
+          info,
+        )
+        if (resume !== undefined) return resume ?? undefined
+      }
+      // Confirm an observed opt-out or external edit without issuing a setter.
+      // A timeout instead leaves the previous handoff available on next reload.
+      if (!automatic) return current
+      // Only recover the original value left by unload. Other edits still go
+      // through the existing page-visit flow.
+      return current === profile.originalLaunchOptions &&
+        classifyCommand(current, info) === "unmanaged"
+        ? info.COMMAND
+        : current
+    },
+    () => {
+      issued = true
+    },
+  )
+  if (issued) refreshObservers?.(String(appid))
+  return confirmed
 }

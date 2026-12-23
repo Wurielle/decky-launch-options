@@ -1391,6 +1391,131 @@ for (const replay of [false, true]) {
   })
 }
 
+const splitOptions = [
+  { id: "a", valueId: "quality", on: "--a" },
+  { id: "b", valueId: "quality", on: "--b", enableGlobally: true },
+]
+
+for (const nested of [false, true]) {
+  test(`global confirmation after a ${nested ? "nested" : "direct"} split affects only the approved toggle`, async (t) => {
+    const { api, settings, platform, find } = await editor(
+      t,
+      { deleteByValueId: true },
+      splitOptions,
+    )
+    const { actions } = settings
+    actions.setAppLaunchOptionState("selected", "b", true)
+    await settings.flush()
+    if (nested) {
+      const child = nestedEditor(t, settings, "b")
+      child.api().setField("valueId", "")
+      await settle()
+      child.actor.stop()
+    }
+    api().setField("valueId", "")
+    api().blurValueId()
+    await settle()
+    actions.setAppLaunchOptionState("off", "b", false)
+    await settings.flush()
+    const gate = holdNextSave(platform)
+    actions.setAppLaunchOptionState("rejected", "b", false)
+    await settle()
+    api().setField("enableGlobally", true)
+    await settle()
+    assert.equal(api().pendingConfirmation.id, "a")
+    api().confirm()
+    await settle()
+    assert.equal(find("a").enableGlobally, true)
+    gate.reject(Error("unrelated write failed"))
+    await settle()
+    await settings.flush()
+    await settings.load()
+    assert.equal(find("a").enableGlobally, true)
+    assert.equal(find("b").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles.selected.state, { b: true })
+    assert.deepEqual(platform.data.profiles.off.state, { b: false })
+    assert.deepEqual(platform.data.profiles[profileKey].state, {
+      b: false,
+      other: true,
+    })
+    assert.equal(actions.getAppLaunchOptionState("rejected", "b"), true)
+    api().setField("enableGlobally", false)
+    await settle()
+    assert.equal(find("a").enableGlobally, false)
+    assert.equal(find("b").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles.off.state, { b: false })
+    assert.equal(api().deleteGroup, false)
+    assert.deepEqual(
+      api().siblings.map((item) => item.id),
+      ["a"],
+    )
+    api().requestDelete()
+    await settle()
+    assert.deepEqual(api().pendingConfirmation.ids, ["a"])
+    api().confirm()
+    await settle()
+    assert.equal(find("a"), undefined)
+    assert.equal(find("b").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles.selected.state, { b: true })
+  })
+}
+
+test("standalone confirmation cannot clear a dropdown restored by a failed split", async (t) => {
+  const { api, settings, platform } = await editor(t, {}, splitOptions)
+  const original = settings.persisted()
+  const gate = holdNextSave(platform)
+  api().setField("valueId", "")
+  await settle()
+  api().setField("enableGlobally", true)
+  await settle()
+  api().confirm()
+  await settle()
+  gate.reject(Error("split failed"))
+  await assert.rejects(settings.flush(), /dropdown changed/i)
+  await settle()
+  assert.deepEqual(settings.persisted(), original)
+  assert.deepEqual(settings.store.state, original)
+})
+
+for (const marker of ["global", "sibling", "round trip"]) {
+  test(`detaching a global preserves Off on both controls (${marker})`, async (t) => {
+    const a = {
+      id: "a",
+      on: "--a",
+      enableGlobally: true,
+      valueId: marker === "round trip" ? "" : "quality",
+    }
+    const b = { id: "b", valueId: "quality", on: "--b" }
+    const { settings, platform } = await editor(
+      t,
+      {},
+      marker === "sibling" ? [b, a] : [a, b],
+    )
+    const { actions } = settings
+    actions.setAppLaunchOptionState("off", "a", false)
+    await settings.flush()
+    assert.deepEqual(
+      platform.data.profiles.off.state,
+      marker === "sibling" ? { b: false } : { a: false },
+    )
+    const child = nestedEditor(t, settings, "a")
+    if (marker === "round trip") {
+      child.api().setField("valueId", "quality")
+      child.api().blurValueId()
+      await settle()
+    }
+    child.api().setField("valueId", "")
+    child.api().blurValueId()
+    await settle()
+    await settings.load()
+    assert.deepEqual(platform.data.profiles.off.state, { a: false, b: false })
+    assert.equal(actions.getAppLaunchOptionState("off", "a"), false)
+    assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+    assert.deepEqual(actions.getAppActiveGlobalLaunchOptions("off"), [])
+    assert.equal(actions.getAppLaunchOptionState("fresh", "a"), true)
+  })
+}
+
 const renameOptions = [
   { id: "a", valueId: "fsr2", on: "--a", enableGlobally: true },
   { id: "c", valueId: "fsr2", on: "--c", fallbackValue: true },
@@ -1402,6 +1527,119 @@ const renameOptions = [
     fallbackValue: true,
   },
 ]
+
+for (const intermediate of ["fsr", ""]) {
+  test(`typing through a detached sibling's ID "${intermediate}" keeps the original participants`, async (t) => {
+    const { api, find, settings, notifications } = await editor(t, {}, [
+      ...renameOptions.slice(0, 2),
+      { id: "b", valueId: "fsr2", on: "--b" },
+    ])
+    const child = nestedEditor(t, settings, "b")
+    child.api().setField("valueId", intermediate)
+    child.api().blurValueId()
+    await settle()
+    child.api().setField("enableGlobally", true)
+    await settle()
+    child.api().confirm()
+    await settle()
+    child.actor.stop()
+    settings.actions.setAppLaunchOptionState("off", "a", false)
+    await settings.flush()
+    api().setField("valueId", intermediate)
+    await settle()
+    api().setField("valueId", "fsr3")
+    api().blurValueId()
+    await settle()
+    await settings.flush()
+    await settings.load()
+    assert.equal(find("a").valueId, "fsr3")
+    assert.equal(find("c").valueId, "fsr3")
+    assert.equal(find("b").valueId, intermediate)
+    assert.equal(find("b").enableGlobally, true)
+    assert.equal(find("a").enableGlobally, true)
+    assert.equal(find("c").fallbackValue, true)
+    assert.deepEqual(settings.store.state.profiles.off.state, { a: false })
+    assert.deepEqual(notifications, [])
+  })
+}
+
+for (const failed of ["toggle", "name", "sibling name"]) {
+  test(`a queued rename replays without resurrecting a failed ${failed} edit`, async (t) => {
+    const { api, settings, platform, find } = await editor(t, {}, [
+      ...renameOptions,
+      { id: "x", name: "Original" },
+    ])
+    const before = settings.persisted()
+    const gate = holdNextSave(platform)
+    if (failed === "toggle")
+      settings.actions.setAppLaunchOptionState("other-game", "x", true)
+    else if (failed === "name")
+      settings.actions.updateLaunchOption(find("x"), "name", "Rejected")
+    else api().setField("name", "Rejected")
+    await settle()
+    api().setField("valueId", "fsr")
+    await settle()
+    api().setField("valueId", "fsr3")
+    api().blurValueId()
+    await settle()
+    gate.reject(Error("unrelated write failed"))
+    await settle()
+    await settings.flush()
+    await settings.load()
+    assert.deepEqual(platform.data.profiles, before.profiles)
+    assert.deepEqual(
+      platform.data.launchOptions,
+      before.launchOptions.map((item) =>
+        item.valueId === "fsr2" ? { ...item, valueId: "fsr3" } : item,
+      ),
+    )
+  })
+}
+
+test("typing after a rollback can merge into the corrected destination", async (t) => {
+  const { api, settings, platform, find } = await editor(t, {}, renameOptions)
+  const gate = holdNextSave(platform)
+  settings.actions.updateLaunchOption(find("b"), "on", "--rejected", false)
+  await settle()
+  api().setField("valueId", "fs")
+  await settle()
+  gate.reject(Error("command failed"))
+  await settle()
+  await settings.flush()
+  assert.equal(find("a").valueId, "fs")
+  assert.equal(find("b").on, "--b")
+  api().setField("valueId", "fsr")
+  await settle()
+  await settings.flush()
+  assert.equal(find("a").valueId, "fsr")
+  assert.equal(find("a").enableGlobally, false)
+  assert.equal(find("b").on, "--b")
+})
+
+for (const failed of [
+  "source command",
+  "source membership",
+  "destination choice",
+]) {
+  test(`a rename rejects replay after a failed ${failed} edit`, async (t) => {
+    const { api, settings, platform, find } = await editor(t, {}, renameOptions)
+    const before = settings.persisted()
+    const gate = holdNextSave(platform)
+    if (failed === "source command")
+      settings.actions.updateLaunchOption(find("c"), "on", "--edited", false)
+    else if (failed === "source membership")
+      settings.actions.updateLaunchOption(find("c"), "valueId", "other", false)
+    else settings.actions.setAppLaunchOptionState("off", "b", false)
+    await settle()
+    api().setField("valueId", "fsr")
+    await settle()
+    gate.reject(Error("dependent edit failed"))
+    await assert.rejects(settings.flush(), /dropdown changed/i)
+    await settle()
+    assert.deepEqual(settings.persisted(), before)
+    assert.deepEqual(settings.store.state, before)
+  })
+}
 
 for (const path of ["typed", "pasted", "rollback"]) {
   test(`a ${path} rename preserves both dropdown defaults after reload`, async (t) => {

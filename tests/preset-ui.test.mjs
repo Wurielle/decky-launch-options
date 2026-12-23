@@ -1060,6 +1060,17 @@ test("store sections require an available preset and preserve loading, empty and
   assert.equal(tree.includes("No internet connection"), false)
   assert.ok(tree.includes("No presets found for this app."))
   f.queryResult = () => ({
+    data: { presets: [preset], errors: ["One invalid preset"] },
+    isFetching: false,
+    isPending: false,
+  })
+  tree = f.render(page)
+  assert.ok(button(tree, "Test"))
+  assert.ok(
+    tree.includes("One invalid preset"),
+    "visible stores show partial errors",
+  )
+  f.queryResult = () => ({
     data: { presets: [], errors: ["Invalid preset"] },
     isFetching: false,
     isPending: false,

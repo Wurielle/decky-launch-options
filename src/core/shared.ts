@@ -43,7 +43,8 @@ export const launchOptionFactory = (
   on: launchOption.on || "",
   off: launchOption.off || "",
   enableGlobally: launchOption.enableGlobally || false,
-  group: launchOption.group || "",
+  // Keep malformed third-party groups visible to batch validation, even falsy ones.
+  group: launchOption.group === undefined ? "" : launchOption.group,
   valueId: launchOption.valueId || "",
   valueName: launchOption.valueName || "",
   fallbackValue: launchOption.fallbackValue || false,

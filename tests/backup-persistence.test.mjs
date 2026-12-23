@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { backupsMachine, connect } from "../src/core/machines/backups.ts"
+import {
+  appLaunchOptionsMachine,
+  connect as connectApp,
+} from "../src/core/machines/app-launch-options.ts"
 import { createSettingsService } from "../src/core/settings-service.ts"
-import { profileKey, setup } from "./core-fixture.mjs"
+import { appId, profileKey, setup } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 
 const row = { key: profileKey, id: "old", command: "first", date: "2026-01-02" }
@@ -10,7 +14,7 @@ const row = { key: profileKey, id: "old", command: "first", date: "2026-01-02" }
 async function open(t, settings, platform, store) {
   const notices = [],
     restored = []
-  const { api } = startMachine(t, backupsMachine, connect, {
+  const { api, actor } = startMachine(t, backupsMachine, connect, {
     settings,
     platform,
     capabilities: store.capabilities,
@@ -19,7 +23,7 @@ async function open(t, settings, platform, store) {
     onRestored: () => restored.push(true),
   })
   await settle()
-  return { api, notices, restored }
+  return { api, actor, notices, restored }
 }
 
 for (const command of ["first", ""]) {
@@ -170,8 +174,10 @@ async function bundles(t) {
     old.dispose()
     const adapter = {
       loadSettings: () => platform.loadSettings(),
+      saveSettings: (data) => platform.saveSettings(data),
       listBackups: (key) => platform.listBackups(key),
       saveBackup: (key, command) => platform.saveBackup(key, command),
+      deleteAllBackups: (key) => platform.deleteAllBackups(key),
     }
     const next = replacement.createSettingsService(adapter, undefined, {
       fence,
@@ -180,8 +186,144 @@ async function bundles(t) {
     await next.load()
     return { next, ...(await open(t, next, adapter, store)) }
   }
-  return { old, reload, platform, events }
+  return { old, reload, platform, store, events }
 }
+
+for (const replace of [false, true]) {
+  test(`a closed Restore reports completion only for its live owner (reload=${replace})`, async (t) => {
+    const { old, reload, platform, store } = await bundles(t)
+    t.after(() => old.dispose())
+    await old.load()
+    const { api, actor, notices, restored } = await open(
+      t,
+      old,
+      platform,
+      store,
+    )
+    const save = platform.saveSettings.bind(platform)
+    const gate = Promise.withResolvers()
+    platform.saveSettings = async (data) => {
+      platform.saveSettings = save
+      await gate.promise
+      await save(data)
+    }
+    api().restore(row.id)
+    await settle()
+    actor.stop()
+    let owner = old
+    if (replace) {
+      platform.data = {
+        profiles: {
+          [profileKey]: { state: {}, originalLaunchOptions: "replacement" },
+        },
+      }
+      owner = (await reload()).next
+    }
+    gate.resolve()
+    await owner.whenWriteSettled()
+    await settle()
+    assert.deepEqual(restored, [])
+    assert.deepEqual(notices, replace ? [] : ["success"])
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      replace ? "replacement" : row.command,
+    )
+  })
+}
+
+for (const reload of [false, true]) {
+  test(
+    `confirmed Delete All waits for earlier Apply history (reload=${reload})`,
+    { timeout: 2000 },
+    async (t) => {
+      const fixture = setup(t)
+      const { settings, platform, store, sync } = fixture
+      const gate = Promise.withResolvers()
+      const save = platform.saveBackup.bind(platform)
+      platform.saveBackup = async (...args) => {
+        platform.saveBackup = save
+        await gate.promise
+        await save(...args)
+      }
+      await sync.applyManagedCommand(store.snapshot())
+      assert.equal(store.command, "launcher")
+      let owner = settings
+      if (reload) {
+        settings.dispose()
+        owner = createSettingsService(platform)
+        t.after(() => owner.dispose())
+        await owner.load()
+      }
+      const notices = []
+      const { api } = startMachine(t, appLaunchOptionsMachine, connectApp, {
+        ...fixture,
+        settings: owner,
+        appId,
+        onNotify: (n) => notices.push(n.tone),
+      })
+      await settle()
+      api().requestDeleteAllBackups()
+      await settle()
+      api().confirm()
+      await settle()
+      assert.equal(api().state, "applying")
+      assert.deepEqual(notices, [])
+      const later = owner.saveBackup(profileKey, "later")
+      await owner.saveBackup("other", "unrelated")
+      assert.deepEqual(
+        platform.backups.map((b) => b.command),
+        ["unrelated"],
+      )
+      gate.resolve()
+      await later
+      await settle()
+      assert.deepEqual(notices, ["success"])
+      assert.deepEqual(
+        platform.backups.map((b) => b.command),
+        ["unrelated", "later"],
+      )
+    },
+  )
+}
+
+test("an expired wait for earlier history never sends a delayed purge", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { old, reload, platform } = await bundles(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveBackup.bind(platform)
+  platform.saveBackup = async (...args) => {
+    platform.saveBackup = save
+    await gate.promise
+    await save(...args)
+  }
+  await old.saveBackup(profileKey, "earlier", { dispatchOnly: true })
+  const { next, api } = await reload()
+  let clears = 0
+  const clear = platform.deleteAllBackups.bind(platform)
+  platform.deleteAllBackups = async (key) => {
+    clears++
+    await clear(key)
+  }
+  const failed = assert.rejects(
+    next.deleteAllBackups(profileKey),
+    /backup saves timed out/,
+  )
+  const later = next.saveBackup(profileKey, "later")
+  await settle()
+  assert.deepEqual(api().backups, [])
+  t.mock.timers.tick(5000)
+  await Promise.all([failed, later])
+  gate.resolve()
+  await settle()
+  assert.equal(clears, 0)
+  assert.deepEqual(
+    api().backups.map((b) => b.command),
+    [row.command, "later", "earlier"],
+  )
+  await next.deleteAllBackups(profileKey)
+  assert.equal(clears, 1)
+  assert.deepEqual(platform.backups, [])
+})
 
 for (const outcome of ["success", "refused", "timeout"]) {
   test(

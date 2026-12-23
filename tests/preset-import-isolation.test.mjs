@@ -361,6 +361,60 @@ test("preset reimport preserves existing ordinary global and implicit defaults i
   }
 })
 
+test("preset recovery cannot promote a moved option ahead of an implicit dropdown default", async () => {
+  const initial = original()
+  initial.profiles[42] = { state: {}, originalLaunchOptions: "" }
+  initial.launchOptions.push(
+    launchOptionFactory({ id: "a", on: "QUALITY=a" }),
+    launchOptionFactory({ id: "b", valueId: "quality", on: "QUALITY=b" }),
+  )
+  const f = fixture(initial)
+  const recovery = {
+    id: "renderer",
+    name: "Renderer",
+    launchOptions: [
+      { id: "a", valueId: "quality", on: "QUALITY=a", fallbackValue: true },
+      { id: "missing", on: "RENDERER=1" },
+    ],
+  }
+  const apps = ["42", "77", "99999"]
+  const before = apps.map((id) => runtime(f.settings, id))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.import(recovery)
+    assert.deepEqual(f.settings.profiles, initial.profiles)
+    assert.equal(
+      f.settings.launchOptions.find((item) => item.id === "a").valueId,
+      "quality",
+    )
+    for (const [index, id] of apps.entries()) {
+      assert.equal(
+        getSelectedValueIdLaunchOptionId(f.settings, id, "quality"),
+        "b",
+      )
+      assert.equal(getLaunchOptionState(f.settings, id, "missing"), false)
+      assert.deepEqual(runtime(f.settings, id), before[index])
+    }
+  }
+  const selection = parsePreset(
+    {
+      ...presetData,
+      launchOptions: [{ recipeId: "renderer", launchOptionId: "a" }],
+    },
+    `${presetData.id}.json`,
+    store,
+    "42",
+  )
+  await f.actions.applyAppPreset(selection)
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(f.settings, "42", "quality"),
+    "a",
+  )
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(f.settings, "77", "quality"),
+    "b",
+  )
+})
+
 test("new preset boolean off commands remain inert while ordinary boolean off semantics are unchanged", async () => {
   const f = fixture()
   await f.import({

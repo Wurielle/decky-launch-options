@@ -599,11 +599,12 @@ test("unloading stops the API and refuses late requests", async () => {
 
 test("applyLaunchOptions handles synchronous cached Steam details and unregisters", async () => {
   withApiOptions()
+  fixture.live = "-novid"
   let unregistrations = 0
   let notify
-  SteamClient.Apps.RegisterForAppDetails = (_appid, callback) => {
+  SteamClient.Apps.RegisterForAppDetails = (appid, callback) => {
     notify = callback
-    callback({ strLaunchOptions: "-novid" })
+    callback({ strLaunchOptions: appid === 620 ? fixture.live : "-novid" })
     return {
       unregister() {
         unregistrations++
@@ -620,8 +621,8 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
   assert.equal(onResult.managed, true)
   assert.equal(fixture.live, info.COMMAND)
   await Promise.resolve()
-  // API read, auto-apply snapshot, and final compare before writing.
-  assert.equal(unregistrations, 3)
+  // Preflight, snapshot, conditional setter and post-write observation.
+  assert.equal(unregistrations, 4)
 
   fixture.prefs.autoManageByScope.steam = false
   const offResult = await request(setEvent, {
@@ -631,7 +632,7 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
   assert.equal(offResult.ok, true)
   assert.equal(offResult.managed, false)
   await Promise.resolve()
-  assert.equal(unregistrations, 5)
+  assert.equal(unregistrations, 6)
 })
 
 test("a stalled Steam details callback in applyLaunchOptions times out without wedging the queue", async (t) => {
@@ -1035,6 +1036,53 @@ test("Set fails if Steam cannot verify the command after a refused write", async
   assert.deepEqual(fixture.writes, [])
 })
 
+test("Set reports the live edit seen by the page before a stale setter acknowledgement", async (t) => {
+  withApiOptions()
+  fixture.live = "--before"
+  const register = SteamClient.Apps.RegisterForAppDetails
+  let page, setter
+  SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+    page ??= callback
+    setter = callback
+    return register(id, callback)
+  }
+  const snapshots = []
+  t.after(
+    fixture.store.subscribeApp("620", (snapshot) => snapshots.push(snapshot)),
+  )
+  await settle()
+  SteamClient.Apps.SetAppLaunchOptions = (_, value) => {
+    const acknowledge = setter
+    fixture.live = value
+    queueMicrotask(() => {
+      fixture.live = "--external"
+      page({ strLaunchOptions: fixture.live })
+      acknowledge({ strLaunchOptions: value })
+    })
+  }
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(snapshots.at(-1).currentCommand, "--external")
+  assert.deepEqual(result, await request(getEvent, { appid: 620 }))
+})
+
+test("Set reports partial success when post-write verification is unavailable", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const write = SteamClient.Apps.SetAppLaunchOptions
+  SteamClient.Apps.SetAppLaunchOptions = (id, command) => {
+    write(id, command)
+    fixture.unknownApps.add(id)
+  }
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, false)
+  assert.equal(result.settingsSaved, true)
+  assert.equal(result.managed, null)
+  assert.ok(ids(result).includes("fsr"))
+  assert.equal(fixture.live, info.COMMAND)
+})
+
 test("Set checks the live command when Steam misses its write acknowledgement", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   withApiOptions()
@@ -1238,6 +1286,8 @@ test("path mentions and lookalike executables are not managed commands", async (
   for (const command of [
     "~/.dlo/run-other %command%",
     "OTHER=~/.dlo/run %command%",
+    'bash -c \'DLO=~/.dlo/run; echo "$DLO"; exec "$@"\' -- %command%',
+    'bash -c \'DLO=~/.dlo/run; printf "%s" "$DLO"; exec "$@"\' -- %command%',
     "example --path=/home/deck/.dlo/run %command%",
     "%command% ~/.dlo/run",
     'LABEL="use ~/.dlo/run for this" %command%',
@@ -1510,13 +1560,21 @@ test("scheduler query flags and HOME mentions cannot authorize destructive write
   assert.equal(fixture.live, info.COMMAND)
 })
 
-test("grouped and split-quoted launcher references cannot become their own Original", async () => {
+test("unresolved launcher references cannot become their own Original", async () => {
   withApiOptions()
   const profile = { state: {}, originalLaunchOptions: "--saved" }
   fixture.settings.profiles[620] = profile
   const backups = []
   fixture.platform.saveBackup = async (_, command) => backups.push(command)
   for (const command of [
+    "~/.dlo/run>~/game.log %command%",
+    "/home/deck/.dlo/run>>log %command%",
+    "bash -c 'exec ~/.dlo/run %command%>/tmp/dlo.log 2>&1'",
+    "bash -c 'set -- %command%; exec ~/.dlo/run \"$@\"'",
+    "bash -c 'args=(%command%); exec ~/.dlo/run \"${args[@]}\"'",
+    'bash -c \'DLO=~/.dlo/run; exec "$DLO" "$@"\' -- %command%',
+    'bash -c \'DLO="/home/deck/.dlo/run"; exec "${DLO}" "$@"\' -- %command%',
+    'DLO=~/.dlo/run; "$DLO" %command%',
     "(~/.dlo/run %command%)",
     "prepare && (/home/deck/.dlo/run %command%)",
     `bash -c 'exec "$HOME"/.dlo/run "$@"' -- %command%`,
@@ -1524,6 +1582,12 @@ test("grouped and split-quoted launcher references cannot become their own Origi
     `"/home/deck"/.dlo/run %command%`,
   ]) {
     fixture.live = command
+    const observed = Promise.withResolvers()
+    const stop = fixture.store.subscribeApp("620", observed.resolve)
+    const snapshot = await observed.promise
+    stop()
+    assert.equal(snapshot.status, "unknown", command)
+    await assert.rejects(actions.applyManagedCommand(snapshot), /Cannot apply/)
     assert.equal((await request(getEvent, { appid: 620 })).managed, false)
     const result = await request(setEvent, { appid: 620, state: { fsr: true } })
     assert.equal(result.ok, true)

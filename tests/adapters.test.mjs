@@ -205,6 +205,47 @@ test("the acknowledgement deadline starts at the Steam setter and stays bounded"
   assert.equal(closed, true)
 })
 
+for (const shortcut of [false, true]) {
+  test(`an old field echo cannot suppress a refresh after a silent write (shortcut=${shortcut})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { store, callback, snapshots, stop } = subscribe(
+      t,
+      "42",
+      async () => "--before",
+    )
+    const details = (value) =>
+      shortcut
+        ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: value }
+        : { strLaunchOptions: value }
+    callback(details("--before"))
+    await flush()
+    let live = "--before"
+    SteamClient.Apps.RegisterForAppDetails = (_, notify) => {
+      notify(details(live))
+      return { unregister() {} }
+    }
+    const writing = store.writeAppCommandIfCurrent(
+      "42",
+      live,
+      info.COMMAND,
+      () => true,
+      shortcut ? "steam-non-steam" : "steam",
+    )
+    callback(details(live))
+    await flush()
+    live = info.COMMAND
+    t.mock.timers.tick(5000)
+    assert.equal(await writing, "unconfirmed")
+    await flush()
+    assert.equal(snapshots.at(-1).status, "managed")
+    assert.equal(snapshots.at(-1).isAuthoritative, true)
+    callback(details("--obsolete"))
+    await flush()
+    assert.equal(snapshots.at(-1).currentCommand, live)
+    stop()
+  })
+}
+
 test("a delayed setter acknowledgement does not refresh over a newer page reply", async (t) => {
   const { store, callback, snapshots, stop } = subscribe(t, "42")
   callback({ strLaunchOptions: "--before" })

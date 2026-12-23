@@ -78,6 +78,8 @@ export interface StoreAdapter {
     command: string,
     isEligible: () => boolean,
     expectedScopeId: string,
+    // Record recovery provenance before a host's unload barrier can settle.
+    onIssued?: () => void,
   ): Promise<boolean | "unconfirmed">
 
   listApps?(): Promise<StoreAppSummary[]>

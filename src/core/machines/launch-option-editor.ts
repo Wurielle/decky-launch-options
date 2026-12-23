@@ -160,9 +160,14 @@ function current(
   // A nested edit may temporarily move a value out of the frozen group.
   // On deletion, retarget only within the group the active value just left.
   const valueId = (data ?? previous)?.valueId
-  const siblings = options
-    .filter((item) => ids.has(item.id) && item.valueId === valueId)
-    .reverse()
+  // An empty Value ID denotes independent toggles, never another group.
+  const siblings = valueId
+    ? options
+        .filter((item) => ids.has(item.id) && item.valueId === valueId)
+        .reverse()
+    : data && !draft
+      ? [data]
+      : []
   const hidePerValue = !draft && prop("commonOnly") !== false && !!data?.valueId
   return { data, options, siblings, hidePerValue }
 }
@@ -297,12 +302,18 @@ function change(
     if (field !== "valueId") edit = null
     else {
       const settings = prop("settings").store.state
-      if (!edit?.includes(settings)) edit = createValueIdEdit(settings)
+      // Keep exactly the values that participated at the first keystroke.
+      // A detached sibling may match an intermediate ID while typing.
+      if (!edit?.includes(settings))
+        edit = createValueIdEdit(
+          settings,
+          siblings.map((item) => item.id),
+        )
     }
     refs.set("valueIdEdit", edit)
     const source =
       edit?.source.launchOptions.find((item) => item.id === data.id) ?? data
-    const ids = siblings.map((item) => item.id)
+    const ids = edit?.ids ?? siblings.map((item) => item.id)
     actions(editor, (saved) => {
       if (saved) prop("onUpdate")?.()
     }).updateLaunchOption(
@@ -625,7 +636,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
               valueId: value.valueId,
             })
         } else if (event.type === "REQUEST_DELETE") {
-          const deleteGroup = context.get("deleteGroup")
+          const deleteGroup = !!data.valueId && context.get("deleteGroup")
           review({
             type: "delete",
             id: data.id,
@@ -831,7 +842,7 @@ export function connect(service: Service<EditorSchema>) {
     activeId: data?.id,
     siblings,
     syncedLaunchOptionIds: [...context.get("syncedLaunchOptionIds")],
-    deleteGroup: context.get("deleteGroup"),
+    deleteGroup: !!data?.valueId && context.get("deleteGroup"),
     hidePerValue,
     fallbackControl: (item: LaunchOption) => ({
       checked: canBeFallback(item) && item.fallbackValue,

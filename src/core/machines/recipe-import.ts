@@ -232,12 +232,13 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         const settings = prop("settings")
         const { launchOptions, environmentVariableMerges } =
           context.get("preview")
+        const active = () =>
+          settings.isActive?.() !== false && prop("isActive")?.() !== false
         const complete = (warning?: string) => {
-          if (prop("isActive")?.() !== false)
-            send({ type: "IMPORTED", confirmationId, warning })
+          if (active()) send({ type: "IMPORTED", confirmationId, warning })
         }
         const handleError = async (error: unknown) => {
-          if (prop("isActive")?.() === false) return
+          if (!active()) return
           if (settings.committedSettings(error)) {
             complete(error instanceof Error ? error.message : String(error))
             return
@@ -246,12 +247,15 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           if (late) {
             send({ type: "PENDING" })
             if (await late) {
-              complete()
+              complete(settings.lateWarning(error))
               return
             }
+            if (!active()) return
+            error = new Error(
+              "The recipe was not saved. Review the current settings before retrying.",
+            )
           }
-          if (prop("isActive")?.() !== false)
-            send({ type: "FAILED", confirmationId, error })
+          if (active()) send({ type: "FAILED", confirmationId, error })
         }
         // Preset recovery persists through the same settings queue, with its
         // own rules for protected globals and initially inactive controls.

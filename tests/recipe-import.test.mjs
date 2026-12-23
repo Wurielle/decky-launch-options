@@ -369,6 +369,25 @@ for (const collection of [
   }
 }
 
+for (const legacy of [false, true]) {
+  for (const group of [12, false, null]) {
+    test(`${legacy ? "legacy batch" : "recipe"} rejects group ${group} without saving any rows`, async () => {
+      const entries = [
+        { id: "valid", name: "Valid", group: "Graphics" },
+        { id: "extra", name: "C", on: "--C", group },
+      ]
+      if (legacy) dialog.batchCreateLaunchOptions(entries)
+      else dialog.importRecipe({ ...recipe, launchOptions: entries })
+      const tree = nodes(fixture.modals[0].element)
+      await click(tree, "Add to Decky Launch Options")
+      assert.deepEqual(fixture.writes, [])
+      assert.equal(fixture.modals[0].closed, false)
+      assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
+      assert.match(fixture.notifications.at(-1).body, /group/i)
+    })
+  }
+}
+
 test("missing IDs are generated and an empty delimiter is reviewed and preserved", async () => {
   const tree = openRecipe({
     ...recipe,

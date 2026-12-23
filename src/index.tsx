@@ -23,6 +23,7 @@ import {
 import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
+  isSteamProfileKey,
   launchOptionsLifecycle,
   platformAdapter,
   restoreAppLaunchOptions,
@@ -124,8 +125,9 @@ export default definePlugin(() => {
       if (!settings || !hasShellScript) return
       // Queue recovery before any page or API Apply can replace a wrapper
       // left in the reload handoff with the bare launcher.
+      const appids = Object.keys(settings.profiles).filter(isSteamProfileKey)
       void Promise.allSettled(
-        Object.keys(settings.profiles).map((appid) =>
+        appids.map((appid) =>
           launchOptionsSyncService.runForProfile(appid, async () => {
             if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
               return
@@ -138,6 +140,7 @@ export default definePlugin(() => {
                 const visible = settingsService.store.state.profiles[appid]
                 if (
                   settingsService.isWritePending?.() ||
+                  settingsService.hasOriginalConflict?.(appid) ||
                   profile?.originalLaunchOptions !==
                     visible?.originalLaunchOptions ||
                   profile?.disableAutoManageLaunchOptions !==
@@ -149,6 +152,7 @@ export default definePlugin(() => {
               info,
               () => preferencesStore.state.autoManageByScope,
               restored?.[appid],
+              storeAdapter.refreshObservers,
             )
             // A later Reset must retire this handoff even if a different
             // profile is still waiting for its turn in the queue.
@@ -244,14 +248,9 @@ export default definePlugin(() => {
         for (const [appid, recovery] of launchOptionsSyncService.recoveries ??
           []) {
           const profile = profiles?.[appid]
-          if (
-            !profile ||
-            profile.disableAutoManageLaunchOptions ||
-            !preferencesStore.state.autoManageByScope[
-              recovery.autoManageScopeId
-            ]
-          )
-            continue
+          // An opt-out suspends automatic resumption, but does not turn the
+          // restored field into fresh user input on a future manual Apply.
+          if (!profile || !isSteamProfileKey(appid)) continue
           restored[appid] = {
             ...recovery,
             automaticRecovery: true,
@@ -262,6 +261,7 @@ export default definePlugin(() => {
         }
         await Promise.allSettled(
           Object.entries(profiles ?? {}).map(async ([appid, profile]) => {
+            if (!isSteamProfileKey(appid)) return
             const result = await restoreAppLaunchOptions(
               Number(appid),
               profile,

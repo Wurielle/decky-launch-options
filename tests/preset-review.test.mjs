@@ -184,7 +184,7 @@ const { createPresetActions } = await import(
   await sourceModule("src/teams/app-presets/actions.ts")
 )
 
-for (const mode of ["warning", "late", "aborted"]) {
+for (const mode of ["warning", "late", "late warning", "aborted"]) {
   test(
     "mounted preset review reports " + mode + " persistence only once",
     async (t) => {
@@ -198,7 +198,7 @@ for (const mode of ["warning", "late", "aborted"]) {
         writes++
         if (mode !== "warning") await gate.promise
         platform.data = structuredClone(data)
-        if (mode === "warning") throw Error("durability failed")
+        if (mode.endsWith("warning")) throw Error("durability failed")
       }
       const controller = new AbortController()
       const result = dialog.importRecipe(
@@ -236,6 +236,7 @@ for (const mode of ["warning", "late", "aborted"]) {
           mode === "warning"
             ? "Recipe import warning"
             : "Recipe save still pending",
+          ...(mode === "late warning" ? ["Recipe import warning"] : []),
         ],
       )
     },

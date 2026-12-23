@@ -78,6 +78,8 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
       persisted: () => globalThis.__dloRecipeFixture.settings,
       committedSettings: error => globalThis.__dloRecipeFixture.service?.committedSettings(error),
       lateCommit: error => globalThis.__dloRecipeFixture.service?.lateCommit(error),
+      lateWarning: error => globalThis.__dloRecipeFixture.service?.lateWarning(error),
+      isActive: () => globalThis.__dloRecipeFixture.service?.isActive() ?? true,
       update: mutate => globalThis.__dloRecipeFixture.update(mutate),
     };
   `),

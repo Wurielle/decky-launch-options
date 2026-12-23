@@ -42,22 +42,25 @@ export function createPresetActions(
             const existing = current.launchOptions.find(
               (item) => item.id === option.id,
             )
+            // Reusing a stable ID keeps its old list position. A value joining
+            // an existing dropdown could otherwise become its first default
+            // even without a fallback flag. Evaluate against the pre-batch list.
+            const joinsDropdown =
+              !!option.valueId &&
+              option.valueId !== existing?.valueId &&
+              current.launchOptions.some(
+                (item) => item.valueId === option.valueId,
+              )
             return {
               ...option,
               enableGlobally: existing?.enableGlobally ?? false,
-              requireExplicitSelection: existing
-                ? existing.requireExplicitSelection
-                : true,
-              // Preserve existing defaults, including implicit first-sibling
-              // selection. New siblings must not displace an existing fallback.
-              fallbackValue: existing
-                ? existing.fallbackValue
-                : current.launchOptions.some(
-                      (item) =>
-                        option.valueId && item.valueId === option.valueId,
-                    )
-                  ? false
-                  : option.fallbackValue,
+              requireExplicitSelection:
+                existing && !joinsDropdown
+                  ? existing.requireExplicitSelection
+                  : true,
+              fallbackValue: joinsDropdown
+                ? false
+                : (existing?.fallbackValue ?? option.fallbackValue),
             }
           })
         createLaunchOptionActions((mutate) => {

@@ -36,7 +36,7 @@ export function getOrCreateProfile(
 // Retain the first valid occurrence and give every damaged row its own ID.
 function repairStoredIds<T extends { id: string }>(
   items: T[],
-  migrated?: Map<string, string>,
+  migrated?: Map<string, string | null>,
 ) {
   const reserved = new Set(items.map((item) => item.id))
   const seen = new Set<string>()
@@ -49,16 +49,49 @@ function repairStoredIds<T extends { id: string }>(
     let replacement = uuid()
     while (reserved.has(replacement)) replacement = uuid()
     reserved.add(replacement)
-    // Legacy numeric IDs used string keys in JSON profiles. A real string
-    // record owns that key if both were present in the same library.
+    // Older imports accepted numbers and booleans. JSON profile keys are
+    // strings, so a genuine string ID has first claim regardless of row order.
     if (
-      typeof id === "number" &&
-      !reserved.has(String(id)) &&
-      !migrated?.has(String(id))
-    )
-      migrated?.set(String(id), replacement)
+      migrated &&
+      (typeof id === "number" || typeof id === "boolean") &&
+      !reserved.has(String(id))
+    ) {
+      const key = String(id)
+      // Multiple damaged rows are repairable unless a saved choice needs
+      // that key. Never guess which command the user meant to select.
+      migrated.set(key, migrated.has(key) ? null : replacement)
+    }
     return { ...item, id: replacement }
   })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+// Older profiles can omit fields. Reject malformed entries before a read
+// can replace a usable recovery snapshot or become editable.
+function validProfile(profile: unknown) {
+  if (!isRecord(profile)) return false
+  const {
+    state,
+    originalLaunchOptions,
+    overrideCommand,
+    overrideCommandEnabled,
+    disableAutoManageLaunchOptions,
+  } = profile
+  return (
+    (state === undefined ||
+      (isRecord(state) &&
+        Object.values(state).every((value) => typeof value === "boolean"))) &&
+    (originalLaunchOptions === undefined ||
+      typeof originalLaunchOptions === "string") &&
+    (overrideCommand === undefined || typeof overrideCommand === "string") &&
+    (overrideCommandEnabled === undefined ||
+      typeof overrideCommandEnabled === "boolean") &&
+    (disableAutoManageLaunchOptions === undefined ||
+      typeof disableAutoManageLaunchOptions === "boolean")
+  )
 }
 
 export function normalizeSettings(
@@ -70,11 +103,10 @@ export function normalizeSettings(
     defaultEnvironmentVariableMerges
 
   if (
-    (nextSettings != null &&
-      (typeof nextSettings !== "object" || Array.isArray(nextSettings))) ||
+    (nextSettings != null && !isRecord(nextSettings)) ||
     (nextSettings?.profiles != null &&
-      (typeof nextSettings.profiles !== "object" ||
-        Array.isArray(nextSettings.profiles))) ||
+      (!isRecord(nextSettings.profiles) ||
+        !Object.values(nextSettings.profiles).every(validProfile))) ||
     !Array.isArray(nextSettings?.launchOptions ?? []) ||
     !Array.isArray(environmentVariableMerges)
   )
@@ -82,7 +114,7 @@ export function normalizeSettings(
       "Invalid settings file. Check the restored library before editing.",
     )
 
-  const migrated = new Map<string, string>()
+  const migrated = new Map<string, string | null>()
   const launchOptions = repairStoredIds(
     nextSettings?.launchOptions ?? [],
     migrated,
@@ -94,6 +126,10 @@ export function normalizeSettings(
       for (const [oldId, id] of migrated) {
         const value = ownValue(state, oldId)
         if (value === undefined) continue
+        if (id === null)
+          throw new Error(
+            `Invalid settings file. Multiple launch options share saved ID "${oldId}".`,
+          )
         state[id] = value
         delete state[oldId]
       }
@@ -108,7 +144,7 @@ export function normalizeSettings(
       on: item.on ?? "",
       off: item.off ?? "",
       enableGlobally: !!item.enableGlobally,
-      group: item.group || "",
+      group: typeof item.group === "string" ? item.group : "",
       valueId: item.valueId || "",
       valueName: item.valueName || "",
       fallbackValue: !!item.fallbackValue,

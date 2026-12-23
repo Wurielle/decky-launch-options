@@ -345,6 +345,25 @@ test("a preset reuses matching imported IDs across stores and applies atomically
   assert.equal(settings.profiles[42].originalLaunchOptions, "original")
 })
 
+test("a legacy option without store metadata satisfies a preset by stable ID alone", async () => {
+  const { parsePreset, resolvePreset } = await model()
+  const preset = parsePreset(presetData, "handheld.json", store, "42")
+  const legacy = launchOptionFactory({ id: "install", name: "Legacy option" })
+  const settings = {
+    launchOptions: [legacy],
+    profiles: {},
+    environmentVariableMerges: [],
+  }
+  assert.deepEqual(resolvePreset(preset, settings).selected, [legacy])
+  settings.launchOptions = [
+    launchOptionFactory({ id: "other", name: "Legacy option" }),
+  ]
+  assert.deepEqual(
+    resolvePreset(preset, settings).missing,
+    preset.launchOptions,
+  )
+})
+
 test("malformed and duplicate preset references are rejected before any settings write", async () => {
   const { parsePreset, applyPreset } = await model()
   const invalid = [
