@@ -40,11 +40,11 @@ export function appLaunchOptionsIsDloCommand(
 }
 
 // Keep quotes and escapes together while splitting shell operators, including
-// "setup&&launcher" with no spaces. Only the clause that receives the game
-// command can supply its launcher.
+// "setup&&launcher" with no spaces. Keep a simple Bash array assignment
+// together so its elements cannot be mistaken for an invocation.
 function shellClauses(command: string): string[][] {
   const tokens = command.match(
-    /#[^\n]*|[;&|\n]|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
+    /#[^\n]*|[;&|\n]|[A-Za-z_]\w*=\((?:[^()"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*\)|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
   )
   const clauses: string[][] = []
   let words: string[] = []
@@ -203,8 +203,6 @@ function classifyCommand(
   const isLauncher = (word: string) =>
     !!word &&
     (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
-  const isDataCommand = (word: string) =>
-    /(?:^|\/)(?:echo|printf|test)$/.test(word)
   const launcherVariables = new Set<string>()
   // A shell may expand HOME or an assigned variable differently. This is
   // enough to veto capture, never sufficient to authorize a restoration.
@@ -212,10 +210,23 @@ function classifyCommand(
     // Shell groups can touch the executable and adjacent quoted segments
     // form one word, e.g. ("$HOME"/.dlo/run ...). Only veto capture here.
     const matches = (part: string) => {
-      const variable = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$/.exec(part)
-      return variable
-        ? launcherVariables.has(variable[1] ?? variable[2])
-        : isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~"))
+      // Both the assigned value and a guard's fallback can supply the
+      // executable. Never resolve a subscript or evaluate a shell expansion.
+      while (part.startsWith("${")) {
+        const parameter =
+          /^\$\{([A-Za-z_]\w*)(?:\[[^\]]+\])?(\}$|:?[?=+-])/.exec(part)
+        if (!parameter) break
+        if (launcherVariables.has(parameter[1])) return true
+        if (parameter[2] === "}" || !part.endsWith("}")) break
+        part = part.slice(parameter[0].length, -1)
+      }
+      if (part.startsWith("$") && launcherVariables.has(part.slice(1)))
+        return true
+      const path = part
+        .replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~")
+        .replace(/\/(?:\.?\/)+/g, "/")
+      // A script may have changed directory to HOME.
+      return isLauncher(path) || isLauncher("~/" + path.replace(/^\.\//, ""))
     }
     return (
       word.split(/[\s"'();&|<>]+/).some(matches) ||
@@ -225,6 +236,21 @@ function classifyCommand(
         .some(matches)
     )
   }
+  const printsOrTests = (word: string) =>
+    /(?:^|\/)(?:echo|printf|test)$/.test(word)
+  // A command substitution can run the launcher inside an echo or printf.
+  function hasLauncherSubstitution(word: string) {
+    for (const [, body] of word.matchAll(/\$\(([^()]*)\)/g)) {
+      for (const clause of shellClauses(body)) {
+        const command = inlineCommand(clause)
+        if (!printsOrTests(command[0]) && command.some(mentionsLauncher))
+          return true
+      }
+    }
+    return false
+  }
+  const isDataCommand = (words: string[]) =>
+    printsOrTests(words[0]) && !words.some(hasLauncherSubstitution)
   // An assignment alone is data. If a later clause invokes the variable,
   // we cannot safely capture it or assume what its expansion will be.
   function rememberAssignments(words: string[]) {
@@ -240,11 +266,11 @@ function classifyCommand(
     const game = words.indexOf("%command%")
     const beforeGame = game < 0 ? words : words.slice(0, game)
     let prefix = inlineCommand(beforeGame)
-    if (!isDataCommand(prefix[0])) rememberAssignments(beforeGame)
+    if (!isDataCommand(prefix)) rememberAssignments(beforeGame)
     // Each forwarding shell consumes its script and $0. Follow only an
     // executable "$@" with unchanged arguments, never a printed argument.
     while (prefix.length) {
-      if (isDataCommand(prefix[0])) return false
+      if (isDataCommand(prefix)) return false
       if (game >= 0 && isLauncher(prefix[0])) return true
       const shell = shellScript(prefix)
       if (!shell) {
@@ -257,7 +283,7 @@ function classifyCommand(
       let dataOnly = true
       for (const parts of shellClauses(shell.script)) {
         const command = inlineCommand(parts)
-        if (isDataCommand(command[0])) continue
+        if (isDataCommand(command)) continue
         rememberAssignments(parts)
         dataOnly = false
         if (command[0] === "shift" || command[0] === "set") changedArgs = true
@@ -273,7 +299,7 @@ function classifyCommand(
                 ...tail.slice(0, placeholder),
               ])
               if (isLauncher(expanded[0])) return true
-              if (isDataCommand(expanded[0])) continue
+              if (isDataCommand(expanded)) continue
             }
             uncertain = true
             continue

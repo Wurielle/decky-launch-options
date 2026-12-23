@@ -431,6 +431,21 @@ export function createLaunchOptionsSyncService(
     const command = reset ? "" : original
     if ((await write(snapshot, command, allowed)) !== true)
       throw new Error("Launch options changed or could not be verified")
+    if (!reset) {
+      // The setter can acknowledge an older write after a newer edit. Only
+      // discard Original if a fresh observation confirms it in the same scope.
+      const live = await readApp(snapshot.appId, false)
+      if (
+        !live?.isAuthoritative ||
+        live.profileKey !== profileKey ||
+        live.autoManageScopeId !== snapshot.autoManageScopeId ||
+        live.currentCommand !== command ||
+        !isActive() ||
+        originalConflict(profileKey) ||
+        !allowed()
+      )
+        throw new Error("Launch options changed or could not be verified")
+    }
     recoveries.delete(profileKey)
     await settings.update((draft) => {
       const profile = ownValue(draft.profiles, profileKey)

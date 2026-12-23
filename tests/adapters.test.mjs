@@ -169,6 +169,45 @@ test("Steam snapshots keep profile keys and distinguish exact and wrapped comman
   stop()
 })
 
+for (const [status, scripts] of Object.entries({
+  unknown: [
+    'cmd=(~/.dlo/run "$@"); exec "${cmd[@]}"',
+    'cmd=(/home/deck/.dlo/run "$@"); exec "${cmd[@]}"',
+    'cmd=( "$HOME/.dlo/run" "$@" ); exec "${cmd[0]}" "$@"',
+    'DLO=~/.dlo/run; exec "${DLO:?}" "$@"',
+    'DLO=~/.dlo/run; exec "${DLO:?missing launcher}" "$@"',
+    'DLO=~/.dlo/run; exec "${launcher:-${DLO}}" "$@"',
+    'exec "${DLO:-$HOME/.dlo/run}" "$@"',
+    'exec "${DLO:-/home/deck/.dlo/run}" "$@"',
+    'exec "${DLO:-${HOME}/.dlo/run}" "$@"',
+    'cd "$HOME" && exec ./.dlo/run "$@"',
+    'exec ~/.dlo//run "$@"',
+    'exec /home//deck/.dlo/./run "$@"',
+    'echo "$(~/.dlo/run "$@")"',
+  ],
+  unmanaged: [
+    'cmd=(~/.dlo/run "$@"); printf "%s" "${cmd[@]}"; exec "$@"',
+    'cmd=( /home/deck/.dlo/run "$@" ); printf "%s" "${cmd[0]}"; exec "$@"',
+    'DLO=~/.dlo/run; printf "%s" "${DLO:?}"; exec "$@"',
+    'test -x "${DLO:-$HOME/.dlo/run}" && exec "$@"',
+    'echo ~/.dlo//run; exec "$@"',
+    'echo "$(printf "%s" ~/.dlo/run)"; exec "$@"',
+    'exec "${DLO:-$HOME/.dlo/run-other}" "$@"',
+  ],
+})) {
+  test(`Steam classifies Bash launcher references as ${status}`, async (t) => {
+    const { callback, snapshots, stop } = subscribe(t, "620")
+    for (const script of scripts) {
+      const wrapper = `bash -c '${script}' -- %command%`
+      callback({ strLaunchOptions: wrapper })
+      await flush()
+      assert.equal(snapshots.at(-1).status, status, wrapper)
+      assert.equal(snapshots.at(-1).isExactManagedCommand, false, wrapper)
+    }
+    stop()
+  })
+}
+
 test("the acknowledgement deadline starts at the Steam setter and stays bounded", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const { store, stop } = subscribe(t, "42")
