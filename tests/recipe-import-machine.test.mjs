@@ -526,6 +526,116 @@ for (const outcome of ["success", "failure", "replacement"]) {
   )
 }
 
+test(
+  "a provider refresh during an issued save protects an external restore from a queued import",
+  { timeout: 2000 },
+  async (t) => {
+    const { platform, settings, api, events, notifications } = await start(t, {
+      launchOptions: [{ id: "original" }],
+    })
+    // Decky has no file watcher. Opening another root calls load().
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      platform.saveSettings = save
+      await gate.promise
+      await save(data)
+    }
+    settings.actions.setAppOriginalLaunchOptions("7", "old")
+    const stale = assert.rejects(settings.flush(), /changed externally/)
+    await settle()
+    platform.data = { launchOptions: [{ id: "restored" }] }
+    const confirmed = settings.persisted()
+    assert.equal(await settings.load(), confirmed)
+    assert.equal(settings.persisted(), confirmed)
+    assert.equal(settings.store.state.profiles[7].originalLaunchOptions, "old")
+    api().open(recipe)
+    await settle()
+    api().submit()
+    await settle()
+    assert.equal(api().state, "importing")
+    gate.resolve()
+    await stale
+    await settle()
+    assert.equal(api().state, "reviewing")
+    assert.equal(notifications.at(-1).tone, "error")
+    assert.deepEqual(
+      platform.data.launchOptions.map(({ id }) => id),
+      ["restored"],
+    )
+    assert.deepEqual(settings.store.state, platform.data)
+    assert.deepEqual(events, ["save", "save"])
+  },
+)
+
+for (const outcome of ["committed", "rejected", "replacement"]) {
+  test(
+    `an import stays unconfirmed across a verification outage (${outcome})`,
+    { timeout: 2000 },
+    async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { settings, platform, events } = setup(t)
+      await settings.load()
+      const callbacks = [],
+        notices = []
+      const { api } = startMachine(t, recipeImportMachine, connect, {
+        settings,
+        initialRecipe: recipe,
+        onSubmit: () => callbacks.push("submitted"),
+        onCancel: () => callbacks.push("cancelled"),
+        onNotify: (n) => notices.push(n.tone),
+      })
+      const gate = Promise.withResolvers()
+      const save = platform.saveSettings.bind(platform)
+      platform.saveSettings = async (data) => {
+        await gate.promise
+        await save(data)
+      }
+      api().submit()
+      await settle()
+      t.mock.timers.tick(5000)
+      await settle()
+      const load = platform.loadSettings
+      platform.loadSettings = async () => {
+        throw Error("offline")
+      }
+      if (outcome === "rejected") gate.reject(Error("refused"))
+      else gate.resolve()
+      await settle()
+      assert.equal(api().state, "awaitingSave")
+      assert.equal(api().canSubmit, false)
+      assert.deepEqual(notices, ["info"])
+      api().submit()
+      if (outcome === "replacement") {
+        api().cancel()
+        api().open([{ id: "replacement" }])
+      }
+      await settle()
+      platform.loadSettings = load
+      await settings.load()
+      await settings.whenWriteSettled()
+      await settle()
+      if (outcome === "committed") {
+        assert.equal(api().state, "closed")
+        assert.deepEqual(notices, ["info", "success"])
+        assert.deepEqual(callbacks, ["submitted"])
+        assert.equal(platform.data.environmentVariableMerges[0].id, rule.id)
+      } else {
+        assert.equal(api().state, "reviewing")
+        assert.equal(api().canSubmit, true)
+        const replaced = outcome === "replacement"
+        assert.equal(
+          api().launchOptions[0].id,
+          replaced ? "replacement" : option.id,
+        )
+        assert.deepEqual(callbacks, replaced ? ["cancelled"] : [])
+        assert.deepEqual(notices, replaced ? ["info"] : ["info", "error"])
+      }
+      assert.deepEqual(events, outcome === "rejected" ? [] : ["save"])
+    },
+  )
+}
+
 test("a later edit queued by a settings listener cannot mask an import failure", async (t) => {
   const { api, settings, platform, notifications } = await start(t)
   const save = platform.saveSettings

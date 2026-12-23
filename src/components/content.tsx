@@ -75,24 +75,22 @@ export function Content() {
             Manage env. variable merges
           </ButtonItem>
         </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={
-              !command ||
-              !store.capabilities.copyCommand ||
-              !platform.copyToClipboard
-            }
-            onClick={() => {
-              if (command)
-                void copyCommand(platform, store.capabilities, command).then(
-                  onNotify,
-                )
-            }}
-          >
-            Copy DLO command
-          </ButtonItem>
-        </PanelSectionRow>
+        {store.capabilities.copyCommand && platform.copyToClipboard && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={!command}
+              onClick={() => {
+                if (command)
+                  void copyCommand(platform, store.capabilities, command).then(
+                    onNotify,
+                  )
+              }}
+            >
+              Copy DLO command
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <ButtonItem
             layout="below"

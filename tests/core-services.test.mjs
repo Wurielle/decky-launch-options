@@ -907,6 +907,8 @@ for (const outcome of ["success", "failure"]) {
         /read-only/,
       )
       old.dispose()
+      // The old dialog must be released even if the host never replies.
+      assert.equal(await late, undefined)
       const replacement = createSettingsService(
         {
           loadSettings: () => platform.loadSettings(),
@@ -945,7 +947,6 @@ for (const outcome of ["success", "failure"]) {
       if (outcome === "failure") gate.reject(Error("refused"))
       else gate.resolve()
       await ready
-      assert.equal(await late, undefined)
       assert.equal(replacement.isWritePending(), false)
       assert.equal(
         replacement.store.state.profiles[7]?.originalLaunchOptions,
@@ -1035,8 +1036,13 @@ test(
     platform.loadSettings = async () => {
       throw Error("host restarting")
     }
+    let completed = false
+    void late.then(() => {
+      completed = true
+    })
     gate.resolve()
-    assert.equal(await late, undefined)
+    await settle()
+    assert.equal(completed, false, "verification is still inconclusive")
     assert.equal(settings.isWritePending(), true)
     assert.match(settings.saveError.state.message, /restarting/)
     await assert.rejects(
@@ -1047,6 +1053,7 @@ test(
     platform.loadSettings = read
     await settings.load()
     await ready
+    assert.equal(await late, undefined, "the restored library won")
     assert.equal(settings.isWritePending(), false)
     assert.equal(platform.data.launchOptions[0].id, "restored")
     assert.equal(settings.store.state.launchOptions[0].id, "restored")
@@ -1173,6 +1180,149 @@ test("a watcher remains active while repairing a displaced restore", async (t) =
   await settings.flush()
   assert.equal(platform.data.launchOptions[0].id, "C")
 })
+
+for (const observed of [false, true]) {
+  test(
+    `an invalid provisional read cannot poison recovery across reload (prior restore=${observed})`,
+    { timeout: 2000 },
+    async (t) => {
+      const { platform, settings } = withoutWatcher(t)
+      platform.data = { launchOptions: [{ id: "A" }] }
+      await settings.load()
+      const { gate } = await timeoutSave(t, settings, platform)
+      if (observed) {
+        platform.data = { launchOptions: [{ id: "B" }] }
+        await settings.load()
+      }
+      platform.data = { launchOptions: "invalid" }
+      await assert.rejects(settings.load(), /Invalid settings/)
+      settings.dispose()
+      const replacement = createSettingsService(platform)
+      t.after(() => replacement.dispose())
+      await assert.rejects(replacement.load(), /Invalid settings/)
+      assert.equal(replacement.readOnly.state, true)
+      gate.resolve()
+      await replacement.whenWriteSettled()
+      assert.equal(replacement.readOnly.state, false)
+      assert.equal(platform.data.launchOptions[0].id, observed ? "B" : "A")
+      assert.deepEqual(replacement.store.state, platform.data)
+      replacement.actions.setAppOverrideCommand("7", "fresh")
+      await replacement.flush()
+      assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+    },
+  )
+}
+
+for (const outcome of ["rejected", "timeout", "committed", "newer", "reload"]) {
+  test(
+    `a failed repair retains its target until verified (${outcome})`,
+    { timeout: 2000 },
+    async (t) => {
+      const { platform, settings, events } = withoutWatcher(t)
+      platform.data = { launchOptions: [{ id: "A" }] }
+      await settings.load()
+      const { gate, late } = await timeoutSave(t, settings, platform)
+      platform.data = { launchOptions: [{ id: "B" }] }
+      await settings.load()
+      const repair = Promise.withResolvers()
+      const save = platform.saveSettings
+      let attempts = 0
+      platform.saveSettings = async (value) => {
+        attempts++
+        if (attempts === 1) {
+          assert.equal(value.launchOptions[0].id, "B")
+          if (outcome === "committed") await save.call(platform, value)
+          await repair.promise
+        } else if (outcome === "reload" && attempts === 2) {
+          throw Error("repair still unavailable")
+        } else await save.call(platform, value)
+      }
+      gate.resolve()
+      await settle()
+      assert.equal(attempts, 1)
+      if (outcome === "timeout") {
+        t.mock.timers.tick(5000)
+        await settle()
+        assert.equal(settings.readOnly.state, true)
+        assert.equal(attempts, 1)
+      }
+      if (outcome === "newer") {
+        platform.data = { launchOptions: [{ id: "C" }] }
+        await settings.load()
+      }
+      repair.reject(Error("repair refused"))
+      await settle()
+      let owner = settings
+      if (outcome === "reload") {
+        assert.equal(settings.readOnly.state, true)
+        assert.equal(attempts, 2)
+        settings.dispose()
+        owner = createSettingsService(platform)
+        t.after(() => owner.dispose())
+      } else if (settings.readOnly.state) {
+        await assert.rejects(
+          settings.update(() => {}),
+          /read-only/,
+        )
+        await settings.load()
+      }
+      await owner.whenWriteSettled()
+      assert.equal(await late, undefined)
+      assert.equal(owner.readOnly.state, false)
+      assert.equal(
+        platform.data.launchOptions[0].id,
+        outcome === "newer" ? "C" : "B",
+      )
+      assert.deepEqual(owner.store.state, owner.persisted())
+      assert.equal(
+        owner.store.state.launchOptions[0].id,
+        platform.data.launchOptions[0].id,
+      )
+      assert.equal(events.length, outcome === "newer" ? 1 : 2)
+      const retries = {
+        newer: 0,
+        committed: 0,
+        timeout: 1,
+        rejected: 1,
+        reload: 2,
+      }
+      assert.equal(attempts, 1 + retries[outcome])
+    },
+  )
+}
+
+test(
+  "repeatedly refused repairs remain bounded and cannot unlock the overwritten file",
+  { timeout: 2000 },
+  async (t) => {
+    const { platform, settings } = withoutWatcher(t)
+    await settings.load()
+    const { gate, late } = await timeoutSave(t, settings, platform)
+    platform.data = { launchOptions: [{ id: "B" }] }
+    await settings.load()
+    const save = platform.saveSettings
+    let attempts = 0
+    platform.saveSettings = async () => {
+      attempts++
+      throw Error("refused")
+    }
+    gate.resolve()
+    await settle()
+    await settings.load()
+    await settle()
+    assert.equal(attempts, 4)
+    assert.equal(settings.readOnly.state, true)
+    await assert.rejects(
+      settings.update(() => {}),
+      /read-only/,
+    )
+    platform.saveSettings = save
+    await settings.load()
+    await settings.whenWriteSettled()
+    assert.equal(await late, undefined)
+    assert.equal(platform.data.launchOptions[0].id, "B")
+  },
+)
 
 test("subscriber failures cannot interrupt other views or change save outcomes", async (t) => {
   const { platform, events } = setup(t)
