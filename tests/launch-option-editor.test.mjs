@@ -1594,6 +1594,37 @@ test("standalone confirmation cannot clear a dropdown restored by a failed split
   assert.deepEqual(settings.store.state, original)
 })
 
+test("correcting Quick select keeps the destination FPS choice after reload", async (t) => {
+  const { api, settings, find } = await editor(t, {}, [
+    { id: "a", on: "--fps=30", enableGlobally: true },
+    { id: "default", valueId: "quality", fallbackValue: true },
+    { id: "60", valueId: "fps", on: "--fps=60", enableGlobally: true },
+    { id: "90", valueId: "fps", on: "--fps=90" },
+  ])
+  const { actions } = settings
+  for (const app of ["inherited", "explicit", "disabled"])
+    actions.setAppLaunchOptionState(app, "a", false)
+  actions.setAppLaunchOptionState("explicit", "90", true)
+  actions.setAppLaunchOptionState("disabled", "60", false)
+  await settings.flush()
+
+  for (const valueId of ["quality", "fps"]) {
+    api().setField("valueId", valueId)
+    api().blurValueId()
+    await settle()
+    await settings.flush()
+    assert.equal(find("a").valueId, valueId)
+  }
+  await settings.load()
+  assert.equal(actions.getAppLaunchOptionState("inherited", "60"), true)
+  assert.equal(actions.getAppLaunchOptionState("explicit", "90"), true)
+  assert.equal(actions.getAppLaunchOptionState("disabled", "60"), false)
+  for (const app of ["inherited", "explicit", "disabled"]) {
+    assert.equal(actions.getAppLaunchOptionState(app, "default"), true)
+    assert.equal(actions.getAppLaunchOptionState(app, "a"), false)
+  }
+})
+
 for (const marker of ["global", "sibling", "round trip"]) {
   test(`detaching a global preserves opt-outs (${marker})`, async (t) => {
     const a = {

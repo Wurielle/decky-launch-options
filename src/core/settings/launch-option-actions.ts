@@ -230,16 +230,28 @@ function preserveOff(
     })
     if (!departing.length && !detached.length) continue
     for (const [key, profile] of Object.entries(draft.profiles)) {
-      if (
-        siblings.some((item) => ownValue(profile.state, item.id) === true) ||
-        !siblings.some((item) => ownValue(profile.state, item.id) === false)
-      )
+      if (!siblings.some((item) => ownValue(profile.state, item.id) === false))
         continue
-      for (const item of detached)
-        if (ownValue(profile.state, item.id) !== false)
-          profile.state = { ...profile.state, [item.id]: false }
+      const selectedSibling = siblings.find(
+        (item) => ownValue(profile.state, item.id) === true,
+      )
+      if (selectedSibling && leaving.has(selectedSibling.id)) continue
+      if (!selectedSibling) {
+        for (const item of detached)
+          if (ownValue(profile.state, item.id) !== false)
+            profile.state = { ...profile.state, [item.id]: false }
+      }
       const moved = departing.filter((item) => {
         const next = destinations?.get(item.id)
+        // A previous Quick select can leave a toggle's opt-out alongside
+        // a selected sibling. It must not turn off the next dropdown.
+        if (selectedSibling)
+          return (
+            item.enableGlobally &&
+            ownValue(profile.state, item.id) === false &&
+            !!next?.valueId &&
+            retained.has(next.valueId)
+          )
         // Moving the global directly must honor the same opt-out as
         // detaching it first, even when a sibling carries the marker.
         return (
@@ -249,6 +261,7 @@ function preserveOff(
       })
       if (!moved.length) continue
       if (
+        !selectedSibling &&
         survivor &&
         !siblings.some(
           (item) =>
