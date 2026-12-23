@@ -877,6 +877,7 @@ test("a per-app opt-out also wins during the final comparison", async () => {
   const deliver = await compared
   const settings = structuredClone(fixture.client.getQueryData(["settings"]))
   settings.profiles[620].disableAutoManageLaunchOptions = true
+  fixture.settings = structuredClone(settings)
   fixture.client.setQueryData(["settings"], settings)
   deliver()
   assert.equal((await setting).managed, false)
@@ -947,6 +948,11 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   }
   for (const wrapper of [
     `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash --noprofile -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash --norc -e -o pipefail -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b' bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `env --split-string="WINEDLLOVERRIDES=foo=n,b;bar=n,b" ~/.dlo/run %command%`,
     `bash -c 'exec ~/.dlo/run "\${@}"' -- %command%`,
     `bash -c 'exec mangohud ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'exec /usr/bin/gamemoderun mangohud --dlsym /home/deck/.dlo/run "\${*}"' -- %command%`,
@@ -986,6 +992,9 @@ test("unknown inline wrappers and expansions cannot authorize capture, startup o
   fixture.release()
   for (const wrapper of [
     `bash -c 'exec /opt/custom-wrapper ~/.dlo/run "$@"' -- %command%`,
+    `bash -e -c 'exec "$@"' ~/.dlo/run %command%`,
+    `/opt/custom-wrapper ~/.dlo/run %command%`,
+    `/opt/custom-wrapper bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'exec ~/.dlo/run "\${@:1}"' -- %command%`,
   ]) {
     fixture.live = wrapper
@@ -1013,6 +1022,9 @@ test("path mentions and lookalike executables are not managed commands", async (
     'LABEL="use ~/.dlo/run for this" %command%',
     'echo "/home/deck/.dlo/run" && %command%',
     "env echo ~/.dlo/run %command%",
+    `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b echo' ~/.dlo/run %command%`,
+    `env -S 'X=a;b' bash --noprofile -e -c 'echo ~/.dlo/run; exec "$@"' -- %command%`,
+    `bash -e -c 'printf "%s" ~/.dlo/run "$@"; exec "$@"' -- %command%`,
     "echo ~/.dlo/run&&wrapper %command%",
     `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
     `bash -c 'echo ~/.dlo/run' && %command%`,

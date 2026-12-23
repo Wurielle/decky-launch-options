@@ -4,7 +4,10 @@ import type { Profile } from "../../core/shared"
 
 const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
 
-export const launchOptionsLifecycle = { active: true }
+export const launchOptionsLifecycle = {
+  active: true,
+  writes: new Set<Promise<void>>(),
+}
 
 export interface DloCommandInfo {
   COMMAND: string
@@ -90,9 +93,13 @@ function inlineCommand(words: string[]) {
             ? words[index++]
             : flag.replace(/^(?:-S|--split-string=)/, "")
         if (!operand) return []
-        const clauses = shellClauses(operand.replace(/^(["'])(.*)\1$/s, "$2"))
-        if (clauses.length !== 1) return []
-        words = [...clauses[0], ...words.slice(index)]
+        // GNU env splits arguments on whitespace. A semicolon in e.g.
+        // WINEDLLOVERRIDES is literal, not the end of the launch clause.
+        const args = operand
+          .replace(/^(["'])(.*)\1$/s, "$2")
+          .match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g)
+          ?.map((arg) => arg.replace(/^(["'])(.*)\1$/s, "$2"))
+        words = [...(args ?? []), ...words.slice(index)]
         index = 0
         continue
       }
@@ -100,6 +107,19 @@ function inlineCommand(words: string[]) {
     }
   }
   return words.slice(index)
+}
+
+// Only inspect the command string of a shell invocation. In particular,
+// --noprofile and -e may precede -c, and -o/-O consume a separate operand.
+function shellScript(words: string[]) {
+  if (!/(?:^|\/)(?:ba|da|z|k)?sh$/.test(words[0])) return
+  for (let i = 1; i < words.length; i++) {
+    const option = words[i]
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) return words[i + 1]
+    if (/^(?:[-+][oO]|--rcfile|--init-file)$/.test(option)) i++
+    else if (!/^(?:--[\w-]+|[-+][a-zA-Z]+)$/.test(option)) break
+  }
+  return undefined
 }
 
 function classifyCommand(
@@ -117,36 +137,36 @@ function classifyCommand(
     const game = words.indexOf("%command%")
     const prefix = inlineCommand(game < 0 ? words : words.slice(0, game))
     if (isDataCommand(prefix[0])) return false
-    if (game >= 0 && prefix.some(isLauncher)) return true
+    if (game >= 0 && isLauncher(prefix[0])) return true
+    if (game >= 0 && prefix.some(isLauncher)) uncertain = true
 
     // Saving sh -c 'exec ~/.dlo/run "$@"' -- %command% as the original
     // would invoke DLO again. Check the script's executable, not data passed
     // to setup commands such as echo.
-    return prefix.some((word, i) => {
-      const script = prefix[i + 2]
-      if (
-        !script ||
-        !/(?:^|\/)(?:ba|da|z|k)?sh$/.test(word) ||
-        !/^-[a-zA-Z]*c[a-zA-Z]*$/.test(prefix[i + 1])
-      )
-        return false
-      return shellClauses(script).some((parts) => {
-        const command = inlineCommand(parts)
-        const launcher = command.findIndex(isLauncher)
-        if (launcher < 0 || isDataCommand(command[0])) return false
-        const forwardsGame = command
-          .slice(launcher + 1)
-          .some(
-            (arg) =>
-              arg === "%command%" ||
-              (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
-          )
-        if (launcher === 0 && forwardsGame) return true
-        // An unfamiliar wrapper or expansion may launch DLO. Do not capture
-        // its script as an original or claim ownership during dismount.
-        if (game >= 0 || forwardsGame) uncertain = true
-        return false
-      })
+    const script = shellScript(prefix)
+    if (!script) {
+      // Unknown wrappers can also contain shell invocations. Avoid both
+      // capturing them as originals and treating data as our executable.
+      if (prefix.some((word) => word.split(/\s+/).some(isLauncher)))
+        uncertain = true
+      return false
+    }
+    return shellClauses(script).some((parts) => {
+      const command = inlineCommand(parts)
+      const launcher = command.findIndex(isLauncher)
+      if (launcher < 0 || isDataCommand(command[0])) return false
+      const forwardsGame = command
+        .slice(launcher + 1)
+        .some(
+          (arg) =>
+            arg === "%command%" ||
+            (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
+        )
+      if (launcher === 0 && forwardsGame) return true
+      // An unfamiliar wrapper or expansion may launch DLO. Do not capture
+      // its script as an original or claim ownership during dismount.
+      if (game >= 0 || forwardsGame) uncertain = true
+      return false
     })
   })
   return managed ? "managed" : uncertain ? "unknown" : "unmanaged"
@@ -260,6 +280,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     let revision = 0
     let publication = 0
     let shortcut: boolean | undefined
+    let shortcutVerified = false
+    let latestShortcutRead = 0
     let lastLiveCommand: string | undefined
     let stopWaitingForInfo: (() => void) | undefined
 
@@ -320,21 +342,32 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           : details.strLaunchOptions
         // The file can lag Steam edits. Show it as a fallback, but only
         // authorize changes when the live field can be compared at write time.
-        if (!shortcut || (current > 1 && typeof lastLiveCommand === "string")) {
+        if (
+          !shortcut ||
+          (shortcutVerified && typeof lastLiveCommand === "string")
+        ) {
           void publish(lastLiveCommand)
           return
         }
-        void publish(undefined, true)
+        // A second callback alone does not establish that the shortcut is
+        // readable. Use the same eligibility check as a fresh subscription.
+        if (current === 1 || typeof lastLiveCommand !== "string")
+          void publish(undefined, true)
+        latestShortcutRead = current
         void this.backend
           .readShortcut(appId)
           .catch(() => null)
           .then((command) => {
-            if (active && current === revision)
-              void publish(
-                command === null ? undefined : lastLiveCommand,
-                false,
-                command ?? details.strLaunchOptions,
-              )
+            if (!active || current !== latestShortcutRead) return
+            shortcutVerified = command !== null
+            // A local write can supersede the text while this read still
+            // establishes that the shortcut exists in the file.
+            if (current !== revision) return
+            void publish(
+              shortcutVerified ? lastLiveCommand : undefined,
+              false,
+              lastLiveCommand ?? command ?? details.strLaunchOptions,
+            )
           })
       },
     )
@@ -358,9 +391,11 @@ function updateAppLaunchOptions(
     let registration: { unregister(): void } | undefined
     let finished = false
     let expected: string | undefined
+    let endWrite: (() => void) | undefined
     const finish = (confirmed = false) => {
       finished = true
       clearTimeout(timeout)
+      endWrite?.()
       // RegisterForAppDetails can also deliver a cached result synchronously.
       queueMicrotask(() => registration?.unregister())
       resolve(confirmed)
@@ -387,6 +422,15 @@ function updateAppLaunchOptions(
               if (next === current) return finish(true)
               if (next !== undefined) {
                 expected = next
+                // Track only setters already issued to Steam, including
+                // manual and automatic Apply, Revert and startup recovery.
+                const pending = new Promise<void>((complete) => {
+                  endWrite = () => {
+                    launchOptionsLifecycle.writes.delete(pending)
+                    complete()
+                  }
+                })
+                launchOptionsLifecycle.writes.add(pending)
                 setAppLaunchOptions(appid, next)
                 return
               }
@@ -437,13 +481,15 @@ export async function restoreAppLaunchOptions(
 
 export async function applyProfileLaunchOptions(
   appid: number,
-  profile: Profile,
+  getProfile: Profile | (() => Profile | undefined),
   info: DloCommandInfo,
-  autoManageByScope: Record<string, boolean>,
+  getScopes: Record<string, boolean> | (() => Record<string, boolean>),
   restored?: RestoredAppLaunchOptions,
 ): Promise<void> {
   await updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
     if (!launchOptionsLifecycle.active) return undefined
+    const profile = typeof getProfile === "function" ? getProfile() : getProfile
+    if (!profile) return undefined
     // Reload resumes commands that were already applied, including manual
     // Apply with auto-management off. Do not replace edits made since unload.
     if (
@@ -453,7 +499,8 @@ export async function applyProfileLaunchOptions(
     )
       return restored.managedLaunchOptions
     if (profile.disableAutoManageLaunchOptions) return undefined
-    if (!autoManageByScope[scopeId(isNonSteamApp)]) return undefined
+    const scopes = typeof getScopes === "function" ? getScopes() : getScopes
+    if (!scopes[scopeId(isNonSteamApp)]) return undefined
     // Only recover the original value left by unload. Other edits still go
     // through the existing page-visit flow.
     return current === profile.originalLaunchOptions &&

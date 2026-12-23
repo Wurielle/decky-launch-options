@@ -153,25 +153,29 @@ async function handleAppRequest(
     }
     validateSelection(settings.launchOptions)
 
-    // Same reducer as the app page's toggles, so groups and global options
-    // keep their usual rules.
-    settings = await settingsService.update((draft) => {
-      // Pending UI edits and save retries can change the set of valid IDs.
-      // Validate the entire request on every replay before applying any toggle.
-      validateSelection(draft.launchOptions)
-      const { setAppLaunchOptionState } = createProfileActions(
-        () => draft,
-        (recipe) => recipe(draft),
-      )
-      for (const [id, enabled] of selections)
-        setAppLaunchOptionState(profileKey, id, enabled)
-    })
-
-    // Options only take effect through DLO's command. Install it the way a
-    // visit to the app's page does, so auto-manage settings still apply.
+    let selectionSaved = false
     try {
+      settings = await settingsService.update((draft) => {
+        // Pending UI edits and save retries can change the set of valid IDs.
+        // Validate the entire request on every replay before applying any toggle.
+        validateSelection(draft.launchOptions)
+        const { setAppLaunchOptionState } = createProfileActions(
+          () => draft,
+          (recipe) => recipe(draft),
+        )
+        for (const [id, enabled] of selections)
+          setAppLaunchOptionState(profileKey, id, enabled)
+      })
+      selectionSaved = true
+
+      // Honor the same auto-management settings as visiting the app page.
       const context = await launchOptionsSyncService.autoApplyIfEligible(
         String(appid),
+        // Even when auto-management is disabled, Steam can change during
+        // the settings write. Use the existing post-save observation.
+        (command) => {
+          managed = appLaunchOptionsIncludesSupportedDloCommand(command, info)
+        },
       )
       if (context === "unconfirmed") {
         const live = await readAppLaunchOptions(appid)
@@ -181,6 +185,11 @@ async function handleAppRequest(
       } else if (context)
         managed = context.launcherReady && launchOptionsLifecycle.active
     } catch (error) {
+      if (!selectionSaved) {
+        const committed = settingsService.committedSettings(error)
+        if (!committed) throw error
+        settings = committed
+      }
       // Keep the v1 error shape while identifying a committed selection.
       return {
         ok: false,

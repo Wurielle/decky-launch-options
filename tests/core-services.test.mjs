@@ -487,3 +487,224 @@ test("Revert can use authoritative Steam details without launcher metadata, whil
     "",
   )
 })
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+function withoutWatcher(t) {
+  const { platform, events } = setup(t)
+  delete platform.subscribeExternalChanges
+  const settings = createSettingsService(platform)
+  t.after(() => settings.dispose())
+  return { settings, platform, events }
+}
+
+function pauseNextRead(platform) {
+  const gate = Promise.withResolvers()
+  const load = platform.loadSettings
+  platform.loadSettings = () => {
+    platform.loadSettings = load
+    return gate.promise
+  }
+  return gate
+}
+
+test("a same-turn edit cannot overwrite a refresh resolving to another library", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { launchOptions: [{ id: "original" }] }
+  await settings.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    profiles: { 9: { state: { restored: true } } },
+  }
+  const gate = pauseNextRead(platform)
+  const refresh = settings.load()
+  gate.resolve(structuredClone(platform.data))
+  await Promise.resolve()
+  settings.actions.setAppLaunchOptionState("1", "original", true)
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  assert.equal((await refresh).launchOptions[0].id, "restored")
+  await failed
+  assert.deepEqual(events, [])
+  assert.equal(settings.store.state.launchOptions[0].id, "restored")
+  settings.actions.setAppLaunchOptionState("1", "restored", true)
+  await settings.flush()
+  assert.equal(platform.data.profiles["9"].state.restored, true)
+  assert.equal(platform.data.profiles["1"].state.restored, true)
+})
+
+test("a malformed restore cannot pass refresh retries or authorize preflight", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { launchOptions: [{ id: "old" }] }
+  await settings.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    environmentVariableMerges: {},
+  }
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(settings.load())
+    settings.actions.setAppOverrideCommand(profileKey, "edit")
+    await assert.rejects(settings.flush())
+  }
+  assert.deepEqual(events, [])
+  platform.data.environmentVariableMerges = []
+  assert.equal((await settings.load()).launchOptions[0].id, "restored")
+})
+
+test("the shared query cache cannot substitute a different library for an unchanged file", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { envVariableMerges: [{ name: "OLD", delimiter: ":" }] }
+  const loaded = await settings.load()
+  const inject = () =>
+    settings.queryClient.setQueryData(["settings"], {
+      ...loaded,
+      launchOptions: [{ id: "injected" }],
+    })
+  inject()
+  assert.deepEqual(await settings.load(), loaded)
+  inject()
+  settings.actions.setAppOriginalLaunchOptions("1", "stale")
+  await assert.rejects(settings.flush(), /changed externally/)
+  assert.deepEqual(settings.store.state, loaded)
+  assert.deepEqual(events, [])
+})
+
+test("a watcher event during the initial read forces a second read before use", async (t) => {
+  const { settings, platform, events } = setup(t)
+  const gate = pauseNextRead(platform)
+  const first = settings.load()
+  platform.data = { launchOptions: [{ id: "new" }] }
+  platform.changed()
+  gate.resolve({ launchOptions: [{ id: "old" }] })
+  assert.equal((await first).launchOptions[0].id, "new")
+  assert.equal(settings.store.state.launchOptions[0].id, "new")
+  assert.deepEqual(events, [])
+})
+
+test("a restore observed during a write survives it and invalidates queued edits", async (t) => {
+  const { settings, platform } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+    platform.changed()
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "old")
+  const old = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "restored" }] }
+  platform.changed()
+  settings.actions.setAppOverrideCommand("1", "queued")
+  const queued = assert.rejects(settings.flush(), /changed externally/)
+  gate.resolve()
+  await Promise.all([old, queued])
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+  assert.deepEqual(platform.data.profiles, {})
+  assert.deepEqual(settings.store.state, platform.data)
+  settings.actions.setAppOverrideCommand("1", "fresh")
+  await settings.flush()
+  assert.equal(platform.data.profiles["1"].overrideCommand, "fresh")
+})
+
+test("late initial and preflight reads cannot publish or write after timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { settings, platform, events } = withoutWatcher(t)
+  const initial = pauseNextRead(platform)
+  const timedOut = assert.rejects(settings.load(), /timed out/)
+  t.mock.timers.tick(5000)
+  await timedOut
+  platform.data = { launchOptions: [{ id: "new" }] }
+  await settings.load()
+  const preflight = pauseNextRead(platform)
+  settings.actions.setAppOriginalLaunchOptions("1", "stale")
+  const rejected = assert.rejects(settings.flush(), /timed out/)
+  await settle()
+  t.mock.timers.tick(5000)
+  await rejected
+  settings.actions.setAppOriginalLaunchOptions("1", "fresh")
+  await settings.flush()
+  initial.resolve(null)
+  preflight.resolve(null)
+  await settle()
+  assert.deepEqual(events, ["save"])
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "fresh")
+  assert.equal(platform.data.launchOptions[0].id, "new")
+})
+
+test("post-replace errors preserve confirmed settings and independent queued edits", async (t) => {
+  const { settings, platform } = withoutWatcher(t)
+  await settings.load()
+  const save = platform.saveSettings
+  platform.saveSettings = async (data) => {
+    await save.call(platform, data)
+    platform.saveSettings = save
+    throw Error("fsync failed")
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "--landed")
+  const failed = assert.rejects(settings.flush(), (error) => {
+    assert.match(error.message, /fsync failed/)
+    assert.equal(
+      settings.committedSettings(error).profiles["1"].originalLaunchOptions,
+      "--landed",
+    )
+    return true
+  })
+  settings.actions.setAppOverrideCommand("1", "later")
+  await Promise.all([failed, settings.flush()])
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "--landed")
+  assert.equal(platform.data.profiles["1"].overrideCommand, "later")
+  assert.deepEqual(settings.store.state, platform.data)
+})
+
+test("a timed-out write cannot race another save and a late reply reconciles the file", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { settings, platform, events } = withoutWatcher(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "late")
+  const timedOut = assert.rejects(settings.flush(), /timed out/)
+  await settle()
+  t.mock.timers.tick(5000)
+  await timedOut
+  settings.actions.setAppOverrideCommand("1", "must not race")
+  await assert.rejects(settings.flush(), /still pending/)
+  assert.deepEqual(events, [])
+  gate.resolve()
+  await settle()
+  assert.equal(settings.persisted().profiles["1"].originalLaunchOptions, "late")
+  settings.actions.setAppOverrideCommand("1", "fresh")
+  await settings.flush()
+  assert.deepEqual(events, ["save", "save"])
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "late")
+  assert.equal(platform.data.profiles["1"].overrideCommand, "fresh")
+})
+
+test("a later external restore wins over both the local write and the first watcher event", async (t) => {
+  const { settings, platform, events } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+    platform.data = { launchOptions: [{ id: "latest" }] }
+    platform.changed()
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "old")
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "first" }] }
+  platform.changed()
+  gate.resolve()
+  await failed
+  assert.deepEqual(events, ["save"])
+  assert.equal(platform.data.launchOptions[0].id, "latest")
+  assert.equal(settings.store.state.launchOptions[0].id, "latest")
+})

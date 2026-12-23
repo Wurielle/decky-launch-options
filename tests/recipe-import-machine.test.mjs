@@ -323,17 +323,49 @@ test("unloaded settings and empty recipes cannot be submitted", async (t) => {
   assert.deepEqual(events, [])
 })
 
+test("a regular review cannot approve a newly inherited global option", async (t) => {
+  const { api, settings, platform, events } = await start(t)
+  api().open(recipe)
+  await settle()
+  const stale = api()
+  platform.data = {
+    ...settings.persisted(),
+    launchOptions: [launchOptionFactory({ ...option, enableGlobally: true })],
+  }
+  await settings.load()
+  await settle()
+  stale.submit()
+  await settle()
+  assert.equal(api().state, "reviewing")
+  assert.equal(api().hasGlobalOptions, true)
+  assert.deepEqual(events, [])
+  api().submit()
+  await settle()
+  assert.equal(api().state, "closed")
+})
+
+for (const extra of [{ valueId: "choice" }, { off: "--fallback" }]) {
+  test(`warn about default execution for ${Object.keys(extra)[0]}`, async (t) => {
+    const { api } = await start(t)
+    api().open([{ ...option, ...extra }])
+    await settle()
+    assert.equal(api().hasGlobalOptions, false)
+    assert.match(api().warning, /apps you haven't configured/)
+  })
+}
+
 test("a global choice restored during confirmation must be reviewed again", async (t) => {
-  const { api, settings, events } = await start(t)
+  const { api, settings, platform, events } = await start(t)
   api().open(recipe)
   api().requestAddAllWithoutReview()
   await settle()
   const stale = api()
   assert.equal(stale.hasGlobalOptions, false)
-  settings.queryClient.setQueryData(["settings"], {
+  platform.data = {
     ...settings.persisted(),
     launchOptions: [launchOptionFactory({ ...option, enableGlobally: true })],
-  })
+  }
+  await settings.load()
   await settle()
   stale.confirm()
   await settle()

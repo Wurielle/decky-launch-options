@@ -207,10 +207,12 @@ function AdvancedTab({ api }: { api: AppApi }) {
   const commands = (
     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
       {current}
-      <div>
-        <strong>Original:</strong>{" "}
-        {api.originalLaunchOptions.trim() || "(empty)"}
-      </div>
+      {api.capabilities.originalLaunchOptions && (
+        <div>
+          <strong>Original:</strong>{" "}
+          {api.originalLaunchOptions.trim() || "(empty)"}
+        </div>
+      )}
     </div>
   )
   return (

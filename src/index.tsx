@@ -25,7 +25,6 @@ import {
   launchOptionsLifecycle,
   platformAdapter,
   restoreAppLaunchOptions,
-  storeAdapter,
 } from "./adapters/decky"
 import {
   launchOptionsSyncService,
@@ -59,8 +58,7 @@ export default definePlugin(() => {
   const menuPatches = contextMenuPatch()
   const libraryAppPatchResult = libraryAppPatch()
   const previousRestoration = window.dloLaunchOptionsRestored
-  let pendingRestoration = previousRestoration
-  const startupWrites: Promise<void>[] = []
+  const recovered = new Set<string>()
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
@@ -72,46 +70,58 @@ export default definePlugin(() => {
   >((resolve) => {
     stopMetadata = platformAdapter.observeInfo(resolve)
   })
-  void Promise.race([
+  const scheduled = Promise.race([
     Promise.all([
       previousRestoration,
       settingsService.load(),
       metadata,
-      storeAdapter.isLauncherReady(),
+      launchOptionsSyncService.isLauncherReady(stopped),
     ]),
     stopped,
   ])
     .finally(() => stopMetadata())
-    .then(async (ready) => {
+    .then((ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [restored, settings, info, hasShellScript] = ready
       if (!settings || !hasShellScript) return
-      // Only Steam writes belong in the unload barrier. Backend requests can
-      // remain pending forever if Decky restarts their plugin process.
-      await Promise.allSettled(
+      // Queue recovery before any page or API Apply can replace a wrapper
+      // left in the reload handoff with the bare launcher.
+      void Promise.allSettled(
         Object.keys(settings.profiles).map((appid) =>
           launchOptionsSyncService.runForProfile(appid, async () => {
             if (!launchOptionsLifecycle.active) return
-            // Apply may have changed the original while recovery was queued.
-            const profile = settingsService.persisted()?.profiles[appid]
-            if (!profile) return
-            const write = applyProfileLaunchOptions(
+            await applyProfileLaunchOptions(
               Number(appid),
-              profile,
+              () => {
+                // Recheck the confirmed original and pending user edits
+                // inside the Steam callback, not when it was registered.
+                const profile = settingsService.persisted()?.profiles[appid]
+                const visible = settingsService.store.state.profiles[appid]
+                if (
+                  profile?.originalLaunchOptions !==
+                    visible?.originalLaunchOptions ||
+                  profile?.disableAutoManageLaunchOptions !==
+                    visible?.disableAutoManageLaunchOptions
+                )
+                  return
+                return profile
+              },
               info,
-              preferencesStore.state.autoManageByScope,
+              () => preferencesStore.state.autoManageByScope,
               restored?.[appid],
             )
-            startupWrites.push(write)
-            await write
+            // A later Reset must retire this handoff even if a different
+            // profile is still waiting for its turn in the queue.
+            if (launchOptionsLifecycle.active && restored?.[appid])
+              recovered.add(appid)
           }),
         ),
       )
-      if (launchOptionsLifecycle.active) pendingRestoration = undefined
     })
     .catch((error) => {
       console.error("DLO startup recovery failed", error)
     })
+  launchOptionsSyncService.deferApplyUntil(scheduled)
 
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
@@ -154,10 +164,11 @@ export default definePlugin(() => {
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
       window.dloLaunchOptionsRestored = Promise.all([
-        pendingRestoration,
-        Promise.allSettled(startupWrites),
+        previousRestoration,
+        Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
         const restored = { ...pending }
+        for (const appid of recovered) delete restored[appid]
         await Promise.allSettled(
           Object.entries(settings?.profiles ?? {}).map(
             async ([appid, profile]) => {

@@ -19,7 +19,8 @@ interface MasterDetailSchema {
 export const masterDetailMachine = createMachine<MasterDetailSchema>({
   initialState: () => "ready",
   context: ({ prop, bindable }) => ({
-    selectedId: bindable(() => ({ defaultValue: "new" })),
+    // A rollback can remove the selection before React commits the next list.
+    selectedId: bindable(() => ({ defaultValue: "new", sync: true })),
     items: bindable(() => ({
       defaultValue: prop("settings").store.state[prop("collection")],
     })),
@@ -32,8 +33,10 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
   },
   implementations: {
     actions: {
-      select({ context, event }) {
-        const exists = context.get("items").some(({ id }) => id === event.id)
+      select({ context, event, prop }) {
+        const exists = prop("settings").store.state[prop("collection")].some(
+          ({ id }) => id === event.id,
+        )
         context.set("selectedId", exists ? event.id : "new")
       },
     },
@@ -47,7 +50,8 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
           if (currentVal[collection] === prevVal[collection]) return
           const items = currentVal[collection]
           context.set("items", items)
-          if (!items.some(({ id }) => id === context.get("selectedId"))) {
+          const selected = context.get("selectedId")
+          if (selected !== "new" && !items.some(({ id }) => id === selected)) {
             context.set("selectedId", "new")
           }
         })
@@ -61,7 +65,8 @@ export function connect({ state, context, send }: Service<MasterDetailSchema>) {
     id,
     title: name || "Unnamed",
   }))
-  const selectedId = context.get("selectedId")
+  const selected = context.get("selectedId")
+  const selectedId = items.some(({ id }) => id === selected) ? selected : "new"
   return {
     state: state.get(),
     pendingConfirmation: null,

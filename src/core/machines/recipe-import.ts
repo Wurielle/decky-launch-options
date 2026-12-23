@@ -55,7 +55,7 @@ interface RecipeImportSchema {
     | { type: "OPEN"; recipe: RecipeInput }
     | { type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }
     | ConfirmationEvent
-    | { type: "SUBMIT"; confirmationId: number }
+    | { type: "SUBMIT"; confirmationId: number; reviewed: LaunchOption[] }
     | { type: "IMPORTED" }
     | { type: "FAILED"; error: unknown }
   action: "prepare" | "close" | "importRecipe" | "notify" | "nextDialog"
@@ -123,7 +123,22 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
   implementations: {
     guards: {
       canImport,
-      canApprove: (params) => matchesConfirmation(params) && canImport(params),
+      canApprove: (params) => {
+        if (!matchesConfirmation(params) || !canImport(params)) return false
+        const { event, prop } = params
+        if (event.type !== "SUBMIT") return true
+        // A regular review can stay mounted across a settings refresh.
+        // Only accept the defaults the user actually saw.
+        const current = resolveImportDefaults(
+          prop("settings").store.state.launchOptions,
+          params.context.get("preview").launchOptions,
+        ).options
+        return current.every(
+          (item, index) =>
+            item.id === event.reviewed[index]?.id &&
+            item.enableGlobally === event.reviewed[index].enableGlobally,
+        )
+      },
     },
     effects: {
       watchLoading({ prop, context, state, send }) {
@@ -230,6 +245,11 @@ export function connect(service: Service<RecipeImportSchema>) {
       ? "environment variable merges"
       : "launch options"
   const hasGlobalOptions = launchOptions.some((option) => option.enableGlobally)
+  const defaultWarning = launchOptions.some((item) =>
+    item.valueId ? item.on : item.off,
+  )
+    ? "Dropdown defaults and Off commands may run even for apps you haven't configured. "
+    : ""
   const warning =
     (launchOptions.length
       ? "Malicious launch options can execute unwanted commands or modify files when an application starts. "
@@ -237,6 +257,7 @@ export function connect(service: Service<RecipeImportSchema>) {
     (hasGlobalOptions
       ? "Globally enabled launch options run for all applications. "
       : "") +
+    defaultWarning +
     (environmentVariableMerges.length
       ? "Environment variable merges affect how environment variables combine across active launch options. "
       : "") +
@@ -247,6 +268,7 @@ export function connect(service: Service<RecipeImportSchema>) {
     launchOptions,
     environmentVariableMerges,
     hasGlobalOptions,
+    defaultWarning,
     importItems,
     warning,
     loading: context.get("loading"),
@@ -261,7 +283,8 @@ export function connect(service: Service<RecipeImportSchema>) {
     open: (recipe: RecipeInput) => send({ type: "OPEN", recipe }),
     requestAddAllWithoutReview: () =>
       send({ type: "REQUEST_ADD_ALL_WITHOUT_REVIEW" }),
-    submit: () => send({ type: "SUBMIT", confirmationId }),
+    submit: () =>
+      send({ type: "SUBMIT", confirmationId, reviewed: launchOptions }),
     ...connectConfirmation(confirmationId, send),
   }
 }

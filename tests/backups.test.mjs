@@ -343,3 +343,64 @@ test("a query failure leaves loading, reports once and recovers after invalidati
   assert.equal(api().backups[0].command, "--recovered")
   assert.equal(notifications.length, 1)
 })
+
+test("a resolved delete RPC that leaves the file in place reports failure", async (t) => {
+  const { api, settings, platform, notifications } = await start(t)
+  platform.deleteBackup = async () => {}
+  platform.deleteAllBackups = async () => {
+    platform.backups = [first, unrelated]
+  }
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(notifications.at(-1).title, "Delete failed")
+  assert.equal(notifications.at(-1).tone, "error")
+  assert.deepEqual(api().backups, [first, empty])
+  await assert.rejects(settings.deleteAllBackups(profileKey), /delete/)
+  await settle()
+  assert.deepEqual(api().backups, [first])
+})
+
+test("an inactive backup query cannot restore deleted items while reopening", async (t) => {
+  const { actor, settings, store, platform } = await start(t)
+  actor.stop()
+  await settings.deleteAllBackups(profileKey)
+  const gate = Promise.withResolvers()
+  platform.listBackups = () => gate.promise
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  assert.equal(api().state, "loading")
+  api().restore(first.id)
+  await settle()
+  assert.equal(settings.persisted().profiles[profileKey], undefined)
+  gate.resolve([])
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [])
+})
+
+test("reopening a cached list requires a fresh read even when the data is unchanged", async (t) => {
+  const { actor, settings, store, platform } = await start(t)
+  actor.stop()
+  const gate = Promise.withResolvers()
+  platform.listBackups = () => gate.promise
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  assert.equal(api().state, "loading")
+  assert.deepEqual(api().backups, [])
+  gate.resolve([first, empty])
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [first, empty])
+})

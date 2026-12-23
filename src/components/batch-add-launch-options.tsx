@@ -61,7 +61,7 @@ export function BatchAddLaunchOptions({
         <DialogHeader>Decky Launch Options</DialogHeader>
         <p style={{ margin: "0 0 12px", fontSize: 16 }}>
           An application would like to add the following {importItems}. Please
-          review them carefully before accepting.
+          review them carefully before accepting. {api.defaultWarning}
         </p>
         <DialogButton
           ref={addWithoutReviewButtonRef}

@@ -545,6 +545,38 @@ test("nested deletion retargets the parent and closes it only after the last sav
   assert.equal(closed, 1)
 })
 
+test("sparse saved options accept missing fields and confirmed global enable", async (t) => {
+  const { platform, settings } = setup(t)
+  platform.data.launchOptions = [
+    { id: "fsr", name: "FSR", on: "PROTON_FSR4_UPGRADE=1", custom: 3 },
+    { id: "empty" },
+  ]
+  await settings.load()
+  const edit = (launchOptionId) =>
+    startMachine(t, launchOptionEditorMachine, connect, {
+      settings,
+      mode: "edit",
+      launchOptionId,
+    }).api
+  const fsr = edit("fsr")
+  const empty = edit("empty")
+  fsr().setField("off", "--off")
+  fsr().setField("enableGlobally", true)
+  empty().setField("name", "Legacy")
+  empty().setField("on", "--on")
+  await settle()
+  assert.equal(fsr().pendingConfirmation.type, "globalEnable")
+  assert.equal(fsr().data.enableGlobally, false)
+  fsr().confirm()
+  await settle()
+  const [first, second] = platform.data.launchOptions
+  assert.equal(first.enableGlobally, true)
+  assert.equal(first.off, "--off")
+  assert.equal(first.custom, 3)
+  assert.equal(second.name, "Legacy")
+  assert.equal(second.on, "--on")
+})
+
 test("legacy options without a group accept typed and quick-selected groups", async (t) => {
   const { platform, settings, events } = setup(t)
   platform.data.launchOptions = [
@@ -568,6 +600,142 @@ test("legacy options without a group accept typed and quick-selected groups", as
   await settle()
   assert.equal(platform.data.launchOptions[0].group, "Tools")
   assert.deepEqual(events, ["save", "save"])
+})
+
+for (const replay of [false, true]) {
+  test(`a failed rejoin cannot enable another dropdown globally ${replay ? "during replay" : "before confirmation"}`, async (t) => {
+    const { api, settings, platform, notifications } = await editor(t)
+    const nested = startMachine(t, launchOptionEditorMachine, connect, {
+      settings,
+      mode: "edit",
+      launchOptionId: "b",
+      commonOnly: false,
+      syncCommonFields: false,
+    })
+    nested.api().setField("valueId", "channel")
+    await settle()
+    const before = structuredClone(platform.data)
+    assert.equal(before.profiles[profileKey].state.b, false)
+    const save = platform.saveSettings
+    const gate = Promise.withResolvers()
+    platform.saveSettings = () => {
+      platform.saveSettings = save
+      return gate.promise
+    }
+    nested.api().setField("valueId", "version")
+    await settle()
+    nested.actor.stop()
+    api().setField("enableGlobally", true)
+    await settle()
+    const dialog = api()
+    assert.equal(dialog.pendingConfirmation.type, "globalEnable")
+    if (replay) {
+      dialog.confirm()
+      await settle()
+      assert.equal(api().enableGlobally, true)
+    }
+    gate.reject(Error("move failed"))
+    await settle()
+    if (!replay) {
+      assert.equal(api().pendingConfirmation, null)
+      dialog.confirm()
+      await settle()
+    } else assert.match(notifications.at(-1).body, /dropdown changed/)
+    assert.equal(api().enableGlobally, false)
+    assert.deepEqual(settings.store.state, before)
+    assert.deepEqual(platform.data, before)
+    assert.equal(
+      settings.actions.getAppLaunchOptionState(profileKey, "b"),
+      false,
+    )
+  })
+}
+
+for (const action of ["delete", "globalEnable", "deleteValue"]) {
+  test(`a refreshed option with the same ID invalidates editor ${action}`, async (t) => {
+    const { api, settings, platform, events } = await editor(t, {
+      deleteByValueId: true,
+    })
+    if (action === "delete") api().requestDelete()
+    else if (action === "globalEnable") api().setField("enableGlobally", true)
+    else api().requestDeleteValue("a")
+    await settle()
+    const dialog = api()
+    assert.equal(dialog.pendingConfirmation.type, action)
+    platform.data.launchOptions[0].on = "--restored"
+    await settings.load()
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    dialog.confirm()
+    await settle()
+    assert.equal(api().data.on, "--restored")
+    assert.deepEqual(events, [])
+  })
+}
+
+test("a confirmed deletion that reached disk despite a durability error closes the empty editor", async (t) => {
+  let closed = 0
+  const { api, platform, notifications } = await editor(
+    t,
+    { onDelete: () => closed++ },
+    [{ id: "a" }],
+  )
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await save(data)
+    throw Error("fsync failed")
+  }
+  api().requestDelete()
+  await settle()
+  api().confirm()
+  await settle()
+  assert.deepEqual(platform.data.launchOptions, [])
+  assert.equal(closed, 1)
+  assert.deepEqual(
+    notifications.map(({ tone }) => tone),
+    ["error"],
+  )
+  assert.match(notifications[0].body, /fsync failed/)
+})
+
+test("rejecting an optimistic duplicate cannot retarget its editor to the missing copy", async (t) => {
+  const { api, settings, platform, actor } = await editor(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => {
+    platform.saveSettings = save
+    return gate.promise
+  }
+  api().duplicateValue("b")
+  await settle()
+  const id = api().siblings.find((item) => item.fallbackValue).id
+  assert.notEqual(id, "b")
+  actor.stop()
+  let closed = 0
+  const edit = startMachine(t, launchOptionEditorMachine, connect, {
+    mode: "edit",
+    settings,
+    launchOptionId: id,
+    deleteByValueId: true,
+    onDelete: () => closed++,
+  }).api
+  edit().requestDeleteValue(id)
+  await settle()
+  edit().confirm()
+  await settle()
+  assert.ok(edit().data)
+  gate.reject(Error("duplicate failed"))
+  await settle()
+  assert.equal(closed, 0)
+  assert.ok(edit().data)
+  assert.notEqual(edit().activeId, id)
+  assert.deepEqual(
+    edit().siblings.map((option) => option.id),
+    ["c", "b", "a"],
+  )
+  edit().setField("name", "Recovered")
+  await settle()
+  assert.equal(platform.data.launchOptions[0].name, "Recovered")
 })
 
 for (const [target, replay] of [
@@ -631,7 +799,11 @@ for (const failLast of [true, false]) {
     const first = Promise.withResolvers()
     const last = Promise.withResolvers()
     const gates = [first, last]
-    platform.saveSettings = () => gates.shift().promise
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      await gates.shift().promise
+      await save(data)
+    }
     for (const id of ["a", "b"]) {
       api().requestDeleteValue(id)
       await settle()

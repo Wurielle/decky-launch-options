@@ -4,6 +4,7 @@ import {
   type Params,
   type Service,
 } from "@zag-js/core"
+import { isEqual } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
 import {
@@ -17,7 +18,7 @@ import {
   launchOptionFactory,
   type Settings,
 } from "../shared.ts"
-import { getCopyLabel } from "../utils/settings.ts"
+import { getCopyLabel, launchOptionTargets } from "../utils/settings.ts"
 
 type Field = Exclude<keyof LaunchOption, "id">
 type Confirmation =
@@ -31,6 +32,8 @@ type Confirmation =
       valueId: string
     }
   | { type: "deleteValue"; id: string; name: string; valueId: string }
+
+type Pending = { dialog: Confirmation; targets: LaunchOption[] }
 
 interface EditorSchema {
   props: {
@@ -64,7 +67,7 @@ interface EditorSchema {
     deleteGroup: boolean
     showAdvanced: boolean
     priorityInput: string | null
-    pending: Confirmation | null
+    pending: Pending | null
     options: LaunchOption[]
   }
   event:
@@ -127,37 +130,50 @@ function dropdownValue(
   return hidePerValue && siblings.find((item) => item.id === id)
 }
 
+function reviewTargets(
+  snapshot: ReturnType<typeof current>,
+  dialog: Confirmation,
+) {
+  if (dialog.type === "globalEnable")
+    return launchOptionTargets(snapshot.options, dialog.id)
+  if (dialog.type === "delete" && dialog.deleteGroup)
+    return [...snapshot.siblings].reverse()
+  return snapshot.options.filter((item) => item.id === dialog.id)
+}
+
 function isCurrent(
   snapshot: ReturnType<typeof current>,
-  pending: Confirmation,
+  { dialog: pending, targets }: Pending,
 ) {
+  if (!isEqual(reviewTargets(snapshot, pending), targets)) return false
   if (pending.type === "deleteValue")
     return (
       snapshot.data?.valueId === pending.valueId &&
       !!dropdownValue(snapshot, pending.id)
     )
-  if (snapshot.data?.id !== pending.id) return false
-  if (pending.type !== "delete" || !pending.deleteGroup) return true
-  const ids = new Set(pending.ids)
-  return (
-    snapshot.data.valueId === pending.valueId &&
-    snapshot.siblings.length === ids.size &&
-    snapshot.siblings.every((item) => ids.has(item.id))
-  )
+  return snapshot.data?.id === pending.id
 }
 
 // Observe this recipe's own save, even when other editors queue writes.
-function actions({ prop }: Editor, done?: (saved?: Settings) => void) {
+function actions(
+  { prop }: Editor,
+  done?: (saved?: Settings, warning?: boolean) => void,
+) {
   return createLaunchOptionActions((recipe) => {
     void prop("settings")
       .update(recipe)
       .then(
         (saved) => done?.(saved),
         (error: unknown) => {
-          done?.()
+          // A write can reach disk before a durability check fails. Follow
+          // the confirmed contents without showing a second success toast.
+          const committed = prop("settings").committedSettings(error)
+          done?.(committed, true)
           prop("onNotify")?.({
             tone: "error",
-            title: "Unable to save launch option",
+            title: committed
+              ? "Launch option save warning"
+              : "Unable to save launch option",
             body: error instanceof Error ? error.message : String(error),
           })
         },
@@ -171,7 +187,7 @@ function change(
   value: LaunchOption[Field],
 ) {
   const { context, prop } = editor
-  const { data, siblings } = current(editor)
+  const { data, siblings, options } = current(editor)
   if (!data || field === "id" || context.get("submitting")) return
   if (field === "priority" && !Number.isFinite(value)) return
   if (
@@ -186,7 +202,16 @@ function change(
     const ids = siblings.map((item) => item.id)
     actions(editor, (saved) => {
       if (saved) prop("onUpdate")?.()
-    }).updateLaunchOption(data, field, value, prop("syncCommonFields"), ids)
+    }).updateLaunchOption(
+      data,
+      field,
+      value,
+      prop("syncCommonFields"),
+      ids,
+      field === "enableGlobally"
+        ? launchOptionTargets(options, data.id)
+        : undefined,
+    )
   }
 }
 
@@ -233,7 +258,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       defaultValue: null,
       sync: true,
     })),
-    pending: bindable<Confirmation | null>(() => ({ defaultValue: null })),
+    pending: bindable<Pending | null>(() => ({ defaultValue: null })),
     options: bindable(() => ({
       defaultValue: prop("settings").store.state.launchOptions,
     })),
@@ -362,13 +387,17 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         if (!draft || context.get("submitting")) return
         context.set("submitting", true)
         const option = launchOptionFactory(draft)
-        actions(editor, (saved) => {
+        actions(editor, (saved, warning) => {
           context.set("submitting", false)
           if (!saved) return
           context.set("draft", launchOptionFactory())
           context.set("priorityInput", null)
           prop("onSubmit")?.(option)
-          prop("onNotify")?.({ tone: "success", title: "Launch option added" })
+          if (!warning)
+            prop("onNotify")?.({
+              tone: "success",
+              title: "Launch option added",
+            })
         }).createLaunchOption(option)
       },
       request(editor) {
@@ -377,10 +406,15 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const snapshot = current(editor)
         const { data, siblings } = snapshot
         if (!data) return
+        const review = (dialog: Confirmation) =>
+          context.set("pending", {
+            dialog,
+            targets: reviewTargets(snapshot, dialog),
+          })
         if (event.type === "REQUEST_DELETE_VALUE") {
           const value = dropdownValue(snapshot, event.id)
           if (value)
-            context.set("pending", {
+            review({
               type: "deleteValue",
               id: value.id,
               name: value.name || "Unnamed",
@@ -388,7 +422,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             })
         } else if (event.type === "REQUEST_DELETE") {
           const deleteGroup = context.get("deleteGroup")
-          context.set("pending", {
+          review({
             type: "delete",
             id: data.id,
             name: data.name || "Unnamed",
@@ -397,7 +431,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             ids: deleteGroup ? siblings.map((item) => item.id) : [data.id],
           })
         } else {
-          context.set("pending", { type: "globalEnable", id: data.id })
+          review({ type: "globalEnable", id: data.id })
         }
       },
       cancel({ context }) {
@@ -405,18 +439,27 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       },
       confirm(editor) {
         const { context, prop } = editor
-        const pending = context.get("pending")
+        const review = context.get("pending")
         context.set("pending", null)
         const snapshot = current(editor)
-        if (!pending || !isCurrent(snapshot, pending)) return
+        if (!review || !isCurrent(snapshot, review)) return
+        const { dialog: pending, targets } = review
         const { data } = snapshot
         if (pending.type === "globalEnable") {
           change(editor, "enableGlobally", true)
           return
         }
-        const remove = actions(editor, (saved) => {
+        const remove = actions(editor, (saved, warning) => {
           if (!saved) {
-            if (data?.id === pending.id) context.set("activeId", data.id)
+            // A rejected duplicate may have vanished permanently. Keep the
+            // sibling chosen by the subscription unless this value returned.
+            if (
+              data?.id === pending.id &&
+              prop("settings").store.state.launchOptions.some(
+                (item) => item.id === data.id && item.valueId === data.valueId,
+              )
+            )
+              context.set("activeId", data.id)
             return
           }
           // A later optimistic deletion can already have emptied the list.
@@ -426,6 +469,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             !current(editor, saved.launchOptions, data).siblings.length
           )
             prop("onDelete")?.()
+          if (warning) return
           prop("onNotify")?.({
             tone: "success",
             title:
@@ -435,14 +479,14 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           })
         })
         if (pending.type === "delete" && pending.deleteGroup)
-          remove.deleteLaunchOptionsByIds([...pending.ids], {
-            valueId: pending.valueId,
-          })
-        else
-          remove.deleteLaunchOption(
-            pending.id,
-            pending.type === "deleteValue" ? pending.valueId : undefined,
+          remove.deleteLaunchOptionsByIds(
+            [...pending.ids],
+            {
+              valueId: pending.valueId,
+            },
+            targets,
           )
+        else remove.deleteLaunchOption(pending.id, pending.valueId, targets[0])
       },
       valueDeleted(editor) {
         const saved = editor.prop("settings").persisted()
@@ -507,7 +551,7 @@ export function connect(service: Service<EditorSchema>) {
   return {
     state: state.get(),
     mode: prop("mode"),
-    pendingConfirmation: context.get("pending"),
+    pendingConfirmation: context.get("pending")?.dialog ?? null,
     submitting: context.get("submitting"),
     canSubmit:
       state.matches("idle") &&

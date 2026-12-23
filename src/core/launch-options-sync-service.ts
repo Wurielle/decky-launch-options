@@ -41,10 +41,39 @@ export function createLaunchOptionsSyncService(
     })
   }
 
+  // The host can reserve the first operation for each recovering profile.
+  // Wait only for scheduling, never for another profile's writes to finish.
+  let scheduled: Promise<void> | undefined
+  function afterRecovery<T>(key: string, operation: () => Promise<T>) {
+    return scheduled
+      ? scheduled.then(() => serialize(key, operation))
+      : serialize(key, operation)
+  }
+
+  // A stalled readiness check is not evidence that the launcher is missing.
+  // Fail without touching Steam and release this app's operation queue.
+  async function isLauncherReady(stopped?: Promise<undefined>) {
+    let timer: ReturnType<typeof timeoutManager.setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = timeoutManager.setTimeout(
+        () => reject(new Error("Launcher check timed out")),
+        5000,
+      )
+    })
+    try {
+      const checks = [store.isLauncherReady(), timeout]
+      if (stopped) checks.push(stopped.then(() => false))
+      return await Promise.race(checks)
+    } finally {
+      timeoutManager.clearTimeout(timer)
+    }
+  }
+
   // A missing response must not block later requests in the public API queue.
   function readApp(
     appId: string,
     automatic: boolean,
+    onObserved?: (command: string) => void,
   ): Promise<StoreAppSnapshot | undefined> {
     return new Promise((resolve) => {
       let unsubscribe: (() => void) | undefined
@@ -60,7 +89,9 @@ export function createLaunchOptionsSyncService(
       const timeout = timeoutManager.setTimeout(() => finish(), 5000)
       try {
         unsubscribe = store.subscribeApp(appId, (snapshot) => {
-          if (automatic && !scopeEnabled(snapshot)) finish()
+          if (finished) return
+          if (snapshot.isAuthoritative) onObserved?.(snapshot.currentCommand)
+          if (automatic && !scopeEnabled(snapshot) && !onObserved) finish()
           else if (snapshot.status !== "loading") finish(snapshot)
         })
       } catch {
@@ -89,14 +120,19 @@ export function createLaunchOptionsSyncService(
 
   async function apply(snapshot: StoreAppSnapshot, automatic: boolean) {
     const { profileKey, currentCommand } = snapshot
+    const original = snapshot.status === "managed" ? null : currentCommand
+    // History is best-effort and cannot substitute for a restorable profile.
+    if (!capabilities.originalLaunchOptions && original) {
+      if (automatic) return
+      throw new Error("Cannot preserve this app's original launch options")
+    }
     const [launcherReady, managedCommand] = await Promise.all([
-      store.isLauncherReady(),
+      isLauncherReady(),
       store.getManagedCommand(),
     ])
     const allowed = () => !automatic || eligible(snapshot)
     if (!isActive() || !allowed()) return
 
-    const original = snapshot.status === "managed" ? null : currentCommand
     if (!managedCommand) {
       if (automatic) return
       return {
@@ -130,7 +166,12 @@ export function createLaunchOptionsSyncService(
     // restores the saved command if the launcher has disappeared.
     let command = currentCommand
     if (launcherReady && original !== null) command = managedCommand
-    const recovering = !launcherReady && automatic && original === null
+    const recovering =
+      !launcherReady &&
+      automatic &&
+      original === null &&
+      capabilities.originalLaunchOptions &&
+      capabilities.revert
     if (recovering) command = savedOriginal(profileKey)
     if (launcherReady || recovering) {
       const result = await write(
@@ -188,11 +229,14 @@ export function createLaunchOptionsSyncService(
     return result
   }
 
-  async function autoApplyIfEligible(appId: string) {
+  async function autoApplyIfEligible(
+    appId: string,
+    onObserved?: (command: string) => void,
+  ) {
     if (!isActive() || !capabilities.autoManage) return
     await settings.load()
-    if (optedOut(store.toProfileKey(appId))) return
-    const snapshot = await readApp(appId, true)
+    if (!onObserved && optedOut(store.toProfileKey(appId))) return
+    const snapshot = await readApp(appId, true, onObserved)
     if (!snapshot || !usable(snapshot) || !eligible(snapshot)) return
     return apply(snapshot, true)
   }
@@ -212,7 +256,9 @@ export function createLaunchOptionsSyncService(
           snapshot.status === "managed" &&
           !original.trim() &&
           snapshot.isExactManagedCommand
-        : capabilities.revert && !!original)
+        : capabilities.revert &&
+          capabilities.originalLaunchOptions &&
+          !!original)
     const command = reset ? "" : original
     if ((await write(snapshot, command, allowed)) !== true)
       throw new Error("Launch options changed or could not be verified")
@@ -225,11 +271,24 @@ export function createLaunchOptionsSyncService(
   }
 
   return {
+    isLauncherReady,
+    deferApplyUntil(ready: Promise<void>) {
+      scheduled = ready
+      const release = () => {
+        if (scheduled === ready) scheduled = undefined
+      }
+      void ready.then(release, release)
+    },
     runForProfile: serialize,
     applyManagedCommand: (snapshot: StoreAppSnapshot) =>
-      serialize(snapshot.profileKey, () => applyManagedCommand(snapshot)),
-    autoApplyIfEligible: (appId: string) =>
-      serialize(store.toProfileKey(appId), () => autoApplyIfEligible(appId)),
+      afterRecovery(snapshot.profileKey, () => applyManagedCommand(snapshot)),
+    autoApplyIfEligible: (
+      appId: string,
+      onObserved?: (command: string) => void,
+    ) =>
+      afterRecovery(store.toProfileKey(appId), () =>
+        autoApplyIfEligible(appId, onObserved),
+      ),
     revertToOriginal: (snapshot: StoreAppSnapshot) =>
       serialize(snapshot.profileKey, () => restore(snapshot, false)),
     resetToEmpty: (snapshot: StoreAppSnapshot) =>

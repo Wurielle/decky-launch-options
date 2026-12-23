@@ -266,3 +266,38 @@ test("a shortcut file cannot authorize edits and late file reads cannot replace 
   assert.equal(snapshots.at(-1).status, "unknown")
   stop()
 })
+
+test("repeated live shortcut callbacks and fresh reads agree when VDF fails", async (t) => {
+  let file = null
+  const { callback, snapshots, store, stop } = subscribe(
+    t,
+    "42",
+    async () => file,
+  )
+  const details = {
+    strShortcutExe: "/bin/game",
+    strShortcutLaunchOptions: "--live",
+  }
+  for (let i = 0; i < 2; i++) {
+    callback(details)
+    await flush()
+    assert.equal(snapshots.at(-1).currentCommand, "--live")
+    assert.equal(snapshots.at(-1).status, "unknown")
+    assert.equal(snapshots.at(-1).isAuthoritative, false)
+  }
+  SteamClient.Apps.RegisterForAppDetails = (_id, notify) => {
+    notify(details)
+    return { unregister() {} }
+  }
+  const fresh = []
+  const unsubscribe = store.subscribeApp("42", (s) => fresh.push(s))
+  await flush()
+  assert.deepEqual(fresh.at(-1), snapshots.at(-1))
+  unsubscribe()
+  file = "--older"
+  callback(details)
+  await flush()
+  assert.equal(snapshots.at(-1).status, "unmanaged")
+  assert.equal(snapshots.at(-1).currentCommand, "--live")
+  stop()
+})

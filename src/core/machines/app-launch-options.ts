@@ -1,4 +1,5 @@
 import { createMachine, type Params, type Service } from "@zag-js/core"
+import { isEqual } from "es-toolkit"
 import type {
   Notification,
   PlatformAdapter,
@@ -8,6 +9,10 @@ import type {
 import type { createLaunchOptionsSyncService } from "../launch-options-sync-service.ts"
 import type { PreferencesStore } from "../preferences-store.ts"
 import type { SettingsService } from "../settings-service.ts"
+import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
+import { createProfileActions } from "../settings/profile-actions.ts"
+import type { SetSettings } from "../settings/types.ts"
+import { launchOptionTargets } from "../utils/settings.ts"
 import {
   type ConfirmationEvent,
   connectConfirmation,
@@ -32,6 +37,24 @@ type Confirmation =
   | { type: "deleteGroup"; group: string; ids: string[] }
   | { type: "deleteAllBackups" }
 
+type Pending = { dialog: Confirmation; targets: LaunchOption[] }
+
+function stillReviewed({ dialog, targets }: Pending, options: LaunchOption[]) {
+  if (dialog.type === "deleteAllBackups") return true
+  // Rename applies to the whole group. Deletions only apply to the exact
+  // records reviewed, so unrelated additions need not invalidate a dialog.
+  if (dialog.type === "renameGroup")
+    return isEqual(
+      options.filter((item) => item.group === dialog.group),
+      targets,
+    )
+  const ids = new Set(dialog.ids)
+  return isEqual(
+    options.filter((item) => ids.has(item.id)),
+    targets,
+  )
+}
+
 type Schema = {
   props: {
     settings: SettingsService
@@ -51,27 +74,42 @@ type Schema = {
     snapshot: StoreAppSnapshot | null
     revision: number
     tab: string
-    pending: Confirmation | null
+    pending: Pending | null
   }
   event:
     | { type: "SETTINGS_READY" }
     | { type: "SNAPSHOT"; snapshot: StoreAppSnapshot }
     | { type: "SELECT_TAB"; tab: string }
-    | { type: "TOGGLE_OPTION"; id: string; value: boolean }
+    | {
+        type: "TOGGLE_OPTION"
+        id: string
+        value: boolean
+        rendered?: LaunchOption
+      }
     | {
         type: "SELECT_VALUE_ID"
         valueId: string
         id: string
         scope: LaunchOptionScope
+        ids?: string[]
       }
     | { type: "SET_ORIGINAL" | "SET_OVERRIDE"; value: string }
     | {
         type: "SET_DISABLE_AUTO_MANAGE" | "SET_OVERRIDE_ENABLED"
         value: boolean
       }
-    | { type: "RENAME_GROUP"; group: string; nextGroup: string }
-    | { type: "DUPLICATE_OPTION" | "REQUEST_DELETE_OPTION"; id: string }
-    | { type: "REQUEST_DELETE_GROUP"; group: string }
+    | {
+        type: "RENAME_GROUP"
+        group: string
+        nextGroup: string
+        targets?: LaunchOption[]
+      }
+    | {
+        type: "DUPLICATE_OPTION" | "REQUEST_DELETE_OPTION"
+        id: string
+        targets?: LaunchOption[]
+      }
+    | { type: "REQUEST_DELETE_GROUP"; group: string; targets?: LaunchOption[] }
     | { type: "REQUEST_DELETE_ALL_BACKUPS" }
     | ConfirmationEvent
     | { type: "APPLY" | "REVERT" | "RESET" | "BROWSE_OVERRIDE" }
@@ -105,10 +143,12 @@ function controls(inputs: Inputs) {
     prop("preferences").state.autoManageByScope[scope.id]
   const authoritative =
     !!snapshot?.isAuthoritative && snapshot.status !== "loading"
+  const canRevert = capabilities.revert && capabilities.originalLaunchOptions
+  const canApply =
+    capabilities.manualApply &&
+    (capabilities.originalLaunchOptions || !snapshot?.currentCommand)
   const canManuallyChange =
-    authoritative &&
-    !automatic &&
-    (capabilities.manualApply || capabilities.revert || capabilities.reset)
+    authoritative && !automatic && (canApply || canRevert || capabilities.reset)
   const original = actions.getAppOriginalLaunchOptions(key)
   return {
     capabilities,
@@ -127,11 +167,8 @@ function controls(inputs: Inputs) {
       !!prop("platform").pickFile &&
       prop("platform").canPickFile !== false,
     canManuallyChange,
-    showApply:
-      capabilities.manualApply &&
-      authoritative &&
-      snapshot?.status === "unmanaged",
-    showRevert: capabilities.revert && !!original,
+    showApply: canApply && authoritative && snapshot?.status === "unmanaged",
+    showRevert: canRevert && !!original,
     showReset:
       capabilities.reset &&
       authoritative &&
@@ -260,6 +297,37 @@ function optionLists(inputs: Service<Schema>) {
     tabCounts,
     groupSectionOrder,
     showCommands,
+    // The edit-group modal can stay open across an external restore.
+    renameGroup: (group: string, nextGroup: string) =>
+      send({
+        type: "RENAME_GROUP",
+        group,
+        nextGroup,
+        targets: options.filter((item) => item.group === group),
+      }),
+    requestDeleteGroup: (group: string) =>
+      send({
+        type: "REQUEST_DELETE_GROUP",
+        group,
+        targets: options.filter((item) => item.group === group),
+      }),
+    toggleOption: (id: string, value: boolean) => {
+      const rendered = options.find((item) => item.id === id)
+      if (rendered && !rendered.valueId)
+        send({ type: "TOGGLE_OPTION", id, value, rendered })
+    },
+    duplicateOption: (id: string) =>
+      send({
+        type: "DUPLICATE_OPTION",
+        id,
+        targets: launchOptionTargets(options, id),
+      }),
+    requestDeleteOption: (id: string) =>
+      send({
+        type: "REQUEST_DELETE_OPTION",
+        id,
+        targets: launchOptionTargets(options, id),
+      }),
     // Capture the rendered scope. A menu callback can outlive an optimistic
     // change that moved its row between Local and Global.
     selectValueId: (valueId: string, id: string) =>
@@ -268,6 +336,9 @@ function optionLists(inputs: Service<Schema>) {
         valueId,
         id,
         scope: globalIds.has(valueId) ? "global" : "local",
+        ids: options
+          .filter((item) => item.valueId === valueId)
+          .map((item) => item.id),
       }),
   }
 }
@@ -281,15 +352,31 @@ function failure(title: string, error: unknown): Notification {
 }
 
 function edit(params: Params<Schema>) {
-  const { prop, context, event, send } = params
-  const { actions, store, flush } = prop("settings")
+  const { prop, context, event } = params
+  const { update, store } = prop("settings")
+  const notify = prop("onNotify")
+  // A synchronous listener can enqueue another save before this call returns.
+  // Observe our own promise, including when the page has since unmounted.
+  const save: SetSettings = (recipe) => {
+    void update(recipe).catch((error) =>
+      notify?.(failure("Failed to save launch options", error)),
+    )
+  }
+  const actions = {
+    ...createLaunchOptionActions(save),
+    ...createProfileActions(() => store.state, save),
+  }
   const { capabilities } = prop("store")
   const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
-    case "TOGGLE_OPTION":
-      actions.setAppLaunchOptionState(key, event.id, event.value)
+    case "TOGGLE_OPTION": {
+      const rendered =
+        event.rendered ?? options.find((item) => item.id === event.id)
+      if (rendered && !rendered.valueId)
+        actions.setAppLaunchOptionState(key, event.id, event.value, rendered)
       break
+    }
     case "SELECT_VALUE_ID": {
       const siblings = options.filter((item) => item.valueId === event.valueId)
       const scope = siblings.some((item) => item.enableGlobally)
@@ -306,11 +393,12 @@ function edit(params: Params<Schema>) {
         event.valueId,
         event.id,
         event.scope === "global",
+        event.ids ?? siblings.map((item) => item.id),
       )
       break
     }
     case "DUPLICATE_OPTION":
-      actions.duplicateLaunchOption(event.id)
+      actions.duplicateLaunchOption(event.id, event.targets)
       break
     case "SET_ORIGINAL":
       if (!capabilities.originalLaunchOptions) return
@@ -329,30 +417,27 @@ function edit(params: Params<Schema>) {
       actions.setAppOverrideCommand(key, event.value)
       break
     case "CONFIRM": {
-      const pending = context.get("pending")
-      if (!pending || pending.type === "deleteAllBackups") return
+      const review = context.get("pending")
+      if (!review || !stillReviewed(review, options)) return
+      const { dialog: pending, targets } = review
+      if (pending.type === "deleteAllBackups") return
       if (pending.type === "renameGroup") {
-        if (!options.some((item) => item.group === pending.group)) return
-        actions.updateLaunchOptionsGroup(pending.group, pending.nextGroup)
+        actions.updateLaunchOptionsGroup(
+          pending.group,
+          pending.nextGroup,
+          targets,
+        )
         context.set(
           "tab",
           pending.nextGroup ? groupTabId(pending.nextGroup) : "local",
         )
       } else {
-        // Exclude siblings added or moved since the dialog opened.
-        const targets = options.filter(
-          (item) =>
-            pending.ids.includes(item.id) &&
-            (pending.type === "deleteGroup"
-              ? item.group === pending.group
-              : item.valueId === pending.valueId),
-        )
-        if (!targets.length) return
         actions.deleteLaunchOptionsByIds(
-          targets.map((item) => item.id),
+          pending.ids,
           pending.type === "deleteOption"
             ? { valueId: pending.valueId }
             : { group: pending.group },
+          targets,
         )
       }
       break
@@ -360,48 +445,43 @@ function edit(params: Params<Schema>) {
     default:
       return
   }
-  void flush().catch((error) =>
-    send({
-      type: "ERROR",
-      notification: failure("Failed to save launch options", error),
-    }),
-  )
 }
 
 function request({ prop, context, event }: Params<Schema>) {
   context.set("confirmationId", (id) => id + 1)
   const options = prop("settings").store.state.launchOptions
-  if (
-    event.type === "RENAME_GROUP" &&
-    event.group &&
-    options.some((item) => item.group === event.group)
-  ) {
-    context.set("pending", {
-      type: "renameGroup",
-      group: event.group,
-      nextGroup: event.nextGroup,
-    })
-  } else if (event.type === "REQUEST_DELETE_GROUP" && event.group) {
-    const ids = options
-      .filter((item) => item.group === event.group)
-      .map((item) => item.id)
-    if (ids.length)
-      context.set("pending", { type: "deleteGroup", group: event.group, ids })
+  if (event.type === "RENAME_GROUP" || event.type === "REQUEST_DELETE_GROUP") {
+    const { group } = event
+    const targets = options.filter((item) => item.group === group)
+    if (
+      !group ||
+      !targets.length ||
+      (event.targets && !isEqual(event.targets, targets))
+    )
+      return
+    const dialog: Confirmation =
+      event.type === "RENAME_GROUP"
+        ? { type: "renameGroup", group, nextGroup: event.nextGroup }
+        : { type: "deleteGroup", group, ids: targets.map((item) => item.id) }
+    context.set("pending", { dialog, targets })
   } else if (event.type === "REQUEST_DELETE_OPTION") {
-    const option = options.find((item) => item.id === event.id)
-    if (!option) return
+    const targets = launchOptionTargets(options, event.id)
+    const option = targets.find((item) => item.id === event.id)
+    if (!option || (event.targets && !isEqual(event.targets, targets))) return
     const { id, name, valueId } = option
-    const ids = valueId
-      ? options
-          .filter((item) => item.valueId === valueId)
-          .map((item) => item.id)
-      : [id]
-    context.set("pending", { type: "deleteOption", id, name, valueId, ids })
+    const ids = targets.map((item) => item.id)
+    context.set("pending", {
+      dialog: { type: "deleteOption", id, name, valueId, ids },
+      targets,
+    })
   } else if (
     event.type === "REQUEST_DELETE_ALL_BACKUPS" &&
     prop("store").capabilities.backups
   ) {
-    context.set("pending", { type: "deleteAllBackups" })
+    context.set("pending", {
+      dialog: { type: "deleteAllBackups" },
+      targets: [],
+    })
   }
 }
 
@@ -424,11 +504,13 @@ function execute(params: Params<Schema>) {
       const platform = prop("platform")
       const path = await platform.pickFile?.()
       if (active && path && prop("store").capabilities.overrideCommand) {
-        settings.actions.setAppOverrideCommand(
-          key,
-          platform.formatExecutablePath(path),
-        )
-        await settings.flush()
+        const command = platform.formatExecutablePath(path)
+        await settings.update((draft) => {
+          createProfileActions(
+            () => draft,
+            (recipe) => recipe(draft),
+          ).setAppOverrideCommand(key, command)
+        })
       }
       return
     }
@@ -472,7 +554,9 @@ function execute(params: Params<Schema>) {
           : event.type === "BROWSE_OVERRIDE"
             ? "Failed to browse for override command"
             : "Failed to restore app launch options"
-    finish(failure(title, error))
+    const notification = failure(title, error)
+    if (active) finish(notification)
+    else prop("onNotify")?.(notification)
   })
   return () => {
     active = false
@@ -482,14 +566,17 @@ function execute(params: Params<Schema>) {
 export const appLaunchOptionsMachine = createMachine<Schema>({
   initialState: () => "loading",
   context: ({ bindable }) => ({
-    confirmationId: bindable(() => ({ defaultValue: 0 })),
+    confirmationId: bindable(() => ({ defaultValue: 0, sync: true })),
     snapshot: bindable<StoreAppSnapshot | null>(() => ({
       defaultValue: null,
       sync: true,
     })),
     revision: bindable(() => ({ defaultValue: 0 })),
-    tab: bindable(() => ({ defaultValue: "local" })),
-    pending: bindable<Confirmation | null>(() => ({ defaultValue: null })),
+    tab: bindable(() => ({ defaultValue: "local", sync: true })),
+    pending: bindable<Pending | null>(() => ({
+      defaultValue: null,
+      sync: true,
+    })),
   }),
   effects: ["subscribe"],
   on: {
@@ -528,7 +615,8 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
           {
             guard: (params) =>
               matchesConfirmation(params) &&
-              params.context.get("pending")?.type === "deleteAllBackups" &&
+              params.context.get("pending")?.dialog.type ===
+                "deleteAllBackups" &&
               params.prop("store").capabilities.backups,
             target: "applying",
           },
@@ -584,15 +672,11 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         // command operations require an authoritative app snapshot.
         let waitingForSettings = !settings.persisted()
         const stopSettings = settings.store.subscribe(({ currentVal }) => {
-          context.set("tab", (tab) => validTab(tab, currentVal.launchOptions))
+          const tab = context.get("tab")
+          if (validTab(tab, currentVal.launchOptions) !== tab)
+            context.set("tab", "local")
           const pending = context.get("pending")
-          if (
-            pending &&
-            "group" in pending &&
-            !currentVal.launchOptions.some(
-              (item) => item.group === pending.group,
-            )
-          )
+          if (pending && !stillReviewed(pending, currentVal.launchOptions))
             context.set("pending", null)
           if (waitingForSettings && settings.persisted()) {
             waitingForSettings = false
@@ -649,14 +733,11 @@ export function connect(service: Service<Schema>) {
   return {
     state: state.get(),
     activeTab: context.get("tab"),
-    pendingConfirmation: context.get("pending"),
+    pendingConfirmation: context.get("pending")?.dialog ?? null,
     snapshot: context.get("snapshot"),
     ...controls(service),
     ...optionLists(service),
     selectTab: (tab: string) => send({ type: "SELECT_TAB", tab }),
-    toggleOption: (id: string, value: boolean) =>
-      send({ type: "TOGGLE_OPTION", id, value }),
-    duplicateOption: (id: string) => send({ type: "DUPLICATE_OPTION", id }),
     setOriginalLaunchOptions: (value: string) =>
       send({ type: "SET_ORIGINAL", value }),
     setDisableAutoManage: (value: boolean) =>
@@ -665,12 +746,6 @@ export function connect(service: Service<Schema>) {
       send({ type: "SET_OVERRIDE_ENABLED", value }),
     setOverrideCommand: (value: string) =>
       send({ type: "SET_OVERRIDE", value }),
-    renameGroup: (group: string, nextGroup: string) =>
-      send({ type: "RENAME_GROUP", group, nextGroup }),
-    requestDeleteOption: (id: string) =>
-      send({ type: "REQUEST_DELETE_OPTION", id }),
-    requestDeleteGroup: (group: string) =>
-      send({ type: "REQUEST_DELETE_GROUP", group }),
     requestDeleteAllBackups: () => send({ type: "REQUEST_DELETE_ALL_BACKUPS" }),
     ...connectConfirmation(context.get("confirmationId"), send),
     apply: () => send({ type: "APPLY" }),

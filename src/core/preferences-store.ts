@@ -10,7 +10,17 @@ export function createPreferencesStore(
   platform: PlatformAdapter,
   scopes: readonly StoreAutoManageScope[],
 ) {
-  const saved = platform.preferences.load()
+  let saved: Partial<PreferencesState>
+  try {
+    saved = platform.preferences.load()
+  } catch {
+    // A storage error must not silently opt users into automatic Steam edits.
+    saved = {
+      autoManageByScope: Object.fromEntries(
+        scopes.map(({ id }) => [id, false]),
+      ),
+    }
+  }
   const preferencesStore = new Store<
     PreferencesState,
     (state: PreferencesState) => void
@@ -27,12 +37,16 @@ export function createPreferencesStore(
         ...saved.autoManageByScope,
       },
     },
-    { updateFn: (state) => (updater) => produce(state, updater) },
+    {
+      updateFn: (state) => (updater) => {
+        const next = produce(state, updater)
+        // Publish only after synchronous storage accepts the change.
+        if (next !== state) platform.preferences.save(next)
+        return next
+      },
+    },
   )
 
-  preferencesStore.subscribe(({ currentVal }) => {
-    platform.preferences.save(currentVal)
-  })
   return preferencesStore
 }
 

@@ -148,8 +148,8 @@ test("a loading snapshot dismisses a pending deletion before the app is ready ag
 
 test("a disabled dropdown keeps an edit target without displaying an active command", async (t) => {
   const { api, settings } = await appMachine(t, [
-    { id: "one", valueId: "mode" },
-    { id: "two", valueId: "mode" },
+    { id: "one", valueId: "mode", off: "--never-run" },
+    { id: "two", valueId: "mode", off: "--also-ignored" },
   ])
   assert.equal(api().localItems[0].selectedOption.id, "one")
   settings.actions.setAppLaunchOptionState(profileKey, "one", false)
@@ -334,6 +334,60 @@ for (const timing of ["before", "after"]) {
   })
 }
 
+for (const action of ["toggleOption", "duplicateOption"]) {
+  for (const timing of ["before", "after"]) {
+    test(`${action} ${timing} a failed detach cannot act on the restored dropdown`, async (t) => {
+      const { api, settings, gate, original, events, notifications } =
+        await dropdownWithPendingSave(t, false)
+      const b = original.launchOptions[1]
+      settings.actions.updateLaunchOption(b, "valueId", "", false)
+      await settle()
+      const standalone = api()
+      assert.equal(
+        standalone.localItems.find((row) => row.selectedId === "b").choices
+          .length,
+        0,
+      )
+      const act = async () => {
+        if (action === "toggleOption") standalone.toggleOption("b", true)
+        else standalone.duplicateOption("b")
+        await settle()
+      }
+      if (timing === "before") {
+        await act()
+        if (action === "toggleOption")
+          assert.equal(settings.store.state.profiles[profileKey].state.b, true)
+        else assert.equal(settings.store.state.launchOptions.length, 3)
+      }
+      gate.reject(Error("detach failed"))
+      await settle()
+      if (timing === "after") await act()
+      assert.deepEqual(settings.persisted(), original)
+      assert.deepEqual(settings.store.state, original)
+      assert.deepEqual(events, [])
+      assert.match(notifications.at(-1).body, /changed/)
+    })
+  }
+}
+
+test("duplicate copies only the reviewed dropdown on a successful save", async (t) => {
+  const { api, settings, events } = await appMachine(t, [
+    { id: "a", valueId: "mode" },
+    { id: "b", valueId: "mode" },
+    { id: "c" },
+  ])
+  api().duplicateOption("a")
+  await settle()
+  const copies = settings.persisted().launchOptions.slice(0, 2)
+  assert.equal(copies[0].valueId, copies[1].valueId)
+  assert.notEqual(copies[0].valueId, "mode")
+  assert.deepEqual(
+    copies.map((item) => item.name),
+    ["a (Copy)", "b (Copy)"],
+  )
+  assert.deepEqual(events, ["save"])
+})
+
 test("a failed move cannot replay deletion of a value now in another dropdown", async (t) => {
   const { api, settings, gate, original, events } =
     await dropdownWithPendingSave(t, false)
@@ -422,6 +476,70 @@ test("a failed rename cannot replay a group deletion against the restored group"
   await Promise.all([rejected, deletion])
   assert.equal(settings.store.state.launchOptions[0].group, "A")
   assert.equal(platform.data.launchOptions[0].group, "A")
+})
+
+for (const action of ["renameGroup", "deleteGroup", "deleteOption"]) {
+  test(`refreshing a library invalidates a stale ${action} confirmation`, async (t) => {
+    const { api, platform, settings, events } = await appMachine(t, [
+      { id: "a", name: "Old", group: "G" },
+    ])
+    if (action === "renameGroup") api().renameGroup("G", "New")
+    else if (action === "deleteGroup") api().requestDeleteGroup("G")
+    else api().requestDeleteOption("a")
+    await settle()
+    const stale = api()
+    assert.equal(stale.pendingConfirmation.type, action)
+    const replacement = launchOptionFactory({
+      id: action === "renameGroup" ? "b" : "a",
+      group: action === "deleteOption" ? "Other" : "G",
+      name: "Restored",
+    })
+    platform.data.launchOptions = [replacement]
+    await settings.load()
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    stale.confirm()
+    await settle()
+    // A cached action menu or group form can outlive that same refresh.
+    if (action === "renameGroup") stale.renameGroup("G", "Other")
+    else if (action === "deleteGroup") stale.requestDeleteGroup("G")
+    else stale.requestDeleteOption("a")
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    assert.deepEqual(settings.store.state.launchOptions, [replacement])
+    assert.deepEqual(events, [])
+  })
+}
+
+test("a failed move cannot expand a confirmed rename on replay", async (t) => {
+  const { api, settings, platform, notifications } = await appMachine(t, [
+    { id: "a", group: "G" },
+    { id: "b", group: "G" },
+  ])
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => {
+    platform.saveSettings = save
+    return gate.promise
+  }
+  const before = settings.persisted()
+  settings.actions.updateLaunchOption(
+    before.launchOptions[1],
+    "group",
+    "H",
+    false,
+  )
+  api().renameGroup("G", "Renamed")
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().activeTab, "Renamed")
+  gate.reject(Error("move failed"))
+  await settle()
+  assert.deepEqual(settings.store.state, before)
+  assert.deepEqual(settings.persisted(), before)
+  assert.match(notifications.at(-1).body, /group changed/)
+  assert.equal(api().activeTab, "local")
 })
 
 test("group rename and deletion wait for confirmation, block conflicting actions and fall back when a group disappears", async (t) => {
@@ -592,6 +710,69 @@ test("unsupported capabilities hide controls and reject actions even when sent d
   assert.deepEqual(events, [])
   assert.deepEqual(notifications, [])
 })
+
+test("Revert and destructive Apply require support for original commands", async (t) => {
+  const { api, store, events, settings } = await appMachine(
+    t,
+    [],
+    ({ store, platform }) => {
+      store.capabilities.originalLaunchOptions = false
+      store.capabilities.autoManage = false
+      platform.data.profiles = {
+        [profileKey]: { state: {}, originalLaunchOptions: "--hidden" },
+      }
+    },
+  )
+  assert.equal(api().showApply, false)
+  assert.equal(api().showRevert, false)
+  assert.equal(api().originalLaunchOptions, "")
+  api().revert()
+  api().apply()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "--hidden",
+  )
+  store.command = ""
+  store.emit()
+  await settle()
+  assert.equal(api().showApply, true)
+})
+
+for (const browse of [false, true]) {
+  for (const stop of [false, true]) {
+    test(`${browse ? "Browse" : "an app edit"} reports its own failure despite a newer save${stop ? " after unmount" : ""}`, async (t) => {
+      const { settings, api, actor, platform, notifications } =
+        await appMachine(t)
+      const gate = Promise.withResolvers()
+      const save = platform.saveSettings
+      platform.saveSettings = () => {
+        platform.saveSettings = save
+        return gate.promise
+      }
+      const unsubscribe = settings.store.subscribe(() => {
+        unsubscribe()
+        settings.actions.setAppOverrideCommand("other", "queued")
+      })
+      if (browse) {
+        platform.pickFile = async () => "/attempt"
+        api().browseOverride()
+      } else api().setOriginalLaunchOptions("--attempt")
+      await settle()
+      if (stop) actor.stop()
+      gate.reject(Error("first failed"))
+      await settings.flush()
+      await settle()
+      assert.equal(platform.data.profiles.other.overrideCommand, "queued")
+      assert.equal(platform.data.profiles[profileKey], undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].tone, "error")
+      assert.equal(notifications[0].body, "first failed")
+      if (!stop) assert.equal(api().state, "ready")
+    })
+  }
+}
 
 test("Browse rechecks picker readiness even for a previously enabled button", async (t) => {
   const { api, platform } = await appMachine(t)

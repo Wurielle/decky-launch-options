@@ -13,6 +13,9 @@ export const preferences: PlatformAdapter["preferences"] = {
   load() {
     const raw = localStorage.getItem(key)
     if (!raw) return {}
+    const saved: SavedPreferences = JSON.parse(raw)
+    if (!saved || typeof saved !== "object" || Array.isArray(saved))
+      throw new Error("Invalid plugin preferences")
     const {
       autoManageLaunchOptions,
       autoManageNonSteamLaunchOptions,
@@ -20,7 +23,18 @@ export const preferences: PlatformAdapter["preferences"] = {
       autoManageByScope,
       syncedAutoManageByScope,
       ...other
-    }: SavedPreferences = JSON.parse(raw) ?? {}
+    } = saved
+    if (
+      other.launchOptionSort != null &&
+      typeof other.launchOptionSort !== "string"
+    )
+      delete other.launchOptionSort
+    if (
+      autoManageByScope != null &&
+      (typeof autoManageByScope !== "object" ||
+        Array.isArray(autoManageByScope))
+    )
+      throw new Error("Invalid automatic management preferences")
 
     // Older versions preserve unknown keys but only edit the legacy switches.
     // Trust those edits if the scope still matches our last synchronized save.
@@ -30,6 +44,13 @@ export const preferences: PlatformAdapter["preferences"] = {
       "steam-non-steam": autoManageNonSteamLaunchOptions,
     }
     for (const [id, value] of Object.entries(legacy)) {
+      if (
+        (value != null && typeof value !== "boolean") ||
+        (scopes[id] != null && typeof scopes[id] !== "boolean")
+      ) {
+        scopes[id] = false
+        continue
+      }
       if (
         typeof value === "boolean" &&
         (scopes[id] == null || scopes[id] === syncedAutoManageByScope?.[id])

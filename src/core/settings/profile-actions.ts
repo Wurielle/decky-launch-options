@@ -1,4 +1,5 @@
-import { profileFactory, type Settings } from "../shared.ts"
+import { isEqual } from "es-toolkit"
+import { type LaunchOption, profileFactory, type Settings } from "../shared.ts"
 import { clearProfileState, getLaunchOptionState } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
@@ -11,11 +12,19 @@ export function createProfileActions(
       appid: string,
       launchOptionId: string,
       value: boolean,
+      renderedToggle?: LaunchOption,
     ) => {
       setSettings((draft) => {
         const launchOption = draft.launchOptions.find(
           (item) => item.id === launchOptionId,
         )
+        // The public API can directly enable a dropdown value. A rendered
+        // toggle must never gain that meaning when an earlier detach fails.
+        if (
+          renderedToggle &&
+          (launchOption?.valueId || !isEqual(launchOption, renderedToggle))
+        )
+          throw new Error("The launch option changed. Toggle it again.")
         if (!launchOption) return
 
         if (launchOption.valueId) {
@@ -58,6 +67,7 @@ export function createProfileActions(
       valueId: string,
       selectedLaunchOptionId: string,
       setAsDefault = false,
+      expectedIds?: string[],
     ) => {
       setSettings((draft) => {
         const siblings = draft.launchOptions.filter(
@@ -68,6 +78,9 @@ export function createProfileActions(
         if (
           !valueId ||
           !siblings.some((item) => item.id === selectedLaunchOptionId) ||
+          (expectedIds &&
+            (expectedIds.length !== siblings.length ||
+              siblings.some((item) => !expectedIds.includes(item.id)))) ||
           siblings.some((item) => item.enableGlobally) !== setAsDefault
         )
           throw new Error("The dropdown changed. Select a value again.")

@@ -139,19 +139,19 @@ export const backupsMachine = createMachine<BackupsSchema>({
         const observer = new QueryObserver(settings.queryClient, {
           ...settings.backupsQuery(prop("profileKey")),
           retry: false,
-          notifyOnChangeProps: ["data", "error", "status"],
+          refetchOnMount: "always",
+          notifyOnChangeProps: ["data", "error", "status", "fetchStatus"],
         })
         const update = (result: QueryObserverResult<Backup[]>) => {
-          if (!result.isPending)
+          if (!result.isPending && !result.isFetching)
             send({
               type: "BACKUPS_UPDATED",
-              backups: result.data ?? [],
+              backups: result.isSuccess ? result.data : [],
               error: result.error,
             })
         }
-        // A previous mount's error must not be announced on reopening.
-        const cached = observer.getCurrentResult()
-        if (cached.isSuccess) update(cached)
+        // A closed list may have stale rows or an old error. Wait for the
+        // opening read even when the new data is structurally identical.
         return observer.subscribe(update)
       },
     },

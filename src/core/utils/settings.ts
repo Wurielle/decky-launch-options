@@ -16,10 +16,27 @@ export function normalizeSettings(
     nextSettings?.envVariableMerges ??
     defaultEnvironmentVariableMerges
 
+  if (
+    (nextSettings != null &&
+      (typeof nextSettings !== "object" || Array.isArray(nextSettings))) ||
+    (nextSettings?.profiles != null &&
+      (typeof nextSettings.profiles !== "object" ||
+        Array.isArray(nextSettings.profiles))) ||
+    !Array.isArray(nextSettings?.launchOptions ?? []) ||
+    !Array.isArray(environmentVariableMerges)
+  )
+    throw new Error(
+      "Invalid settings file. Check the restored library before editing.",
+    )
+
   return {
     profiles: nextSettings?.profiles || {},
     launchOptions: (nextSettings?.launchOptions || []).map((item) => ({
       ...item,
+      name: item.name ?? "",
+      on: item.on ?? "",
+      off: item.off ?? "",
+      enableGlobally: !!item.enableGlobally,
       group: item.group || "",
       valueId: item.valueId || "",
       valueName: item.valueName || "",
@@ -30,6 +47,16 @@ export function normalizeSettings(
       environmentVariableMergeFactory(item),
     ),
   }
+}
+
+// A row represents either a single toggle or the entire dropdown. Resolve
+// against the full library, including values displayed on another tab.
+export function launchOptionTargets(options: LaunchOption[], id: string) {
+  const option = options.find((item) => item.id === id)
+  if (!option) return []
+  return option.valueId
+    ? options.filter((item) => item.valueId === option.valueId)
+    : [option]
 }
 
 /**

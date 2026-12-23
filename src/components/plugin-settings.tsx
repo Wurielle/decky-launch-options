@@ -20,7 +20,14 @@ const launchOptionSortOptions: Array<{
 ]
 
 export function PluginSettings() {
-  const { preferences, store } = usePlugin()
+  const { preferences, store, onNotify } = usePlugin()
+  const save = (update: Parameters<typeof preferences.setState>[0]) => {
+    try {
+      preferences.setState(update)
+    } catch {
+      onNotify({ tone: "error", title: "Unable to save plugin preferences" })
+    }
+  }
   const { autoManageByScope, useHierarchy, showCommands, launchOptionSort } =
     useStore(preferences)
 
@@ -32,7 +39,7 @@ export function PluginSettings() {
             rgOptions={launchOptionSortOptions}
             selectedOption={launchOptionSort}
             onChange={(option: SingleDropdownOption) => {
-              preferences.setState((state) => {
+              save((state) => {
                 state.launchOptionSort = option.data as LaunchOptionSort
               })
             }}
@@ -45,7 +52,7 @@ export function PluginSettings() {
             <ToggleField
               checked={autoManageByScope[scope.id]}
               onChange={(value) => {
-                preferences.setState((state) => {
+                save((state) => {
                   state.autoManageByScope[scope.id] = value
                 })
               }}
@@ -59,7 +66,7 @@ export function PluginSettings() {
         <ToggleField
           checked={useHierarchy}
           onChange={(value) => {
-            preferences.setState((state) => {
+            save((state) => {
               state.useHierarchy = value
             })
           }}
@@ -74,7 +81,7 @@ export function PluginSettings() {
         <ToggleField
           checked={showCommands}
           onChange={(value) => {
-            preferences.setState((state) => {
+            save((state) => {
               state.showCommands = value
             })
           }}
