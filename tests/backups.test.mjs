@@ -537,3 +537,139 @@ test("reopening a cached list requires a fresh read even when the data is unchan
   assert.equal(api().state, "ready")
   assert.deepEqual(api().backups, [first, empty])
 })
+
+for (const all of [false, true]) {
+  for (const timeout of [false, true]) {
+    test(`an ambiguous delete retires stale actions (all=${all}, timeout=${timeout})`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { api, settings, platform, restored } = await start(t)
+      const method = all ? "deleteAllBackups" : "deleteBackup"
+      const gate = Promise.withResolvers()
+      const remove = platform[method].bind(platform)
+      platform[method] = async (...args) => {
+        await remove(...args)
+        if (timeout) await gate.promise
+        throw Error("connection lost")
+      }
+      const failed = assert.rejects(
+        settings[method](profileKey, first.id),
+        timeout ? /timed out/ : /connection lost/,
+      )
+      await settle()
+      if (timeout) {
+        assert.deepEqual(api().backups, all ? [] : [empty])
+        t.mock.timers.tick(5000)
+      }
+      await failed
+      await settle()
+      api().restore(first.id)
+      await settle()
+      assert.deepEqual(restored, [])
+      assert.deepEqual(api().backups, all ? [] : [empty])
+      gate.resolve()
+      await settle()
+      await settings.saveBackup(profileKey, "--fresh")
+      await settle()
+      assert.equal(api().backups.at(-1).command, "--fresh")
+    })
+  }
+}
+
+test("a new recovery point waits for this profile's delete-all verification", async (t) => {
+  const { api, platform, settings } = await start(t)
+  const gate = Promise.withResolvers()
+  const list = platform.listBackups
+  platform.listBackups = () => {
+    platform.listBackups = list
+    return gate.promise
+  }
+  const removal = settings.deleteAllBackups(profileKey)
+  await settle()
+  const addition = settings.saveBackup(profileKey, "--fresh")
+  await settings.saveBackup("another", "--other")
+  assert.equal(platform.backups.at(-1).command, "--other")
+  assert.ok(!platform.backups.some(({ key }) => key === profileKey))
+  gate.resolve([])
+  await Promise.all([removal, addition])
+  await settle()
+  assert.deepEqual(
+    api().backups.map(({ command }) => command),
+    ["--fresh"],
+  )
+})
+
+test("a restore confirmed after a durability error completes with one warning", async (t) => {
+  const { api, platform, notifications, restored } = await start(t)
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await save(data)
+    throw Error("durability failed")
+  }
+  api().restore(first.id)
+  await settle()
+  assert.deepEqual(restored, [first.command])
+  assert.equal(api().state, "ready")
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].tone, "error")
+  assert.match(notifications[0].title, /restored.*warning/i)
+  assert.match(notifications[0].body, /durability failed/)
+})
+
+test("a restore confirmed after timeout completes once when the write lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { api, platform, notifications, restored } = await start(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  api().restore(first.id)
+  await settle()
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.deepEqual(restored, [])
+  assert.equal(api().state, "ready")
+  assert.match(notifications[0].title, /unconfirmed/)
+  gate.resolve()
+  await settle()
+  assert.deepEqual(restored, [first.command])
+  assert.equal(notifications.at(-1).tone, "success")
+})
+
+test("a same-turn Restore cannot run ahead of the delete observer", async (t) => {
+  const { api, restored, events } = await start(t)
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  api().restore(first.id)
+  await settle()
+  assert.deepEqual(restored, [])
+  assert.deepEqual(events, [])
+  assert.deepEqual(api().backups, [empty])
+})
+
+test("a missing delete-all reply releases later history saves at the deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { platform, settings, api } = await start(t)
+  const reply = Promise.withResolvers()
+  platform.deleteAllBackups = async () => {
+    platform.backups = []
+    await reply.promise
+  }
+  const timedOut = assert.rejects(
+    settings.deleteAllBackups(profileKey),
+    /timed out/,
+  )
+  const saving = settings.saveBackup(profileKey, "--later")
+  await settle()
+  assert.deepEqual(platform.backups, [])
+  t.mock.timers.tick(5000)
+  await Promise.all([timedOut, saving])
+  reply.resolve()
+  await settle()
+  assert.deepEqual(
+    api().backups.map(({ command }) => command),
+    ["--later"],
+  )
+})

@@ -290,10 +290,13 @@ test("dismount retires queued saves even when the previous RPC resolves after a 
   platform.saveSettings = save
   const replacement = createSettingsService(platform)
   t.after(() => replacement.dispose())
-  await replacement.load()
+  const loading = replacement.load()
+  await settle()
+  assert.equal(replacement.persisted(), undefined)
+  finish.resolve()
+  await loading
   replacement.actions.setAppOverrideCommand(profileKey, "new owner")
   await replacement.flush()
-  finish.resolve()
   await retired
   await assert.rejects(
     settings.update(() => {}),
@@ -832,4 +835,175 @@ test("a later external restore wins over both the local write and the first watc
   assert.deepEqual(events, ["save"])
   assert.equal(platform.data.launchOptions[0].id, "latest")
   assert.equal(settings.store.state.launchOptions[0].id, "latest")
+})
+
+test("an outstanding refresh must finish before the host can replace its file", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  await settings.load()
+  const gate = pauseNextRead(platform)
+  const refreshing = settings.load()
+  settings.actions.setAppOriginalLaunchOptions("7", "old")
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  assert.deepEqual(events, [])
+  platform.data = { launchOptions: [{ id: "B" }] }
+  gate.resolve(structuredClone(platform.data))
+  await Promise.all([refreshing, failed])
+  assert.deepEqual(events, [])
+  assert.equal(settings.persisted().launchOptions[0].id, "B")
+  settings.actions.setAppOverrideCommand("7", "fresh")
+  await settings.flush()
+  assert.equal(platform.data.launchOptions[0].id, "B")
+  assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+})
+
+function holdSave(platform) {
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = async (data) => {
+    platform.saveSettings = save
+    await gate.promise
+    await save.call(platform, data)
+  }
+  return gate
+}
+
+async function timeoutSave(t, settings, platform) {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const gate = holdSave(platform)
+  settings.actions.setAppOriginalLaunchOptions("7", "old")
+  const failed = settings.flush().catch((error) => error)
+  await settle()
+  t.mock.timers.tick(5000)
+  const error = await failed
+  assert.match(error.message, /timed out/)
+  const late = settings.lateCommit(error)
+  assert.ok(late)
+  assert.equal(settings.lateCommit(new Error(error.message)), undefined)
+  return { gate, late }
+}
+
+for (const outcome of ["success", "failure", "disposed"]) {
+  test(`lateCommit identifies only the timed-out save (${outcome})`, async (t) => {
+    const { settings, platform } = withoutWatcher(t)
+    await settings.load()
+    const { gate, late } = await timeoutSave(t, settings, platform)
+    settings.actions.setAppOverrideCommand("7", "blocked")
+    await assert.rejects(settings.flush(), (error) => {
+      assert.equal(settings.lateCommit(error), undefined)
+      return /still pending/.test(error.message)
+    })
+    if (outcome === "disposed") settings.dispose()
+    if (outcome === "failure") gate.reject(Error("host failed"))
+    else gate.resolve()
+    const saved = await late
+    if (outcome === "success") {
+      assert.deepEqual(saved, platform.data)
+      assert.equal(saved.profiles[7].originalLaunchOptions, "old")
+      assert.equal(saved.profiles[7].overrideCommand, undefined)
+    } else assert.equal(saved, undefined)
+    if (outcome !== "disposed") {
+      settings.actions.setAppOverrideCommand("7", "fresh")
+      await settings.flush()
+      assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+    }
+  })
+}
+
+test("a newer accepted load supersedes the stale read checking a late repair", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  await settings.load()
+  const { gate, late } = await timeoutSave(t, settings, platform)
+  platform.data = { launchOptions: [{ id: "B" }] }
+  await settings.load()
+  const check = pauseNextRead(platform)
+  gate.resolve()
+  await settle()
+  const displaced = structuredClone(platform.data)
+  assert.equal(displaced.profiles[7].originalLaunchOptions, "old")
+  platform.data = { launchOptions: [{ id: "C" }] }
+  assert.equal((await settings.load()).launchOptions[0].id, "C")
+  check.resolve(displaced)
+  assert.equal(await late, undefined)
+  assert.deepEqual(events, ["save"])
+  assert.equal(platform.data.launchOptions[0].id, "C")
+  assert.equal(settings.store.state.launchOptions[0].id, "C")
+  settings.actions.setAppOverrideCommand("7", "fresh")
+  await settings.flush()
+  assert.equal(platform.data.launchOptions[0].id, "C")
+})
+
+test("returning to the original library supersedes an earlier restore", async (t) => {
+  const { settings, platform } = withoutWatcher(t)
+  platform.data = { launchOptions: [{ id: "A" }] }
+  await settings.load()
+  const { gate, late } = await timeoutSave(t, settings, platform)
+  for (const id of ["B", "A"]) {
+    platform.data = { launchOptions: [{ id }] }
+    await settings.load()
+  }
+  gate.resolve()
+  assert.equal(await late, undefined)
+  assert.equal(platform.data.launchOptions[0].id, "A")
+  assert.deepEqual(platform.data.profiles, {})
+  assert.deepEqual(settings.store.state, platform.data)
+})
+
+test("a watcher remains active while repairing a displaced restore", async (t) => {
+  const { settings, platform, events } = setup(t)
+  await settings.load()
+  const first = holdSave(platform)
+  settings.actions.setAppOriginalLaunchOptions("7", "old")
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "B" }] }
+  platform.changed()
+  const repair = holdSave(platform)
+  first.resolve()
+  await settle()
+  assert.deepEqual(events, ["save"])
+  platform.data = { launchOptions: [{ id: "C" }] }
+  platform.changed()
+  repair.resolve()
+  await failed
+  await settle()
+  assert.deepEqual(events, ["save", "save", "save"])
+  assert.equal(platform.data.launchOptions[0].id, "C")
+  assert.deepEqual(settings.store.state, platform.data)
+  settings.actions.setAppOverrideCommand("7", "fresh")
+  await settings.flush()
+  assert.equal(platform.data.launchOptions[0].id, "C")
+})
+
+test("subscriber failures cannot interrupt other views or change save outcomes", async (t) => {
+  const { platform, events } = setup(t)
+  const reports = []
+  const settings = createSettingsService(platform, undefined, {
+    onSubscriberError: (error) => reports.push(error.message),
+  })
+  t.after(() => settings.dispose())
+  await settings.load()
+  const observed = []
+  const fail = () => {
+    throw Error("listener")
+  }
+  const stop = settings.store.subscribe(fail)
+  settings.saveError.subscribe(fail)
+  settings.store.subscribe(({ currentVal }) => observed.push(currentVal))
+  const edit = () =>
+    settings.update((draft) => {
+      draft.launchOptions.push({ id: "test" })
+    })
+  assert.deepEqual(await edit(), platform.data)
+  assert.deepEqual(events, ["save"])
+  assert.equal(observed.length, 2)
+  assert.equal(reports.length, 3)
+  platform.saveSettings = async () => {
+    throw Error("host")
+  }
+  await assert.rejects(edit(), /host/)
+  assert.equal(settings.saveError.state.message, "host")
+  assert.deepEqual(observed.at(-1), platform.data)
+  assert.equal(reports.length, 6)
+  stop()
 })
