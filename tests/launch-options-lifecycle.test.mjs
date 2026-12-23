@@ -126,7 +126,9 @@ function mount({
     load: () =>
       settingsReady.then((value) => (saved ??= structuredClone(value))),
     persisted: persisted ?? (() => saved),
+    restorableProfiles: () => settingsService.persisted()?.profiles,
     store: {
+      subscribe: () => () => {},
       get state() {
         return settingsService.persisted()
       },
@@ -728,8 +730,270 @@ function sharedFile(original, disabled = false) {
   return {
     service,
     gate,
+    replaceOriginal(value) {
+      file.profiles[1].originalLaunchOptions = value
+    },
     original: () => file.profiles[1].originalLaunchOptions,
   }
+}
+
+for (const delay of ["metadata", "readiness"]) {
+  test(`a cold page preserves Original edited before startup ${delay} resolves`, async () => {
+    current = ""
+    const gate = Promise.withResolvers()
+    const opening = Promise.withResolvers()
+    let file = { profiles: {} }
+    const saves = []
+    const service = createSettingsService({
+      async loadSettings() {
+        await opening.promise
+        return structuredClone(file)
+      },
+      async saveSettings(data) {
+        file = structuredClone(data)
+        saves.push(file.profiles[1].originalLaunchOptions)
+      },
+      saveBackup: () => assert.fail("stale capture"),
+    })
+    const plugin = mount({
+      service,
+      preferences: enabled(),
+      infoReady: delay === "metadata" ? gate.promise : Promise.resolve(info),
+      shellReady: delay === "readiness" ? gate.promise : Promise.resolve(true),
+    })
+    let cleanup
+    const modules = {
+      react: { useEffect: (effect) => (cleanup = effect()) },
+      "@decky/ui": { useParams: () => ({ appid: "1" }) },
+      "../adapters/decky": { platformAdapter: plugin.platformAdapter },
+      "../stores": { launchOptionsSyncService: plugin.sync },
+    }
+    const page = {}
+    const source = compile(
+      new URL("../src/components/apply-launch-options.tsx", import.meta.url),
+    )
+    vm.runInNewContext(`(function(exports, require){${source}\n})`, {
+      console,
+    })(page, (name) => modules[name])
+    page.ApplyLaunchOptions({})
+    await flush()
+    assert.equal(service.persisted(), undefined)
+    opening.resolve()
+    await flush()
+    if (delay === "readiness") cleanup()
+    service.actions.setAppOriginalLaunchOptions("1", "--typed")
+    await service.flush()
+    gate.resolve(delay === "metadata" ? info : true)
+    await flush()
+    assert.deepEqual(saves, ["--typed"])
+    assert.equal(file.profiles[1].originalLaunchOptions, "--typed")
+    assert.deepEqual(writes, [])
+    assert.equal(current, "")
+    if (delay === "metadata") cleanup()
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
+}
+
+for (const outcome of [
+  "success",
+  "rejection",
+  "edited",
+  "replacement",
+  "unpublished",
+]) {
+  test(`a timed-out owner restores only unchanged originals on dismount (${outcome})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const file = sharedFile("--verified")
+    const service = file.service()
+    const plugin = mount({ service })
+    await flush()
+    service.actions.setAppOriginalLaunchOptions(
+      outcome === "edited" ? "1" : "7",
+      "--pending",
+    )
+    const timedOut = assert.rejects(service.flush(), /timed out/)
+    await flush()
+    if (outcome === "unpublished") {
+      file.replaceOriginal("--external")
+      const visible = await service.load()
+      assert.equal(visible.profiles[1].originalLaunchOptions, "--verified")
+      file.replaceOriginal("--verified")
+    }
+    t.mock.timers.tick(5000)
+    await timedOut
+    assert.equal(service.isWritePending(), true)
+    if (outcome === "replacement") {
+      file.replaceOriginal("--external")
+      await service.load()
+      file.replaceOriginal("--verified")
+      await service.load()
+    }
+    plugin.onDismount()
+    const handoff = await restoredWithinTurn()
+    const safe = outcome === "success" || outcome === "rejection"
+    assert.equal(current, safe ? "--verified" : info.COMMAND)
+    assert.equal(
+      handoff[1]?.originalLaunchOptions,
+      safe ? "--verified" : undefined,
+    )
+    assert.equal(writes.length, safe ? 1 : 0)
+    if (outcome === "rejection") file.gate.reject(new Error("rejected"))
+    else file.gate.resolve()
+    await flush()
+    assert.equal(writes.length, safe ? 1 : 0)
+  })
+}
+
+for (const mode of ["same owner", "new owner", "changed original"]) {
+  test(`dismount during a compensating save requires the original owner's evidence (${mode})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const first = Promise.withResolvers()
+    const repair = Promise.withResolvers()
+    const fence = {}
+    let file = {
+      profiles: { 1: { state: {}, originalLaunchOptions: "--verified" } },
+    }
+    let saves = 0
+    const open = () =>
+      createSettingsService(
+        {
+          loadSettings: async () => structuredClone(file),
+          async saveSettings(data) {
+            await (++saves === 1 ? first : repair).promise
+            file = structuredClone(data)
+          },
+        },
+        undefined,
+        { fence },
+      )
+    const service = open()
+    await service.load()
+    service.actions.setAppOriginalLaunchOptions("7", "--pending")
+    const timedOut = assert.rejects(service.flush(), /timed out/)
+    await flush()
+    t.mock.timers.tick(5000)
+    await timedOut
+    file.profiles[2] = { state: {}, originalLaunchOptions: "--external" }
+    if (mode === "changed original")
+      file.profiles[1].originalLaunchOptions = "--changed"
+    await service.load()
+    if (mode === "new owner") service.dispose()
+    const owner = mode === "new owner" ? open() : service
+    const plugin = mount({ service: owner })
+    await owner.load()
+    first.resolve()
+    await flush()
+    assert.equal(saves, 2)
+    assert.equal(owner.isWritePending(), true)
+    assert.equal(
+      owner.inFlightSettings().profiles[2].originalLaunchOptions,
+      "--external",
+    )
+    plugin.onDismount()
+    const handoff = await restoredWithinTurn()
+    assert.deepEqual(Object.keys(handoff), mode === "same owner" ? ["1"] : [])
+    assert.equal(current, mode === "same owner" ? "--verified" : info.COMMAND)
+    repair.resolve()
+    await flush()
+  })
+}
+
+for (const edit of ["", "--typed"]) {
+  test(`explicit Apply resolves a reload conflict without recapturing the old field (Original = ${edit})`, async () => {
+    current = "mangohud " + info.COMMAND
+    const file = sharedFile("--old")
+    file.gate.resolve()
+    const first = mount({ service: file.service() })
+    await flush()
+    first.onDismount()
+    await restoredWithinTurn()
+    assert.equal(current, "--old")
+    let delayed
+    const plugin = mount({
+      service: file.service(),
+      preferences: enabled(),
+      deferDetails(callback) {
+        if (!delayed) delayed = callback
+        else queueMicrotask(callback)
+      },
+    })
+    await flush()
+    const shown = await snapshot(plugin)
+    plugin.settingsService.actions.setAppOriginalLaunchOptions("1", edit)
+    await plugin.settingsService.flush()
+    delayed()
+    await flush()
+    await plugin.sync.autoApplyIfEligible("1")
+    assert.equal(current, "--old")
+    current = "--external"
+    await assert.rejects(plugin.sync.applyManagedCommand(shown), /changed/)
+    assert.equal(current, "--external")
+    current = "--old"
+    await plugin.sync.applyManagedCommand(await snapshot(plugin))
+    assert.equal(current, info.COMMAND)
+    assert.equal(file.original(), edit)
+    plugin.onDismount()
+    const handoff = await restoredWithinTurn()
+    assert.equal(handoff[1].originalLaunchOptions, edit)
+    assert.equal(current, edit)
+    mount({ service: file.service() })
+    await flush()
+    assert.equal(current, info.COMMAND)
+    assert.equal(file.original(), edit)
+  })
+}
+
+for (const change of ["issued opt-out", "profile", "scope"]) {
+  test(`missing-launcher recovery honors a late ${change} on reload`, async () => {
+    current = "mangohud " + info.COMMAND
+    const file = sharedFile("--old")
+    const first = mount({
+      service: file.service(),
+      preferences: enabled(),
+      shellReady: Promise.resolve(false),
+    })
+    await flush()
+    await first.sync.autoApplyIfEligible("1")
+    assert.equal(current, "--old")
+    if (change === "issued opt-out") {
+      first.settingsService.actions.setAppDisableAutoManageLaunchOptions(
+        "1",
+        true,
+      )
+      await flush()
+    }
+    first.onDismount()
+    const handoff = await restoredWithinTurn()
+    assert.equal(handoff[1].automaticRecovery, true)
+    file.gate.resolve()
+    await first.settingsService.flush()
+    const preferences = enabled()
+    let deliver
+    const next = mount({
+      service: file.service(),
+      preferences,
+      deferDetails: (callback) => (deliver = callback),
+    })
+    await flush()
+    if (change === "profile") {
+      next.settingsService.actions.setAppDisableAutoManageLaunchOptions(
+        "1",
+        true,
+      )
+      await next.settingsService.flush()
+    }
+    if (change === "scope")
+      preferences.state.autoManageByScope["steam-non-steam"] = false
+    deliver()
+    await flush()
+    assert.equal(current, "--old")
+    assert.deepEqual(
+      writes.map(({ value }) => value),
+      ["--old"],
+    )
+    next.settingsService.dispose()
+  })
 }
 
 for (const timing of [

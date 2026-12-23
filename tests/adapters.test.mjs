@@ -205,6 +205,37 @@ test("the acknowledgement deadline starts at the Steam setter and stays bounded"
   assert.equal(closed, true)
 })
 
+test("a delayed setter acknowledgement does not refresh over a newer page reply", async (t) => {
+  const { store, callback, snapshots, stop } = subscribe(t, "42")
+  callback({ strLaunchOptions: "--before" })
+  await flush()
+  let setter
+  let registrations = 0
+  SteamClient.Apps.RegisterForAppDetails = (_id, notify) => {
+    registrations++
+    setter = notify
+    return { unregister() {} }
+  }
+  const applying = store.writeAppCommandIfCurrent(
+    "42",
+    "--before",
+    info.COMMAND,
+    () => true,
+    "steam",
+  )
+  setter({ strLaunchOptions: "--before" })
+  await flush()
+  assert.equal(snapshots.at(-1).isAuthoritative, false)
+  callback({ strLaunchOptions: "--later" })
+  setter({ strLaunchOptions: info.COMMAND })
+  assert.equal(await applying, true)
+  await flush()
+  assert.equal(registrations, 1)
+  assert.equal(snapshots.at(-1).currentCommand, "--later")
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  stop()
+})
+
 test("signed shortcut writes stay provisional until Steam confirms and later edits win", async (t) => {
   let complete
   const { store, callback, snapshots, stop, unregistered } = subscribe(

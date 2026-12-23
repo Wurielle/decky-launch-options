@@ -21,6 +21,7 @@ export interface RestoredAppLaunchOptions {
   managedLaunchOptions: string
   pendingOriginalLaunchOptions?: string
   autoManageScopeId?: string
+  automaticRecovery?: boolean
 }
 
 type AppLaunchOptionsUpdatedEvent = CustomEvent<{
@@ -206,12 +207,19 @@ function classifyCommand(
     /(?:^|\/)(?:echo|printf|test)$/.test(word)
   // A shell may expand HOME differently. This is enough to veto capture,
   // never sufficient to authorize a restoration.
-  const mentionsLauncher = (word: string) =>
-    word
-      .split(/[\s"';&|]+/)
-      .some((part) =>
-        isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~")),
-      )
+  const mentionsLauncher = (word: string) => {
+    // Shell groups can touch the executable and adjacent quoted segments
+    // form one word, e.g. ("$HOME"/.dlo/run ...). Only veto capture here.
+    const matches = (part: string) =>
+      isLauncher(part.replace(/^\$(?:HOME|\{HOME\})(?=\/)/, "~"))
+    return (
+      word.split(/[\s"'();&|]+/).some(matches) ||
+      word
+        .replace(/["']/g, "")
+        .split(/[\s();&|]+/)
+        .some(matches)
+    )
+  }
 
   let uncertain = false
   const managed = shellClauses(appLaunchOptions).some((words) => {
@@ -388,7 +396,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       },
     )
     if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(appId)
-    if (attempted && !confirmed)
+    if (attempted && command !== expected)
       for (const refresh of this.refreshListeners) refresh(appId)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
@@ -404,6 +412,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     let shortcutVerified = false
     let latestShortcutRead = 0
     let lastLiveCommand: string | undefined
+    let provisional = false
     let stopWaitingForInfo: (() => void) | undefined
 
     const publish = async (
@@ -449,6 +458,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       // Only Steam can confirm the write. Never authorize an automatic
       // replacement using an optimistic UI notification.
       if (lastLiveCommand === detail.launchOptions) return
+      provisional = true
       revision++
       void publish(undefined, false, detail.launchOptions)
     }
@@ -463,6 +473,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
           lastLiveCommand = shortcut
             ? details.strShortcutLaunchOptions
             : details.strLaunchOptions
+          if (typeof lastLiveCommand === "string") provisional = false
           // The file can lag Steam edits. Show it as a fallback, but only
           // authorize changes when the live field can be compared at write time.
           if (
@@ -495,10 +506,16 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
         },
       )
     let registration = subscribe(generation)
-    // A void setter can silently fail, or land without notifying existing
-    // observers. A new registration asks Steam for an authoritative value.
+    // Steam may acknowledge only the setter registration. Re-read observers
+    // still displaying our optimistic event, leaving newer live replies alone.
     const refresh = (id: string) => {
-      if (!active || id !== appId || !launchOptionsLifecycle.active) return
+      if (
+        !active ||
+        !provisional ||
+        id !== appId ||
+        !launchOptionsLifecycle.active
+      )
+        return
       let next: typeof registration
       try {
         next = subscribe(++generation)
@@ -640,12 +657,16 @@ export function resumeRestoration(
   scope: string,
   profile: Profile | undefined,
   info?: DloCommandInfo,
+  explicit = false,
 ) {
   if (current !== restored.originalLaunchOptions) return undefined
   if (
     !profile ||
     (restored.autoManageScopeId && scope !== restored.autoManageScopeId) ||
-    (profile.originalLaunchOptions !== current &&
+    // A fresh manual Apply may resolve an Original conflict without
+    // recapturing the old field. Scope and launcher checks still apply.
+    (!explicit &&
+      profile.originalLaunchOptions !== current &&
       profile.originalLaunchOptions !==
         restored.pendingOriginalLaunchOptions) ||
     !info ||
@@ -669,9 +690,13 @@ export async function applyProfileLaunchOptions(
     if (!launchOptionsLifecycle.active) return undefined
     const profile = typeof getProfile === "function" ? getProfile() : getProfile
     if (!profile) return undefined
-    // Reload resumes commands that were already applied, including manual
-    // Apply with auto-management off. Do not replace edits made since unload.
-    if (restored) {
+    // A manual installation removed at unload resumes even when opted out.
+    // Missing-launcher recovery had already left the app unmanaged, so it
+    // must pass the current automatic management checks before resuming.
+    const scopes = typeof getScopes === "function" ? getScopes() : getScopes
+    const automatic =
+      !profile.disableAutoManageLaunchOptions && scopes[scopeId(isNonSteamApp)]
+    if (restored && (!restored.automaticRecovery || automatic)) {
       const resume = resumeRestoration(
         restored,
         current,
@@ -683,9 +708,7 @@ export async function applyProfileLaunchOptions(
     }
     // Confirm an observed opt-out or external edit without issuing a setter.
     // A timeout instead leaves the previous handoff available on next reload.
-    if (profile.disableAutoManageLaunchOptions) return current
-    const scopes = typeof getScopes === "function" ? getScopes() : getScopes
-    if (!scopes[scopeId(isNonSteamApp)]) return current
+    if (!automatic) return current
     // Only recover the original value left by unload. Other edits still go
     // through the existing page-visit flow.
     return current === profile.originalLaunchOptions &&

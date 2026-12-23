@@ -11,7 +11,7 @@ import {
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState, ownValue } from "./core/utils"
+import { getLaunchOptionState } from "./core/utils"
 import { createProfileActions } from "./core/settings/profile-actions"
 import { settingsService, launchOptionsSyncService } from "./stores"
 
@@ -131,9 +131,6 @@ async function handleAppRequest(
   // reads. Set still verifies the app before saving anything for it.
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
-  // A UI action may have committed between the load and Steam's reply.
-  // Use the confirmed cache, never an optimistic draft from the editor.
-  if (!write) settings = settingsService.persisted() ?? settings
   let command = current
 
   const activeOptions = () =>
@@ -210,32 +207,14 @@ async function handleAppRequest(
     }
   }
 
+  // Both Get and Set can wait on Steam while a UI edit commits. Report the
+  // latest confirmed selection and exclude any still-optimistic edits.
+  settings = settingsService.persisted() ?? settings
   return {
     ok: true,
     appid,
     managed: appLaunchOptionsIncludesSupportedDloCommand(command, info),
     launchOptions: activeOptions(),
-  }
-}
-
-// Watch only the requested original, starting before either queue can stall.
-// The first confirmed load establishes the baseline for cold-start requests.
-// Once superseded, a request stays stale even if a later edit undoes the first.
-function watchOriginal(appid: number) {
-  const key = storeAdapter.toProfileKey(String(appid))
-  let original: string | undefined
-  let changed = false
-  const observe = () => {
-    const saved = settingsService.persisted()
-    if (!saved) return
-    original ??= ownValue(saved.profiles, key)?.originalLaunchOptions ?? ""
-    if (settingsService.actions.getAppOriginalLaunchOptions(key) !== original)
-      changed = true
-  }
-  observe()
-  return {
-    unchanged: () => !changed,
-    stop: settingsService.store.subscribe(observe),
   }
 }
 
@@ -267,7 +246,9 @@ export function registerAppLaunchOptionsApi() {
           : undefined
       const key = appKey?.(request)
       const original =
-        write && key !== undefined ? watchOriginal(key) : undefined
+        write && key !== undefined
+          ? launchOptionsSyncService.watchOriginal(String(key))
+          : undefined
       const previous = key === undefined ? undefined : queues.get(key)
       const result = (previous ?? Promise.resolve())
         .then(() => handler(request, original?.unchanged))
