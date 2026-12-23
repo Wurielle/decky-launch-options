@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import test from "node:test"
 
-// Opt in with node --test tests/e2e/missing-override.mjs. Neither target runs.
+// Intercept both execution attempts so neither target runs.
 test("A missing override retries the original Steam executable with its complete arguments", () => {
   const game = ["/fixture/game", "--level", "First Room"]
   const result = spawnSync(

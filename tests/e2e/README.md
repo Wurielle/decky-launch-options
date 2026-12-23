@@ -15,8 +15,7 @@ The first command includes the second suite. Both run locally without connecting
 - `shortcut.test.mjs` checks companion changes before and after manual Apply on Chrome with automation disabled. It also restores a previous Flatpak command from history, reopens the page, resolves arguments and verifies Revert.
 - `tests/launch-options-lifecycle.test.mjs` checks a Steam Properties edit across reload, Portal's next library visit and Revert. Run it with `pnpm test` or invoke that file directly with Node's test runner.
 - On with-store, `store.test.mjs` checks the two Reset actions on a preset, offline reuse of a cached universal preset on another game and deletion of a custom store while keeping imported choices.
-
-Run `node --test tests/e2e/missing-override.mjs` separately to check launcher fallback. The test intercepts both execution attempts and expects the second to use Steam's original executable and complete argument list. It currently fails because the launcher retries the missing override. Neither executable starts. Keep this check separate from the passing suite until the launcher is fixed.
+- `missing-override.test.mjs` intercepts both execution attempts and checks that a missing override falls back to Steam's original executable with its complete argument list. Neither executable starts.
 
 ## Advanced tab
 
