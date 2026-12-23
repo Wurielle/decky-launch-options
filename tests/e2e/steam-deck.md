@@ -19,11 +19,50 @@ Keep one copy of this sheet per build outside Git. Run the [automated checks](RE
 - **Every launch** starts with Play, reaches a responsive title menu, accepts controller navigation, and exits normally back to Play. Allow ordinary first-run setup to finish. Before another game launches, open Quick Access → Decky → Launch Options → bottom chevron → **Open run log**. Match the timestamp and AppID with the launch. Record only the relevant **Final Executable Args** and **Applied Environment Variables**, plus a menu screenshot if useful. Require both the fresh log and a responsive game menu for a managed launch. A stale log cannot pass a managed launch.
 - Use the D-pad, A and B, shoulder buttons, and the on-screen keyboard as applicable. Throughout, check visible focus, scroll, returning from modals and reaching Play without a mouse. Wait for writes to settle before leaving a page. Record any failed save, missing control or blocked launch before recovery.
 
+## Controller navigation
+
+### UX-01 · Keep the same control focused across rows
+
+Run this check separately on each screen from the walkthrough. Record the screen name and result for each.
+
+- [ ] UX-01a · First screen — name and result __________
+- [ ] UX-01b · Second screen — name and result __________
+- [ ] UX-01c · Third screen — name and result __________
+
+1. Find adjacent rows with the same arrangement of focusable controls. Use the D-pad to focus the leftmost control in the first row.
+2. Press Down, then Up. After each press, check that the focus highlight moves exactly one row and stays on the leftmost control.
+3. Move Right to the rightmost control and repeat Down, then Up. Focus must stay on the rightmost control in both rows.
+4. Repeat for any intermediate controls. Count focusable controls from the left. The index must stay the same on every vertical move, including the return trip.
+
+### UX-02 · Follow the moved item when reordering with the arrow buttons
+
+1. Use a list with at least four items. Note the original order and focus the second item's **Move down** arrow.
+2. Press A. The item moves to third place. Focus follows that same item and stays on **Move down**.
+3. Keep pressing A without moving focus manually. Each press moves the same item one place down. At the bottom, **Move down** becomes disabled and focus switches to **Move up** on that item.
+4. Press A again. The same item moves up one place. Focus follows it and stays on **Move up** until it reaches the top.
+5. At the top, **Move up** becomes disabled and focus switches to **Move down** on that item. Press A once to return it to second place. Verify the original order and that **Move down** still has focus.
+
+### UX-03 · Select Local after deleting the active group
+
+1. Select a temporary group while another named group is available.
+2. Delete the selected group and confirm the deletion.
+3. Without pressing another button, verify that the deleted tab disappears, **Local** is selected, and the list shows the contents of **Local**.
+
 ## 1 · Keep my existing Steam options
 
 1. In Steam Properties → General → Launch Options, set the temporary Portal field to `DLO_QA_ORIG=portal %command%` and Hollow Knight’s to empty. Launch each once as a baseline. Observe whether Portal shows an intro.
 2. Open Portal → gear → **Launch Options** → **Advanced**. Verify the inactive-management warning and existing field. Apply once. Steam Properties should contain exactly the launcher shown by **Copy DLO command**. Local → **Original launch options** must retain the entire marker string. Hollow Knight’s field stays empty.
 3. Show **Original launch options backups**. Locate the new Portal marker, copy it and compare privately. Edit Original to `DLO_QA_ORIG=edited %command%`, reopen, then restore the captured backup. Verify Portal Original is the initial marker again. Cancel deletion. Only exercise confirmed deletion on a disposable test row. Never clear real backup history.
+
+### Advanced tab checks
+
+Record each result separately. Use the same private snapshot and game profiles as the main run. Mark any skipped step as untested.
+
+- [ ] **ADV-01 · Current and Original.** During step 2 above, compare **Current** with Steam Properties before Apply. After Apply, **Revert** should show the launcher as Current and the exact Portal marker as **Original**. Check that editing and restoring Original in step 3 updates only Original. When applying Hollow Knight in section 2, expect Current to change from `(empty)` to the launcher. Expect **Reset** with Original shown as `(empty)` instead of Revert. Reopen each page to check it still shows the right game.
+- [ ] **ADV-02 · Manual override.** With both games closed, enable **%command% override** on Portal. Check that the input and **Browse** appear. Type the path to a known test executable, quoting paths with spaces. Reopen and compare the entire value. Cancel Browse and verify the input is unchanged. Disable the override, reopen and check that the input is hidden. Re-enable it and check that the saved path returns. Hollow Knight must retain its own settings.
+- [ ] **ADV-03 · Browse and launch.** Select an executable with Browse and verify the path after reopening. For an actual override launch use only an approved, disposable test executable with an identifiable window and a normal exit. Verify that Play starts that target, the fresh Portal log shows its exact executable and arguments, and closing it returns Steam to Play. Clear the path, disable override and reopen. Check that the next normal Portal launch uses the game executable. Keep the extra launch separate from the main log comparison.
+- [ ] **ADV-04 · Delete one backup.** On a disposable test history with at least two distinct commands, cancel deletion and reopen **Show**. Both must remain. Confirm deletion of one row and reopen. Only that row should disappear. Check that Current and Original have not changed.
+- [ ] **ADV-05 · Delete all and empty state.** Only use an isolated history containing exclusively test entries. Keep a second game's test backup as a control. Cancel **Delete all** and verify every row remains. Confirm it for the first game, then reopen **Show**. Expect “No original launch options backups found for this app.” Reopen the second game's backups and verify its entry remains. Compare both games' Current and Original values with their pre-deletion values.
 
 ## 2 · Set up a handheld profile
 
@@ -59,7 +98,7 @@ Repeat on a disposable copy of the test library so the remaining launch expectat
 
 - **Recipe review on either build.** If the companion recipe importer is installed, preview a trusted test recipe with a single local toggle and no global flags. Cancel once and verify no new row. Reopen, review the exact On and Off commands, import, then import the same stable ID again. Expect one row and no change to either game's choices. Delete only the test entry. Mark unavailable if no trusted test recipe or importer is installed.
 - **With-store.** Open recipe store, search, clear the search and refresh. Review then cancel an import. For the automated log comparison, start from Portal’s corrected profile before the rename and use a QA preset adding only `DLO_QA_PRESET=portal %command%`. With a trusted QA store offering that Portal or universal preset, open Presets → Refresh presets, review a missing reference, cancel and confirm nothing changed. Repeat and accept the reviewed import, then Apply preset. Verify the check mark, its removal after deselecting a required item, and restoration by reapplying. Launch Portal and verify the expected QA marker. Hollow Knight and existing global preferences must remain unchanged. Re-import once and check for duplicates. Browse recipe logs if one exists. If no suitable catalog exists, mark these steps unavailable. Do not execute arbitrary community commands.
-- **Advanced.** Open the override file picker and cancel. Verify the field is unchanged. With both games closed, select Portal’s own executable if available. Check the displayed path, clear it and leave override disabled before pressing Play. Use an actual replacement executable only with a separately approved known-good test target. If a non-Steam shortcut already exists, confirm the independent automation switch leaves it untouched during Steam-only testing.
+- **Advanced.** Confirm the override is disabled after ADV-02 and ADV-03. If a non-Steam shortcut already exists, confirm the independent automation switch leaves it untouched during Steam-only testing.
 - **Automation.** With automation off and no games running, use Portal Revert to restore the marker and Hollow Knight Reset to return to empty. Reset is expected only for a bare DLO command with no Original. Set Hollow Knight’s app-level automation opt-out. Enable Steam automation, revisit Portal and Hollow Knight, and inspect Steam Properties. Portal should regain one DLO launcher and retain its marker. Hollow Knight should stay empty. Disable automation before the final Revert. Verify Portal has the original marker and Hollow Knight has an empty field.
 
 ## 5 · Google Chrome as a non-Steam shortcut
