@@ -1,3 +1,4 @@
+import { isEqual } from "es-toolkit"
 import { set } from "es-toolkit/compat"
 import {
   type EnvironmentVariableMerge,
@@ -32,11 +33,19 @@ export function createEnvironmentVariableMergeActions(
         set(draft, ["environmentVariableMerges", index, path], value)
       })
     },
-    deleteEnvironmentVariableMerge: (id: EnvironmentVariableMerge["id"]) => {
+    deleteEnvironmentVariableMerge: (
+      id: EnvironmentVariableMerge["id"],
+      reviewed?: EnvironmentVariableMerge,
+    ) => {
       setSettings((draft) => {
         const index = draft.environmentVariableMerges.findIndex(
           (item) => item.id === id,
         )
+        if (
+          reviewed &&
+          !isEqual(draft.environmentVariableMerges[index], reviewed)
+        )
+          throw new Error("The merge changed. Review it before deleting.")
         if (index !== -1) draft.environmentVariableMerges.splice(index, 1)
       })
     },

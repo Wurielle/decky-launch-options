@@ -121,6 +121,43 @@ test("a draft cannot overwrite an existing ID or create duplicate entries", asyn
   assert.deepEqual(api().data, existing)
 })
 
+test("a committed create with a durability warning advances the draft exactly once", async (t) => {
+  const submitted = []
+  const { api, platform, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { name: "First" },
+    onSubmit: (data) => submitted.push(data),
+  })
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await save(data)
+    platform.saveSettings = save
+    throw Error("durability check failed")
+  }
+  const draft = api().data
+  api().submit()
+  await settle()
+  assert.deepEqual(submitted, [draft])
+  assert.equal(api().data.name, "")
+  assert.notEqual(api().data.id, draft.id)
+  assert.deepEqual(
+    notifications.map(({ tone }) => tone),
+    ["error"],
+  )
+  assert.match(notifications[0].title, /warning/i)
+  assert.match(notifications[0].body, /durability check failed/)
+  api().setField("name", "Second")
+  api().submit()
+  await settle()
+  assert.equal(submitted.length, 2)
+  assert.equal(submitted[1].name, "Second")
+  assert.deepEqual(platform.data.environmentVariableMerges, [
+    submitted[1],
+    draft,
+    existing,
+  ])
+})
+
 test("failed create preserves the draft and allows retry", async (t) => {
   const { api, platform, settings, notifications } = await editor(t, {
     mode: "create",
@@ -218,6 +255,67 @@ test("external edits refresh the editor and removal dismisses a stale confirmati
   assert.equal(api().state, "idle")
   assert.deepEqual(events, [])
   assert.deepEqual(notifications, [])
+})
+
+for (const replacement of [
+  { ...existing, name: "FILES" },
+  { ...existing, delimiter: ";" },
+]) {
+  test(`reimporting ${replacement.name} with delimiter ${replacement.delimiter} invalidates the old deletion`, async (t) => {
+    const { api, settings, platform, notifications } = await editor(t)
+    api().requestDelete()
+    await settle()
+    const old = api()
+    settings.actions.batchCreateLaunchOptions([], [replacement])
+    await settings.flush()
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    old.confirm()
+    await settle()
+    assert.deepEqual(platform.data.environmentVariableMerges, [replacement])
+    assert.deepEqual(notifications, [])
+    api().requestDelete()
+    await settle()
+    api().confirm()
+    await settle()
+    assert.deepEqual(platform.data.environmentVariableMerges, [])
+  })
+}
+
+test("a replacement before the queued confirmation runs cannot be deleted", async (t) => {
+  const { api, platform, settings } = await editor(t)
+  const replacement = { ...existing, delimiter: ";" }
+  api().requestDelete()
+  await settle()
+  api().confirm()
+  settings.actions.batchCreateLaunchOptions([], [replacement])
+  await settle()
+  assert.deepEqual(platform.data.environmentVariableMerges, [replacement])
+  assert.equal(api().pendingConfirmation, null)
+})
+
+test("a queued delete cannot remove the original merge after a failed rename", async (t) => {
+  const { api, platform, settings, notifications } = await editor(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => gate.promise
+  api().setField("name", "TMP")
+  api().requestDelete()
+  await settle()
+  assert.equal(api().pendingConfirmation.name, "TMP")
+  api().confirm()
+  await settle()
+  assert.equal(api().data, null)
+  platform.saveSettings = save
+  gate.reject(Error("rename failed"))
+  await assert.rejects(settings.flush(), /merge changed/i)
+  await settle()
+  assert.deepEqual(api().data, existing)
+  assert.deepEqual(platform.data.environmentVariableMerges, [existing])
+  assert.deepEqual(
+    notifications.map(({ tone }) => tone),
+    ["error", "error"],
+  )
 })
 
 test("edit and delete failures restore the saved record and report each error", async (t) => {

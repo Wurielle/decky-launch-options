@@ -131,7 +131,7 @@ async function handleAppRequest(
 
   const info = await platformAdapter.getInfo()
   let settings = await settingsService.load()
-  let managed = appLaunchOptionsIncludesSupportedDloCommand(current, info)
+  let command = current
 
   const activeOptions = () =>
     settings.launchOptions
@@ -169,21 +169,23 @@ async function handleAppRequest(
       selectionSaved = true
 
       // Honor the same auto-management settings as visiting the app page.
+      let observed: string | undefined
       const context = await launchOptionsSyncService.autoApplyIfEligible(
         String(appid),
         // Even when auto-management is disabled, Steam can change during
         // the settings write. Use the existing post-save observation.
-        (command) => {
-          managed = appLaunchOptionsIncludesSupportedDloCommand(command, info)
+        (value) => {
+          observed = value
         },
       )
-      if (context === "unconfirmed") {
-        const live = await readAppLaunchOptions(appid)
-        if (live === undefined)
-          throw new Error(`could not verify launch options for app ${appid}`)
-        managed = appLaunchOptionsIncludesSupportedDloCommand(live, info)
-      } else if (context)
-        managed = context.launcherReady && launchOptionsLifecycle.active
+      // The preflight field can change during the save. A missing launcher
+      // can also leave the field untouched while the original is saved.
+      if (context === "unconfirmed" || context?.launcherReady === false)
+        observed = await readAppLaunchOptions(appid)
+      else if (context) observed = context.currentLaunchOptions
+      if (observed === undefined || !launchOptionsLifecycle.active)
+        throw new Error(`could not verify launch options for app ${appid}`)
+      command = observed
     } catch (error) {
       if (!selectionSaved) {
         const committed = settingsService.committedSettings(error)
@@ -205,7 +207,7 @@ async function handleAppRequest(
   return {
     ok: true,
     appid,
-    managed,
+    managed: appLaunchOptionsIncludesSupportedDloCommand(command, info),
     launchOptions: activeOptions(),
   }
 }

@@ -630,6 +630,7 @@ test("applyLaunchOptions handles synchronous cached Steam details and unregister
 test("a stalled Steam details callback in applyLaunchOptions times out without wedging the queue", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   withApiOptions()
+  fixture.live = info.COMMAND
   let calls = 0
   let unsubscribed = false
   let secondSubscribeReady
@@ -639,7 +640,8 @@ test("a stalled Steam details callback in applyLaunchOptions times out without w
   const originalRegister = SteamClient.Apps.RegisterForAppDetails
   SteamClient.Apps.RegisterForAppDetails = (appid, callback) => {
     calls++
-    if (calls === 1) return originalRegister(appid, callback)
+    if (calls !== 2) return originalRegister(appid, callback)
+    fixture.live = "--external"
     secondSubscribeReady()
     return {
       unregister() {
@@ -655,11 +657,51 @@ test("a stalled Steam details callback in applyLaunchOptions times out without w
     setPromise,
     getAllPromise,
   ])
-  assert.equal(setResult.ok, true)
-  assert.equal(setResult.managed, false)
+  assert.equal(setResult.ok, false)
+  assert.equal(setResult.settingsSaved, true)
+  assert.equal(setResult.managed, null)
+  assert.ok(ids(setResult).includes("fsr"))
+  assert.equal((await request(getEvent, { appid: 620 })).managed, false)
   assert.equal(unsubscribed, true)
   assert.equal(getAllResult.ok, true)
   assert.deepEqual(ids(getAllResult), ["fsr", "hud", "low", "high"])
+})
+
+test("Set cannot reuse a pre-save command when the shortcut is unreadable", async () => {
+  withApiOptions()
+  fixture.nonSteam = true
+  fixture.prefs.autoManageByScope["steam-non-steam"] = false
+  fixture.live = info.COMMAND
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await save(data)
+    fixture.live = "--external"
+    fixture.shortcutRead = null
+  }
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, false)
+  assert.equal(result.settingsSaved, true)
+  assert.equal(result.managed, null)
+  assert.ok(ids(result).includes("fsr"))
+  assert.equal((await request(getEvent, { appid: 620 })).managed, false)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set rechecks Steam if the launcher is missing and a save overlaps an edit", async () => {
+  withApiOptions()
+  fixture.hasScript = false
+  fixture.live = "--before"
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await save(data)
+    if (data.profiles[620].originalLaunchOptions === "--before")
+      fixture.live = info.COMMAND
+  }
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, true)
+  assert.equal((await request(getEvent, { appid: 620 })).managed, true)
+  assert.deepEqual(fixture.writes, [])
 })
 
 test("mounted command and automatic apply observers recover together after metadata fails", async (t) => {
@@ -947,6 +989,9 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
     originalLaunchOptions: "--original",
   }
   for (const wrapper of [
+    `bash -c 'exec "$@"' -- ~/.dlo/run %command%`,
+    `bash -c 'exec "$@"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'printf "ready"; exec "\${@}"' label sh -c 'exec "$@"' -- mangohud ~/.dlo/run %command%`,
     `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `bash --noprofile -c 'exec ~/.dlo/run "$@"' -- %command%`,
@@ -986,6 +1031,23 @@ test("auto-apply preserves DLO invocations in inline shell wrappers and the prio
   assert.deepEqual(fixture.writes, [])
 })
 
+test("a forwarded launcher can be unloaded, resumed and recovered if missing", async () => {
+  const wrapper = `bash -c 'exec "$@"' -- ~/.dlo/run %command%`
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  fixture.settings.profiles[1] = profile
+  fixture.live = wrapper
+  fixture.release()
+  const restored = await restoreAppLaunchOptions(1, profile, info)
+  assert.equal(fixture.live, "--saved")
+  await applyProfileLaunchOptions(1, profile, info, { steam: false }, restored)
+  assert.equal(fixture.live, wrapper)
+  fixture.hasScript = false
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.live, "--saved")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, ["--saved", wrapper, "--saved"])
+})
+
 test("unknown inline wrappers and expansions cannot authorize capture, startup or dismount writes", async () => {
   const profile = { state: {}, originalLaunchOptions: "--saved" }
   fixture.settings.profiles[1] = profile
@@ -993,6 +1055,9 @@ test("unknown inline wrappers and expansions cannot authorize capture, startup o
   for (const wrapper of [
     `bash -c 'exec /opt/custom-wrapper ~/.dlo/run "$@"' -- %command%`,
     `bash -e -c 'exec "$@"' ~/.dlo/run %command%`,
+    `bash -c 'exec "\${@:1}"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec "\${@:1}"' -- bash -c 'exec "/home/deck/.dlo/run" "$@"' -- %command%`,
+    `bash -c 'shift; exec "$@"' -- ~/.dlo/run %command%`,
     `/opt/custom-wrapper ~/.dlo/run %command%`,
     `/opt/custom-wrapper bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `bash -c 'exec ~/.dlo/run "\${@:1}"' -- %command%`,
@@ -1022,6 +1087,9 @@ test("path mentions and lookalike executables are not managed commands", async (
     'LABEL="use ~/.dlo/run for this" %command%',
     'echo "/home/deck/.dlo/run" && %command%',
     "env echo ~/.dlo/run %command%",
+    `bash -c 'exec "$@"' -- echo ~/.dlo/run %command%`,
+    `bash -c 'exec "$@"' -- bash -c 'printf "%s" ~/.dlo/run; exec "$@"' -- %command%`,
+    `bash -c 'printf "%s" "$@"' -- bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
     `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b echo' ~/.dlo/run %command%`,
     `env -S 'X=a;b' bash --noprofile -e -c 'echo ~/.dlo/run; exec "$@"' -- %command%`,
     `bash -e -c 'printf "%s" ~/.dlo/run "$@"; exec "$@"' -- %command%`,

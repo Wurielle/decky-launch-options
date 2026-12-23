@@ -1,8 +1,15 @@
-import { QueryClient, timeoutManager } from "@tanstack/query-core"
+import {
+  isCancelledError,
+  QueryClient,
+  timeoutManager,
+} from "@tanstack/query-core"
 import { Store } from "@tanstack/store"
 import { isEqual } from "es-toolkit"
 import { produce } from "immer"
-import type { PlatformAdapter } from "./adapters/index.ts"
+import type {
+  OriginalLaunchOptionsBackup,
+  PlatformAdapter,
+} from "./adapters/index.ts"
 import type { Settings, StoredSettings } from "./shared.ts"
 import { createEnvironmentVariableMergeActions } from "./settings/environment-variable-merge-actions.ts"
 import { createLaunchOptionActions } from "./settings/launch-option-actions.ts"
@@ -56,6 +63,10 @@ export function createSettingsService(
   let generation = 0
   let watchRevision = 0
   let refreshAfterSave = false
+  let writing = false
+  let reconciling = false
+  type Observations = Promise<StoredSettings | null | undefined>[]
+  let observations: Observations | undefined
   function snapshot(raw: StoredSettings | null): Snapshot {
     // Keep generated IDs stable for unchanged legacy merge rules.
     if (confirmed && isEqual(raw, confirmed.raw))
@@ -72,7 +83,11 @@ export function createSettingsService(
     // Repeated changes must not hold the public API queue indefinitely.
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = watchRevision
-      const raw = await read()
+      const request = read()
+      // On platforms without a watcher the timeout check or a subsequent
+      // refresh may be the only observation of a displaced restore.
+      if (reconciling) observations?.push(request.catch(() => undefined))
+      const raw = await request
       if (revision === watchRevision) return { ...snapshot(raw), revision }
     }
     throw new Error("Settings are changing externally. Please try again.")
@@ -98,6 +113,15 @@ export function createSettingsService(
   let disposed = false
   const pending: Array<(base: Settings) => Settings> = []
   let lastSave: Promise<Settings | void> = Promise.resolve()
+
+  // Only a completed platform read can advance the revision. A host writing
+  // an unrelated object into the shared cache cannot authorize a replay.
+  function concurrentRefresh() {
+    const cached = persisted()
+    if (!cached || cached === confirmed?.settings) return
+    const accepted = reads.get(cached)
+    return accepted?.revision === watchRevision ? accepted : undefined
+  }
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (
@@ -158,8 +182,7 @@ export function createSettingsService(
 
   // The backend has no compare-and-swap or cancellation API. Never start a
   // second whole-file write while a timed-out request could still land.
-  let writing = false
-  async function write(settings: Settings) {
+  async function write(settings: Settings, onLate?: () => Promise<void>) {
     assertActive()
     if (writing) throw new Error("Previous settings write is still pending")
     const request = platform.saveSettings(settings).finally(() => {
@@ -170,11 +193,18 @@ export function createSettingsService(
       await bounded(request, "Saving settings")
     } catch (error) {
       if (writing) {
-        // On late settlement, refetch the file. The timed-out snapshot may
-        // have landed, failed, or already been superseded by a restore.
+        // Keep watching until the host actually settles. An observed restore
+        // can still be displaced after we have reported the timeout.
+        reconciling = true
         const reload = async () => {
           await lastSave.catch(() => undefined)
-          if (!disposed) await load()
+          observations = undefined
+          try {
+            if (!disposed) await onLate?.()
+          } finally {
+            reconciling = false
+            if (!disposed) await load()
+          }
         }
         void request.then(reload, reload).catch(() => undefined)
       }
@@ -184,10 +214,35 @@ export function createSettingsService(
 
   // A watcher can see a restore after the last preflight but before the host
   // commits our write. Capture it immediately so it can be recovered.
-  let observations: Promise<StoredSettings | null | undefined>[] | undefined
+  async function checkForRestore(
+    current: Snapshot,
+    next: Settings,
+    changes: Observations,
+  ) {
+    if (!changes.length || disposed) return
+    let restored: Snapshot | undefined
+    for (const raw of await Promise.all(changes)) {
+      if (
+        raw !== undefined &&
+        !isEqual(raw, next) &&
+        !isEqual(raw, current.raw)
+      )
+        restored = snapshot(raw)
+    }
+    const actual = await readCurrent()
+    if (!isEqual(actual.raw, next)) return conflict(actual)
+    if (restored) {
+      // Only repair a restore that our own exact write displaced.
+      if (actual.revision !== watchRevision)
+        return conflict(await readCurrent())
+      await write(restored.settings)
+      return conflict({ raw: restored.settings, settings: restored.settings })
+    }
+  }
 
   async function persist(base: Settings, next: Settings) {
-    if (writing) throw new Error("Previous settings write is still pending")
+    if (writing || reconciling)
+      throw new Error("Previous settings write is still pending")
     const current = await readCurrent()
     assertActive()
     if (current.revision !== watchRevision) return conflict(await readCurrent())
@@ -200,7 +255,7 @@ export function createSettingsService(
     if (!matches) return conflict(current)
     if (next === base) return next
 
-    const changes: NonNullable<typeof observations> = []
+    const changes: Observations = []
     observations = changes
     let committedError: CommittedSaveError | undefined
     try {
@@ -210,11 +265,13 @@ export function createSettingsService(
           networkMode: "always",
           retry: false,
           mutationFn: (settings: Settings) => {
-            if (watchRevision !== current.revision)
+            if (watchRevision !== current.revision || concurrentRefresh())
               throw new Error(
                 "Settings changed externally. Please retry your edit.",
               )
-            return write(settings)
+            return write(settings, () =>
+              checkForRestore(current, next, changes),
+            )
           },
         })
         .execute(next)
@@ -230,27 +287,9 @@ export function createSettingsService(
       }
       committedError = new CommittedSaveError(error, next)
     } finally {
-      observations = undefined
+      if (!reconciling) observations = undefined
     }
-    if (changes.length && !disposed) {
-      let restored: Snapshot | undefined
-      for (const raw of await Promise.all(changes)) {
-        if (
-          raw !== undefined &&
-          !isEqual(raw, next) &&
-          !isEqual(raw, current.raw)
-        )
-          restored = snapshot(raw)
-      }
-      const actual = await readCurrent()
-      if (!isEqual(actual.raw, next)) return conflict(actual)
-      if (restored) {
-        // Only repair a restore that our own exact write displaced. There is
-        // still an unavoidable gap between separate host read and write RPCs.
-        await write(restored.settings)
-        return conflict({ raw: restored.settings, settings: restored.settings })
-      }
-    }
+    if (!reconciling) await checkForRestore(current, next, changes)
     await publish({ raw: next, settings: next })
     if (committedError) throw committedError
     return next
@@ -304,11 +343,19 @@ export function createSettingsService(
           throw error
         } finally {
           pending.shift()
-          const saved = persisted()
-          if (saved && !disposed && (failed || !pending.length)) {
+          // A refresh started before the first edit may have filled the cache
+          // while the editor was still on the previous library. Never replay
+          // a failed edit's successors against that unrelated cache entry.
+          const refreshed = failed && concurrentRefresh()
+          if (refreshed) {
+            generation++
+            confirmed = refreshed
+          } else if (failed && persisted() !== confirmed?.settings)
+            refreshAfterSave = true
+          if (!disposed && (failed || !pending.length)) {
             const visible = pending.reduce(
               (base, replay) => replay(base),
-              saved,
+              confirmed?.settings ?? base,
             )
             store.setState(() => visible)
           }
@@ -344,13 +391,6 @@ export function createSettingsService(
     else void load().catch(() => undefined)
   })
 
-  async function invalidateBackups(profileKey: string) {
-    const filter = { queryKey: backupsKey(profileKey) }
-    // Invalidation alone reuses a pending first fetch, even after deletion.
-    await queryClient.cancelQueries(filter)
-    await queryClient.invalidateQueries(filter)
-  }
-
   const backupsQuery = (profileKey: string) => ({
     queryKey: backupsKey(profileKey),
     networkMode: "always" as const,
@@ -358,21 +398,60 @@ export function createSettingsService(
     queryFn: () => bounded(platform.listBackups(profileKey), "Reading backups"),
   })
 
+  async function refreshBackups(profileKey: string) {
+    const query = backupsQuery(profileKey)
+    // Replace even a pending first read. Reverting on cancellation would
+    // publish cached rows as a successful read to both observers and callers.
+    void queryClient.cancelQueries(
+      { queryKey: query.queryKey, exact: true },
+      { silent: true, revert: false },
+    )
+    // Several quick mutations can supersede even the replacement read.
+    // Join the latest fetch without cancelling it again.
+    for (;;) {
+      try {
+        return await queryClient.fetchQuery({ ...query, staleTime: 0 })
+      } catch (error) {
+        if (!isCancelledError(error) || !error.silent || disposed) throw error
+      }
+    }
+  }
+
   async function verifyDeletion(profileKey: string, backupId?: string) {
     // Decky's Python RPC logs unlink failures and resolves anyway. Fetch even
     // for closed lists and discard deleted rows before they can be reopened.
     // Python also returns [] on list errors, so only visible failures can
     // be detected until the backend exposes an explicit deletion result.
-    const query = backupsQuery(profileKey)
-    const filter = { queryKey: query.queryKey, exact: true }
-    await queryClient.cancelQueries(filter)
-    const remaining = await queryClient.fetchQuery({ ...query, staleTime: 0 })
-    if (
-      remaining.some((item) => backupId === undefined || item.id === backupId)
+    const filter = { queryKey: backupsKey(profileKey), exact: true }
+    const deleted = (item: OriginalLaunchOptionsBackup) =>
+      backupId === undefined || item.id === backupId
+    // Retire the affected actions immediately while checking the result.
+    // A failed unlink will put the row back on the next completed read.
+    queryClient.setQueryData<OriginalLaunchOptionsBackup[]>(
+      filter.queryKey,
+      (rows) => rows?.filter((item) => !deleted(item)),
     )
+    const remaining = await refreshBackups(profileKey)
+    if (remaining.some(deleted))
       throw new Error("Could not delete all requested backups.")
     if (!queryClient.getQueryCache().find(filter)?.getObserversCount())
       await queryClient.invalidateQueries({ ...filter, refetchType: "none" })
+  }
+
+  async function removeBackups(
+    request: Promise<void>,
+    profileKey: string,
+    backupId?: string,
+  ) {
+    // A timeout ends the caller's wait, not the underlying delete. Keep its
+    // verification attached so a late success also updates the open list.
+    await Promise.all([
+      bounded(
+        request,
+        backupId === undefined ? "Deleting backups" : "Deleting backup",
+      ),
+      request.then(() => verifyDeletion(profileKey, backupId)),
+    ])
   }
 
   return {
@@ -390,18 +469,24 @@ export function createSettingsService(
     backupsQuery,
     async saveBackup(profileKey: string, command: string) {
       await platform.saveBackup(profileKey, command)
-      await invalidateBackups(profileKey)
+      const filter = { queryKey: backupsKey(profileKey), exact: true }
+      const cached = queryClient.getQueryCache().find(filter)
+      if (
+        cached?.getObserversCount() ||
+        cached?.state.fetchStatus === "fetching"
+      )
+        await refreshBackups(profileKey)
+      else await queryClient.invalidateQueries(filter)
     },
     async deleteBackup(profileKey: string, backupId: string) {
-      await bounded(
+      await removeBackups(
         platform.deleteBackup(profileKey, backupId),
-        "Deleting backup",
+        profileKey,
+        backupId,
       )
-      await verifyDeletion(profileKey, backupId)
     },
     async deleteAllBackups(profileKey: string) {
-      await bounded(platform.deleteAllBackups(profileKey), "Deleting backups")
-      await verifyDeletion(profileKey)
+      await removeBackups(platform.deleteAllBackups(profileKey), profileKey)
     },
     dispose() {
       if (disposed) return

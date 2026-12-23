@@ -67,20 +67,18 @@ export function createProfileActions(
       valueId: string,
       selectedLaunchOptionId: string,
       setAsDefault = false,
-      expectedIds?: string[],
+      reviewed?: LaunchOption[],
     ) => {
       setSettings((draft) => {
         const siblings = draft.launchOptions.filter(
           (item) => item.valueId === valueId,
         )
-        // A preceding save can fail after selection, removing the selected
-        // copy or changing the scope before this mutation is replayed.
+        // Check the rendered choices both on dispatch and when an earlier
+        // failed save causes this recipe to run again.
         if (
           !valueId ||
           !siblings.some((item) => item.id === selectedLaunchOptionId) ||
-          (expectedIds &&
-            (expectedIds.length !== siblings.length ||
-              siblings.some((item) => !expectedIds.includes(item.id)))) ||
+          (reviewed && !isEqual(siblings, reviewed)) ||
           siblings.some((item) => item.enableGlobally) !== setAsDefault
         )
           throw new Error("The dropdown changed. Select a value again.")

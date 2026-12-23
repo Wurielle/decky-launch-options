@@ -282,6 +282,33 @@ async function dropdownWithPendingSave(t, global) {
 }
 
 for (const scope of ["local", "global"]) {
+  for (const timing of ["before", "after"]) {
+    test(`a ${scope} choice made ${timing} command rollback cannot activate the restored command`, async (t) => {
+      const { api, settings, gate, original, events, notifications } =
+        await dropdownWithPendingSave(t, scope === "global")
+      const b = original.launchOptions.find((item) => item.id === "b")
+      settings.actions.updateLaunchOption(b, "on", "--preview", false)
+      await settle()
+      const menu = api()
+      assert.equal(menu[`${scope}Items`][0].choices[0].on, "--preview")
+      if (timing === "before") {
+        menu.selectValueId("mode", "b")
+        await settle()
+        assert.equal(api()[`${scope}Items`][0].selectedId, "b")
+      }
+      gate.reject(Error("edit failed"))
+      await settle()
+      if (timing === "after") {
+        menu.selectValueId("mode", "b")
+        await settle()
+      }
+      assert.deepEqual(settings.persisted(), original)
+      assert.deepEqual(settings.store.state, original)
+      assert.deepEqual(events, [])
+      assert.match(notifications.at(-1).body, /dropdown changed/)
+    })
+  }
+
   test(`a failed duplicate cannot replay a ${scope} selection against the remaining values`, async (t) => {
     const { api, settings, gate, editor, original, events, notifications } =
       await dropdownWithPendingSave(t, scope === "global")
@@ -302,6 +329,31 @@ for (const scope of ["local", "global"]) {
     assert.match(notifications.at(-1).body, /dropdown changed/)
   })
 }
+
+test("a stale global menu cannot clear profiles after another choice changes", async (t) => {
+  const { api, platform, settings, events, notifications } = await appMachine(
+    t,
+    [
+      { id: "a", valueId: "mode", enableGlobally: true },
+      { id: "b", valueId: "mode" },
+    ],
+    ({ platform }) => {
+      platform.data.profiles = { other: { state: { a: true } } }
+    },
+  )
+  const stale = api()
+  platform.data.launchOptions[0].on = "--restored"
+  await settings.load()
+  stale.selectValueId("mode", "b")
+  await settle()
+  assert.deepEqual(events, [])
+  assert.deepEqual(settings.persisted().profiles.other.state, { a: true })
+  assert.match(notifications.at(-1).body, /dropdown changed/)
+  api().selectValueId("mode", "b")
+  await settle()
+  assert.equal(api().globalItems[0].selectedId, "b")
+  assert.deepEqual(settings.persisted().profiles.other.state, {})
+})
 
 for (const timing of ["before", "after"]) {
   test(`a Local choice made ${timing} scope rollback cannot change global defaults`, async (t) => {

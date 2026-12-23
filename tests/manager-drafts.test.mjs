@@ -93,6 +93,51 @@ for (const [stem, page, collection] of [
     "environmentVariableMerges",
   ],
 ]) {
+  for (const edited of [false, true]) {
+    test(`${page} ${edited ? "preserves later edits" : "clears the submitted draft"} when a timed-out create lands`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { platform, settings } = setup(t)
+      await settings.load()
+      const render = manager(t, settings, stem, page)
+      const save = platform.saveSettings.bind(platform)
+      const gate = Promise.withResolvers()
+      platform.saveSettings = async (data) => {
+        await gate.promise
+        await save(data)
+      }
+      const initial = render()
+      initial.change("name", "First")
+      initial.submit()
+      await settle()
+      t.mock.timers.tick(5000)
+      await settle()
+      const retry = render()
+      assert.equal(retry.disabled, false)
+      assert.equal(retry.fields.name, "First")
+      assert.equal(retry.fields.id, initial.fields.id)
+      if (edited) {
+        retry.change("name", "Second")
+        await settle()
+      }
+      gate.resolve()
+      await settle()
+      const next = render()
+      assert.deepEqual(platform.data[collection], [retry.fields])
+      assert.notEqual(next.fields.id, retry.fields.id)
+      assert.equal(next.fields.name, edited ? "Second" : "")
+      if (!edited) next.change("name", "Second")
+      next.submit()
+      await settle()
+      assert.deepEqual(
+        platform.data[collection].map(({ id, name }) => [id, name]),
+        [
+          [next.fields.id, "Second"],
+          [retry.fields.id, "First"],
+        ],
+      )
+    })
+  }
+
   test(`${page} keeps the submitted draft across optimistic remount and rollback`, async (t) => {
     const { platform, settings } = setup(t)
     await settings.load()

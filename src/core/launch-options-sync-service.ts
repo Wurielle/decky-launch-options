@@ -44,6 +44,8 @@ export function createLaunchOptionsSyncService(
   // The host can reserve the first operation for each recovering profile.
   // Wait only for scheduling, never for another profile's writes to finish.
   let scheduled: Promise<void> | undefined
+  let resumeCommand:
+    ((key: string, current: string) => string | undefined) | undefined
   function afterRecovery<T>(key: string, operation: () => Promise<T>) {
     return scheduled
       ? scheduled.then(() => serialize(key, operation))
@@ -72,8 +74,7 @@ export function createLaunchOptionsSyncService(
   // A missing response must not block later requests in the public API queue.
   function readApp(
     appId: string,
-    automatic: boolean,
-    onObserved?: (command: string) => void,
+    skipDisabledScope: boolean,
   ): Promise<StoreAppSnapshot | undefined> {
     return new Promise((resolve) => {
       let unsubscribe: (() => void) | undefined
@@ -90,8 +91,7 @@ export function createLaunchOptionsSyncService(
       try {
         unsubscribe = store.subscribeApp(appId, (snapshot) => {
           if (finished) return
-          if (snapshot.isAuthoritative) onObserved?.(snapshot.currentCommand)
-          if (automatic && !scopeEnabled(snapshot) && !onObserved) finish()
+          if (skipDisabledScope && !scopeEnabled(snapshot)) finish()
           else if (snapshot.status !== "loading") finish(snapshot)
         })
       } catch {
@@ -142,13 +142,21 @@ export function createLaunchOptionsSyncService(
       }
     }
 
+    // A fresh check can succeed before the host's delayed startup check.
+    // Consult the host before capturing a potentially different original.
+    const resumed =
+      automatic && launcherReady && original !== null
+        ? resumeCommand?.(profileKey, original)
+        : undefined
+
     // History is best-effort. The saved profile is required for restoration.
-    if (original?.trim() && capabilities.backups)
+    if (!resumed && original?.trim() && capabilities.backups)
       void settings.saveBackup(profileKey, original).catch(() => undefined)
 
     let previousOriginal: string | undefined
     const capture =
       capabilities.originalLaunchOptions &&
+      !resumed &&
       original !== null &&
       (launcherReady || !!original.trim())
     if (capture) {
@@ -165,7 +173,7 @@ export function createLaunchOptionsSyncService(
     // Preserve wrappers around an existing launcher. Automatic recovery
     // restores the saved command if the launcher has disappeared.
     let command = currentCommand
-    if (launcherReady && original !== null) command = managedCommand
+    if (launcherReady && original !== null) command = resumed ?? managedCommand
     const recovering =
       !launcherReady &&
       automatic &&
@@ -179,6 +187,8 @@ export function createLaunchOptionsSyncService(
         command,
         () =>
           allowed() &&
+          (!resumed ||
+            resumeCommand?.(profileKey, currentCommand) === resumed) &&
           (!recovering || savedOriginal(profileKey) === command) &&
           (!capture ||
             settings.actions.getAppOriginalLaunchOptions(profileKey) ===
@@ -236,7 +246,8 @@ export function createLaunchOptionsSyncService(
     if (!isActive() || !capabilities.autoManage) return
     await settings.load()
     if (!onObserved && optedOut(store.toProfileKey(appId))) return
-    const snapshot = await readApp(appId, true, onObserved)
+    const snapshot = await readApp(appId, !onObserved)
+    if (snapshot?.isAuthoritative) onObserved?.(snapshot.currentCommand)
     if (!snapshot || !usable(snapshot) || !eligible(snapshot)) return
     return apply(snapshot, true)
   }
@@ -272,8 +283,9 @@ export function createLaunchOptionsSyncService(
 
   return {
     isLauncherReady,
-    deferApplyUntil(ready: Promise<void>) {
+    deferApplyUntil(ready: Promise<void>, resume?: typeof resumeCommand) {
       scheduled = ready
+      resumeCommand = resume
       const release = () => {
         if (scheduled === ready) scheduled = undefined
       }

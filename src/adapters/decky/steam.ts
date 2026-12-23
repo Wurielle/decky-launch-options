@@ -7,6 +7,7 @@ const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
 export const launchOptionsLifecycle = {
   active: true,
   writes: new Set<Promise<void>>(),
+  retiredHandoffs: new Set<string>(),
 }
 
 export interface DloCommandInfo {
@@ -115,7 +116,13 @@ function shellScript(words: string[]) {
   if (!/(?:^|\/)(?:ba|da|z|k)?sh$/.test(words[0])) return
   for (let i = 1; i < words.length; i++) {
     const option = words[i]
-    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) return words[i + 1]
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(option) && words[i + 1])
+      // The first argument after the script is $0 and is excluded from "$@".
+      return {
+        script: words[i + 1],
+        argv0: words[i + 2],
+        args: words.slice(i + 3),
+      }
     if (/^(?:[-+][oO]|--rcfile|--init-file)$/.test(option)) i++
     else if (!/^(?:--[\w-]+|[-+][a-zA-Z]+)$/.test(option)) break
   }
@@ -131,43 +138,60 @@ function classifyCommand(
     (word === info.SHORT_SH_COMMAND_PATH || word === info.FULL_SH_COMMAND_PATH)
   const isDataCommand = (word: string) =>
     /(?:^|\/)(?:echo|printf|test)$/.test(word)
+  const mentionsLauncher = (word: string) =>
+    word.split(/[\s"';&|]+/).some(isLauncher)
 
   let uncertain = false
   const managed = shellClauses(appLaunchOptions).some((words) => {
     const game = words.indexOf("%command%")
-    const prefix = inlineCommand(game < 0 ? words : words.slice(0, game))
-    if (isDataCommand(prefix[0])) return false
-    if (game >= 0 && isLauncher(prefix[0])) return true
-    if (game >= 0 && prefix.some(isLauncher)) uncertain = true
+    let prefix = inlineCommand(game < 0 ? words : words.slice(0, game))
+    // Each forwarding shell consumes its script and $0. Follow only an
+    // executable "$@" with unchanged arguments, never a printed argument.
+    while (prefix.length) {
+      if (isDataCommand(prefix[0])) return false
+      if (game >= 0 && isLauncher(prefix[0])) return true
+      const shell = shellScript(prefix)
+      if (!shell) {
+        if (prefix.some(mentionsLauncher)) uncertain = true
+        return false
+      }
 
-    // Saving sh -c 'exec ~/.dlo/run "$@"' -- %command% as the original
-    // would invoke DLO again. Check the script's executable, not data passed
-    // to setup commands such as echo.
-    const script = shellScript(prefix)
-    if (!script) {
-      // Unknown wrappers can also contain shell invocations. Avoid both
-      // capturing them as originals and treating data as our executable.
-      if (prefix.some((word) => word.split(/\s+/).some(isLauncher)))
-        uncertain = true
-      return false
+      let forward = false
+      let changedArgs = false
+      let dataOnly = true
+      for (const parts of shellClauses(shell.script)) {
+        const command = inlineCommand(parts)
+        if (isDataCommand(command[0])) continue
+        dataOnly = false
+        if (command[0] === "shift" || command[0] === "set") changedArgs = true
+        if (!changedArgs && /^(?:\$@|\$\{@\})$/.test(command[0])) {
+          forward = true
+          continue
+        }
+        const launcher = command.findIndex(isLauncher)
+        if (launcher < 0) {
+          if (command.some(mentionsLauncher)) uncertain = true
+          continue
+        }
+        const forwardsGame = command
+          .slice(launcher + 1)
+          .some(
+            (arg) =>
+              arg === "%command%" ||
+              (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
+          )
+        if (launcher === 0 && forwardsGame) return true
+        if (game >= 0 || forwardsGame) uncertain = true
+      }
+      if (dataOnly) return false
+      if (shell.argv0 && mentionsLauncher(shell.argv0)) uncertain = true
+      if (!forward) {
+        if (shell.args.some(mentionsLauncher)) uncertain = true
+        return false
+      }
+      prefix = inlineCommand(shell.args)
     }
-    return shellClauses(script).some((parts) => {
-      const command = inlineCommand(parts)
-      const launcher = command.findIndex(isLauncher)
-      if (launcher < 0 || isDataCommand(command[0])) return false
-      const forwardsGame = command
-        .slice(launcher + 1)
-        .some(
-          (arg) =>
-            arg === "%command%" ||
-            (game >= 0 && /^\$(?:[@*0-9]|\{(?:[@*]|\d+)\})$/.test(arg)),
-        )
-      if (launcher === 0 && forwardsGame) return true
-      // An unfamiliar wrapper or expansion may launch DLO. Do not capture
-      // its script as an original or claim ownership during dismount.
-      if (game >= 0 || forwardsGame) uncertain = true
-      return false
-    })
+    return false
   })
   return managed ? "managed" : uncertain ? "unknown" : "unmanaged"
 }
@@ -238,7 +262,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     return appId
   }
 
-  isLauncherReady() {
+  async isLauncherReady() {
     return this.backend.isLauncherReady()
   }
 
@@ -269,6 +293,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       attempted = true
       return command
     })
+    if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(appId)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
 
@@ -400,7 +425,7 @@ function updateAppLaunchOptions(
       queueMicrotask(() => registration?.unregister())
       resolve(confirmed)
     }
-    const timeout = setTimeout(() => finish(), 5000)
+    let timeout = setTimeout(() => finish(), 5000)
     try {
       registration = SteamClient.Apps.RegisterForAppDetails(
         appid,
@@ -422,6 +447,10 @@ function updateAppLaunchOptions(
               if (next === current) return finish(true)
               if (next !== undefined) {
                 expected = next
+                // Reading cached details and acknowledging the setter have
+                // independent deadlines, including during dismount.
+                clearTimeout(timeout)
+                timeout = setTimeout(() => finish(), 5000)
                 // Track only setters already issued to Steam, including
                 // manual and automatic Apply, Revert and startup recovery.
                 const pending = new Promise<void>((complete) => {
@@ -485,8 +514,8 @@ export async function applyProfileLaunchOptions(
   info: DloCommandInfo,
   getScopes: Record<string, boolean> | (() => Record<string, boolean>),
   restored?: RestoredAppLaunchOptions,
-): Promise<void> {
-  await updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
+): Promise<boolean> {
+  return updateAppLaunchOptions(appid, (current, isNonSteamApp) => {
     if (!launchOptionsLifecycle.active) return undefined
     const profile = typeof getProfile === "function" ? getProfile() : getProfile
     if (!profile) return undefined
@@ -498,14 +527,16 @@ export async function applyProfileLaunchOptions(
       profile.originalLaunchOptions === restored.originalLaunchOptions
     )
       return restored.managedLaunchOptions
-    if (profile.disableAutoManageLaunchOptions) return undefined
+    // Confirm an observed opt-out or external edit without issuing a setter.
+    // A timeout instead leaves the previous handoff available on next reload.
+    if (profile.disableAutoManageLaunchOptions) return current
     const scopes = typeof getScopes === "function" ? getScopes() : getScopes
-    if (!scopes[scopeId(isNonSteamApp)]) return undefined
+    if (!scopes[scopeId(isNonSteamApp)]) return current
     // Only recover the original value left by unload. Other edits still go
     // through the existing page-visit flow.
     return current === profile.originalLaunchOptions &&
       classifyCommand(current, info) === "unmanaged"
       ? info.COMMAND
-      : undefined
+      : current
   })
 }

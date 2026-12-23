@@ -508,6 +508,131 @@ function pauseNextRead(platform) {
   return gate
 }
 
+for (const source of [
+  "refresh",
+  "watcher",
+  "shared cache",
+  "cache only",
+  "unchanged",
+]) {
+  test(`a failed preflight replays queued edits only in the original library (${source})`, async (t) => {
+    const { settings, platform, events } =
+      source === "watcher" ? setup(t) : withoutWatcher(t)
+    platform.data = { launchOptions: [{ id: "original" }] }
+    const raw = structuredClone(platform.data)
+    const original = await settings.load()
+    const gate = pauseNextRead(platform)
+    const refresh = settings.load()
+    const preflight = pauseNextRead(platform)
+    settings.actions.setAppOriginalLaunchOptions("7", "s")
+    const failed = assert.rejects(settings.flush(), /preflight failed/)
+    settings.actions.setAppOriginalLaunchOptions("7", "st")
+    const unchanged = source === "unchanged" || source === "cache only"
+    const queued = unchanged
+      ? settings.flush()
+      : assert.rejects(settings.flush(), /changed externally/)
+    await settle()
+
+    if (!unchanged) {
+      platform.data = {
+        launchOptions: [{ id: "restored" }],
+        profiles: {
+          7: { state: { restored: true }, originalLaunchOptions: "RESTORED" },
+        },
+      }
+    }
+    if (source === "watcher") platform.changed()
+    gate.resolve(structuredClone(source === "refresh" ? platform.data : raw))
+    await refresh
+    if (source === "shared cache" || source === "cache only") {
+      settings.queryClient.setQueryData(["settings"], {
+        ...original,
+        ...platform.data,
+        launchOptions: [{ ...original.launchOptions[0], id: "restored" }],
+      })
+    }
+    preflight.reject(Error("preflight failed"))
+    await Promise.all([failed, queued])
+    await settle()
+    assert.deepEqual(events, unchanged ? ["save"] : [])
+    assert.equal(
+      platform.data.profiles[7].originalLaunchOptions,
+      unchanged ? "st" : "RESTORED",
+    )
+    assert.equal(
+      settings.store.state.launchOptions[0].id,
+      unchanged ? "original" : "restored",
+    )
+    assert.deepEqual(settings.persisted(), settings.store.state)
+    settings.actions.setAppOverrideCommand("7", "fresh")
+    await settings.flush()
+    assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+  })
+}
+
+test("a stale preflight result cannot override a newer observed refresh", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  const old = structuredClone(platform.data)
+  await settings.load()
+  const read = pauseNextRead(platform)
+  const refresh = settings.load()
+  const preflight = pauseNextRead(platform)
+  settings.actions.setAppOriginalLaunchOptions("7", "old")
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "restored" }] }
+  read.resolve(structuredClone(platform.data))
+  await refresh
+  preflight.resolve(old)
+  await failed
+  assert.deepEqual(events, [])
+  assert.equal(settings.store.state.launchOptions[0].id, "restored")
+})
+
+for (const source of ["watcher", "refresh"]) {
+  for (const when of ["before", "after"]) {
+    test(`a restore observed ${when} timeout survives a late settings write (${source})`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { settings, platform } =
+        source === "watcher" ? setup(t) : withoutWatcher(t)
+      await settings.load()
+      const gate = Promise.withResolvers()
+      const save = platform.saveSettings
+      platform.saveSettings = async (data) => {
+        platform.saveSettings = save
+        await gate.promise
+        await save.call(platform, data)
+        platform.changed?.()
+      }
+      settings.actions.setAppOriginalLaunchOptions("7", "stale")
+      const first = assert.rejects(
+        settings.flush(),
+        /timed out|changed externally/,
+      )
+      await settle()
+      const restore = () => {
+        platform.data = { launchOptions: [{ id: "restored" }] }
+        platform.changed?.()
+      }
+      if (when === "before") restore()
+      t.mock.timers.tick(5000)
+      await first
+      if (when === "after") {
+        restore()
+        if (source === "refresh") await settings.load()
+      }
+      await settle()
+      gate.resolve()
+      await settle()
+      assert.equal(platform.data.launchOptions[0].id, "restored")
+      assert.deepEqual(settings.store.state, platform.data)
+      settings.actions.setAppOverrideCommand("7", "fresh")
+      await settings.flush()
+      assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+    })
+  }
+}
+
 test("a same-turn edit cannot overwrite a refresh resolving to another library", async (t) => {
   const { settings, platform, events } = withoutWatcher(t)
   platform.data = { launchOptions: [{ id: "original" }] }
