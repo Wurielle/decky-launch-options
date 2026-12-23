@@ -729,16 +729,35 @@ for (const timedOut of [false, true]) {
   test(`fresh Decky bundles fence an old host write across reload (timeout=${timedOut})`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const stores = compile(new URL("../src/stores.ts", import.meta.url))
+    const factory = compile(
+      new URL("../src/core/create-core.ts", import.meta.url),
+    )
     const gate = Promise.withResolvers()
     let file = null
     const calls = []
     async function bundle(id) {
       // Load distinct module state and adapter objects. Only window and the
       // host's storage survive a real Decky reload.
+      const dependencies = {
+        "./settings-service.ts": await import(
+          `../src/core/settings-service.ts?bundle=${id}-${timedOut}`
+        ),
+        "./preferences-store.ts":
+          await import("../src/core/preferences-store.ts"),
+        "./launch-options-sync-service.ts": { createLaunchOptionsSyncService },
+      }
+      const core = {}
+      vm.runInNewContext(`(function(exports, require){${factory}\n})`)(
+        core,
+        (name) => dependencies[name],
+      )
       const modules = {
+        "./core/create-core": core,
         "./adapters/decky": {
-          storeAdapter: { autoManageScopes: [] },
+          launchOptionsLifecycle: { active: true },
+          storeAdapter: { autoManageScopes: [], capabilities: {} },
           platformAdapter: {
+            preferences: { load: () => ({}) },
             loadSettings: async () => structuredClone(file),
             async saveSettings(data) {
               calls.push(id)
@@ -746,13 +765,6 @@ for (const timedOut of [false, true]) {
               file = structuredClone(data)
             },
           },
-        },
-        "./core/settings-service": await import(
-          `../src/core/settings-service.ts?bundle=${id}-${timedOut}`
-        ),
-        "./core/preferences-store": { createPreferencesStore: () => ({}) },
-        "./core/launch-options-sync-service": {
-          createLaunchOptionsSyncService: () => ({}),
         },
         "./queries/preset-persistence": { createPresetPersistence: () => ({}) },
       }
