@@ -12,8 +12,20 @@ export interface PresetDiscovery {
   errors: string[]
 }
 
+type Resource = "discovery" | "catalog"
+const requestLimit = 4
 let activeRequests = 0
-const waiting: (() => void)[] = []
+let activeDiscovery = 0
+const waiting: { resource: Resource; start: () => void }[] = []
+
+// Keep one slot available for the interactive catalog even when a previous
+// game's discovery requests are still pending in the host.
+function canStart(resource: Resource) {
+  return (
+    activeRequests < requestLimit &&
+    (resource === "catalog" || activeDiscovery < requestLimit - 1)
+  )
+}
 
 // Decky's fetch bridge may finish after cancellation. Retain its slot until it
 // actually settles, but never parse or publish its stale result.
@@ -21,22 +33,24 @@ export async function fetchPresetResource(
   url: string,
   fetcher: PresetFetcher,
   signal: AbortSignal,
+  resource: Resource = "discovery",
 ) {
   signal.throwIfAborted()
   await new Promise<void>((resolve, reject) => {
     const start = () => {
       signal.removeEventListener("abort", abort)
       activeRequests++
+      if (resource === "discovery") activeDiscovery++
       resolve()
     }
     const abort = () => {
-      const index = waiting.indexOf(start)
+      const index = waiting.findIndex((entry) => entry.start === start)
       if (index !== -1) waiting.splice(index, 1)
       reject(signal.reason)
     }
-    if (activeRequests < 4) start()
+    if (canStart(resource)) start()
     else {
-      waiting.push(start)
+      waiting.push({ resource, start })
       signal.addEventListener("abort", abort, { once: true })
     }
   })
@@ -50,7 +64,9 @@ export async function fetchPresetResource(
     return response
   } finally {
     activeRequests--
-    waiting.shift()?.()
+    if (resource === "discovery") activeDiscovery--
+    const next = waiting.findIndex((entry) => canStart(entry.resource))
+    if (next !== -1) waiting.splice(next, 1)[0].start()
   }
 }
 

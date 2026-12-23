@@ -380,7 +380,10 @@ export function PresetDialog({
                 </>
               )}
             </div>
-            {hasMissing && (
+            {api.validationError && (
+              <StateMessage role="alert">{`${api.validationError} Resolve this before adding recipes or applying the preset.`}</StateMessage>
+            )}
+            {hasMissing && !api.validationError && (
               <div
                 style={{ display: "flex", flexDirection: "column", gap: 12 }}
               >

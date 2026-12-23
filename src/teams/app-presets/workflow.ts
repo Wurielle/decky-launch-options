@@ -147,12 +147,12 @@ function resolveReview(
     missing: preset.launchOptions,
     protectedOptions: [],
   }
-  let invalid = false
+  let validationError = ""
   try {
     // Validate the full known set, even when only a subset is installed.
     resolution = resolvePreset(preset, settings, previewOptions)
-  } catch {
-    invalid = true
+  } catch (error) {
+    validationError = describeError(error) || "Invalid preset."
     try {
       resolution = resolvePreset(preset, settings)
     } catch {
@@ -180,7 +180,7 @@ function resolveReview(
   return {
     resolution,
     previewOptions,
-    invalid,
+    validationError,
     missingRecipes,
     unavailableRecipeIds,
     items,
@@ -231,12 +231,12 @@ export function createPresetController(
       const {
         resolution,
         previewOptions,
-        invalid,
+        validationError,
         missingRecipes,
         unavailableRecipeIds,
         items,
       } = resolveReview(preset, settings, recipes)
-      const disabled = loading || invalid
+      const disabled = loading || !!validationError
       async function run(action: (signal: AbortSignal) => Promise<void>) {
         const { signal } = lifecycle
         if (disabled || busy || signal.aborted) return
@@ -257,6 +257,7 @@ export function createPresetController(
         missingRecipes,
         unavailableRecipeIds,
         disabled,
+        validationError,
         hasMissing: resolution.missing.length > 0,
         close() {
           cancel()

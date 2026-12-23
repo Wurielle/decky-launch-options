@@ -168,23 +168,27 @@ export default definePlugin(() => {
   ]).then(([restored]) => {
     handoffs = restored
   })
-  launchOptionsSyncService.deferApplyUntil(ready, (appid, current, scope) => {
-    const restored = handoffs?.[appid]
-    if (!restored || retiredHandoffs.has(appid)) return undefined
-    const profile = settingsService.persisted()?.profiles[appid]
-    if (
-      profile?.originalLaunchOptions !==
-      settingsService.store.state.profiles[appid]?.originalLaunchOptions
-    )
-      return null
-    return resumeRestoration(
-      restored,
-      current,
-      scope,
-      profile,
-      platformAdapter.cachedInfo,
-    )
-  })
+  launchOptionsSyncService.deferApplyUntil(
+    ready,
+    (appid, current, scope, explicit) => {
+      const restored = handoffs?.[appid]
+      if (!restored || retiredHandoffs.has(appid)) return undefined
+      const profile = settingsService.persisted()?.profiles[appid]
+      if (
+        profile?.originalLaunchOptions !==
+        settingsService.store.state.profiles[appid]?.originalLaunchOptions
+      )
+        return null
+      return resumeRestoration(
+        restored,
+        current,
+        scope,
+        profile,
+        platformAdapter.cachedInfo,
+        explicit,
+      )
+    },
+  )
 
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
@@ -220,9 +224,7 @@ export default definePlugin(() => {
       })
       menuPatches?.unpatch()
       routerHook.removePatch(...libraryAppPatchResult)
-      const settings = settingsService.isWritePending?.()
-        ? undefined
-        : settingsService.persisted()
+      const profiles = settingsService.restorableProfiles()
       const issued = settingsService.inFlightSettings?.()
       void presetPersistence.save()
       presetPersistence.stop()
@@ -241,7 +243,7 @@ export default definePlugin(() => {
         // its provenance through reload if an edit has since reached disk.
         for (const [appid, recovery] of launchOptionsSyncService.recoveries ??
           []) {
-          const profile = settings?.profiles[appid]
+          const profile = profiles?.[appid]
           if (
             !profile ||
             profile.disableAutoManageLaunchOptions ||
@@ -252,23 +254,22 @@ export default definePlugin(() => {
             continue
           restored[appid] = {
             ...recovery,
+            automaticRecovery: true,
             pendingOriginalLaunchOptions:
               issued?.profiles[appid]?.originalLaunchOptions ??
               profile.originalLaunchOptions,
           }
         }
         await Promise.allSettled(
-          Object.entries(settings?.profiles ?? {}).map(
-            async ([appid, profile]) => {
-              const result = await restoreAppLaunchOptions(
-                Number(appid),
-                profile,
-                info,
-                issued?.profiles[appid]?.originalLaunchOptions,
-              )
-              if (result) restored[appid] = result
-            },
-          ),
+          Object.entries(profiles ?? {}).map(async ([appid, profile]) => {
+            const result = await restoreAppLaunchOptions(
+              Number(appid),
+              profile,
+              info,
+              issued?.profiles[appid]?.originalLaunchOptions,
+            )
+            if (result) restored[appid] = result
+          }),
         )
         return restored
       })

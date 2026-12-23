@@ -136,7 +136,7 @@ export function BatchAddLaunchOptions({
                 <div role="list" aria-label="Launch options to add">
                   {launchOptions.map((launchOption, index) => (
                     <div
-                      key={launchOption.id}
+                      key={index}
                       role="listitem"
                       style={{
                         padding: "10px 0",
@@ -243,7 +243,7 @@ export function BatchAddLaunchOptions({
                 >
                   {environmentVariableMerges.map((merge, index) => (
                     <div
-                      key={merge.id}
+                      key={index}
                       role="listitem"
                       style={{
                         padding: "10px 0",

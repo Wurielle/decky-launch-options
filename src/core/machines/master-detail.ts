@@ -64,10 +64,14 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
 })
 
 export function connect({ state, context, send }: Service<MasterDetailSchema>) {
-  const items = context.get("items").map(({ id, name }) => ({
-    id,
-    title: name || "Unnamed",
-  }))
+  // Normally repaired on load. A host-supplied cache can bypass normalization.
+  const items = context
+    .get("items")
+    .filter(({ id }) => typeof id === "string" && id.length > 0)
+    .map(({ id, name }) => ({
+      id,
+      title: name || "Unnamed",
+    }))
   const selected = context.get("selectedId")
   const selectedId = items.some(({ id }) => id === selected) ? selected : null
   return {

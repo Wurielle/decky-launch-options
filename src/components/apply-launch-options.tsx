@@ -11,13 +11,23 @@ export function ApplyLaunchOptions(
 
   useEffect(() => {
     if (!appid) return
-    return platformAdapter.observeInfo(() => {
+    const id = String(appid)
+    const original = launchOptionsSyncService.watchOriginal(id)
+    let started = false
+    const stopMetadata = platformAdapter.observeInfo(() => {
+      started = true
       void launchOptionsSyncService
-        .autoApplyIfEligible(String(appid))
+        .autoApplyIfEligible(id, undefined, original.unchanged)
+        .finally(original.stop)
         .catch((error) => {
           console.error("DLO automatic apply failed", error)
         })
     })
+    return () => {
+      stopMetadata?.()
+      // Leaving a menu does not cancel an Apply already queued for the game.
+      if (!started) original.stop()
+    }
   }, [appid])
   return props.children
 }

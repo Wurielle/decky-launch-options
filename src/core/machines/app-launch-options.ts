@@ -114,7 +114,8 @@ type Schema = {
     | { type: "REQUEST_DELETE_GROUP"; group: string; targets?: LaunchOption[] }
     | { type: "REQUEST_DELETE_ALL_BACKUPS" }
     | ConfirmationEvent
-    | { type: "APPLY" | "RESET" | "BROWSE_OVERRIDE" }
+    | { type: "RESET" | "BROWSE_OVERRIDE" }
+    | { type: "APPLY"; snapshot: StoreAppSnapshot | null }
     | { type: "REVERT"; snapshot: StoreAppSnapshot | null; original: string }
     | { type: "FINISHED"; notification?: Notification }
     | { type: "ERROR"; notification: Notification }
@@ -518,7 +519,9 @@ function execute(params: Params<Schema>) {
   const { prop, context, send, event } = params
   const key = profileKey(params)
   const snapshot =
-    event.type === "REVERT" ? event.snapshot : context.get("snapshot")
+    event.type === "REVERT" || event.type === "APPLY"
+      ? event.snapshot
+      : context.get("snapshot")
   const settings = prop("settings")
   let active = true
   async function run(): Promise<Notification | undefined> {
@@ -544,6 +547,12 @@ function execute(params: Params<Schema>) {
       }
       return
     }
+    // A retained Apply callback must authorize only the command it displayed.
+    // Sync also rechecks the live command after waiting for queued operations.
+    if (event.type === "APPLY" && !isEqual(snapshot, context.get("snapshot")))
+      throw new Error(
+        "App launch options changed. Review them before applying.",
+      )
     if (!snapshot) return
     const sync = prop("sync")
     if (event.type === "APPLY") {
@@ -786,7 +795,7 @@ export function connect(service: Service<Schema>) {
       send({ type: "SET_OVERRIDE", value }),
     requestDeleteAllBackups: () => send({ type: "REQUEST_DELETE_ALL_BACKUPS" }),
     ...connectConfirmation(context.get("confirmationId"), send),
-    apply: () => send({ type: "APPLY" }),
+    apply: () => send({ type: "APPLY", snapshot }),
     revert: () =>
       send({ type: "REVERT", snapshot, original: view.originalLaunchOptions }),
     reset: () => send({ type: "RESET" }),

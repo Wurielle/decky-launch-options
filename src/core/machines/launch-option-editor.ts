@@ -12,7 +12,10 @@ import {
   connectConfirmation,
   matchesConfirmation,
 } from "./confirmation.ts"
-import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
+import {
+  createLaunchOptionActions,
+  createValueIdEdit,
+} from "../settings/launch-option-actions.ts"
 import {
   type LaunchOption,
   launchOptionFactory,
@@ -73,6 +76,7 @@ interface EditorSchema {
   refs: {
     submitted: { draft: LaunchOption; priorityInput: string | null } | null
     globalReview: Pending | null
+    valueIdEdit: ReturnType<typeof createValueIdEdit> | null
     mounted: boolean
   }
   context: {
@@ -98,6 +102,7 @@ interface EditorSchema {
     | {
         type:
           | "BLUR_PRIORITY"
+          | "BLUR_VALUE_ID"
           | "TOGGLE_ADVANCED"
           | "SUBMIT"
           | "REQUEST_DELETE"
@@ -125,6 +130,7 @@ interface EditorSchema {
       }
   action:
     | "change"
+    | "endValueIdEdit"
     | "toggleAdvanced"
     | "submit"
     | "request"
@@ -272,7 +278,7 @@ function change(
   field: keyof LaunchOption,
   value: LaunchOption[Field],
 ) {
-  const { context, prop } = editor
+  const { context, prop, refs } = editor
   const { data, siblings, options } = current(editor)
   if (!data || field === "id" || context.get("submitting")) return
   if (field === "priority" && !Number.isFinite(value)) return
@@ -287,11 +293,20 @@ function change(
       editor.refs.set("globalReview", null)
     context.set("draft", { ...data, [field]: value })
   } else {
+    let edit = refs.get("valueIdEdit")
+    if (field !== "valueId") edit = null
+    else {
+      const settings = prop("settings").store.state
+      if (!edit?.includes(settings)) edit = createValueIdEdit(settings)
+    }
+    refs.set("valueIdEdit", edit)
+    const source =
+      edit?.source.launchOptions.find((item) => item.id === data.id) ?? data
     const ids = siblings.map((item) => item.id)
     actions(editor, (saved) => {
       if (saved) prop("onUpdate")?.()
     }).updateLaunchOption(
-      data,
+      source,
       field,
       value,
       field === "enableGlobally"
@@ -301,6 +316,7 @@ function change(
       field === "enableGlobally" || field === "fallbackValue"
         ? launchOptionTargets(options, data.id)
         : undefined,
+      edit ?? undefined,
     )
   }
 }
@@ -350,7 +366,12 @@ const confirmation = {
 
 export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
-  refs: () => ({ submitted: null, globalReview: null, mounted: false }),
+  refs: () => ({
+    submitted: null,
+    globalReview: null,
+    valueIdEdit: null,
+    mounted: false,
+  }),
   context: ({ prop, bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     // Same-tick submits must see both the latest field edit and any in-flight save.
@@ -400,6 +421,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         ],
         PRIORITY_INPUT: { actions: ["change"] },
         BLUR_PRIORITY: { actions: ["change"] },
+        BLUR_VALUE_ID: { actions: ["endValueIdEdit"] },
         TOGGLE_ADVANCED: { actions: ["toggleAdvanced"] },
         SUBMIT: [
           {
@@ -545,6 +567,9 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
       },
     },
     actions: {
+      endValueIdEdit({ refs }) {
+        refs.set("valueIdEdit", null)
+      },
       toggleAdvanced({ context }) {
         context.set("showAdvanced", (value) => !value)
       },
@@ -828,6 +853,7 @@ export function connect(service: Service<EditorSchema>) {
     setPriorityInput: (value: string) =>
       send({ type: "PRIORITY_INPUT", value }),
     blurPriority: () => send({ type: "BLUR_PRIORITY" }),
+    blurValueId: () => send({ type: "BLUR_VALUE_ID" }),
     submit: () => send({ type: "SUBMIT" }),
     canEditValue: (id: string) =>
       hidePerValue &&

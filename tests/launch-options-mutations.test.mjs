@@ -7,6 +7,11 @@ import ts from "typescript"
 import { createSettingsService } from "../src/core/settings-service.ts"
 import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 import {
+  appLaunchOptionsMachine,
+  connect,
+} from "../src/core/machines/app-launch-options.ts"
+import { settle, startMachine } from "./machine-fixture.mjs"
+import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
@@ -1504,6 +1509,91 @@ test("scheduler query flags and HOME mentions cannot authorize destructive write
   await actions.autoApplyIfEligible("620")
   assert.equal(fixture.live, info.COMMAND)
 })
+
+test("grouped and split-quoted launcher references cannot become their own Original", async () => {
+  withApiOptions()
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  fixture.settings.profiles[620] = profile
+  const backups = []
+  fixture.platform.saveBackup = async (_, command) => backups.push(command)
+  for (const command of [
+    "(~/.dlo/run %command%)",
+    "prepare && (/home/deck/.dlo/run %command%)",
+    `bash -c 'exec "$HOME"/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec "\${HOME}"/.dlo/run "$@"' -- %command%`,
+    `"/home/deck"/.dlo/run %command%`,
+  ]) {
+    fixture.live = command
+    assert.equal((await request(getEvent, { appid: 620 })).managed, false)
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.ok, true)
+    assert.equal(result.managed, false)
+    await actions.autoApplyIfEligible("620")
+    await applyProfileLaunchOptions(
+      620,
+      { ...profile, originalLaunchOptions: command },
+      info,
+      { steam: true },
+    )
+    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(fixture.live, command)
+    assert.equal(
+      fixture.settings.profiles[620].originalLaunchOptions,
+      "--saved",
+    )
+  }
+  assert.deepEqual(backups, [])
+  assert.deepEqual(fixture.writes, [])
+})
+
+for (const shortcut of [false, true]) {
+  test(`setter-only acknowledgement restores the open page's Revert control (shortcut=${shortcut})`, async (t) => {
+    fixture.release()
+    fixture.nonSteam = shortcut
+    fixture.live = "--before"
+    fixture.prefs.launchOptionSort = "global-active"
+    fixture.prefs.autoManageByScope = { steam: false, "steam-non-steam": false }
+    const register = SteamClient.Apps.RegisterForAppDetails
+    let acknowledge
+    SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+      acknowledge = callback
+      return register(id, callback)
+    }
+    SteamClient.Apps.SetAppLaunchOptions = (_, value) => {
+      fixture.live = value
+      const reply = acknowledge
+      queueMicrotask(() =>
+        reply(
+          shortcut
+            ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: value }
+            : { strLaunchOptions: value },
+        ),
+      )
+    }
+    const notes = []
+    const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+      appId: "620",
+      settings: fixture.services.settingsService,
+      preferences: { state: fixture.prefs, subscribe: () => () => {} },
+      store: fixture.store,
+      platform: fixture.platform,
+      sync: actions,
+      onNotify: (note) => notes.push(note),
+    })
+    await settle()
+    assert.equal(api().showApply, true)
+    api().apply()
+    await settle()
+    assert.equal(notes.at(-1)?.tone, "success")
+    assert.equal(api().snapshot.isAuthoritative, true)
+    assert.equal(api().showRevert, true)
+    assert.equal(api().canManuallyChange, true)
+    api().revert()
+    await settle()
+    assert.equal(fixture.live, "--before")
+    assert.equal(api().showApply, true)
+  })
+}
 
 for (const landed of [true, false]) {
   test(`unacknowledged Apply refreshes the open subscriber (landed=${landed})`, async (t) => {

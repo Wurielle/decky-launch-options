@@ -232,6 +232,134 @@ test("browser and preset recovery use one raw catalog while filtering stays loca
   assert.equal(calls, 1)
 })
 
+const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+test("canceled discovery leaves a catalog slot without releasing pending host requests", async (t) => {
+  const client = new QueryClient()
+  const gate = Promise.withResolvers()
+  const catalogGate = Promise.withResolvers()
+  t.after(() => {
+    gate.resolve()
+    catalogGate.resolve()
+    client.clear()
+  })
+  let active = 0,
+    peak = 0,
+    downloads = 0,
+    parsed = 0
+  const fetcher = async (target) => {
+    active++
+    peak = Math.max(peak, active)
+    try {
+      if (target.includes("recipes.json")) {
+        downloads++
+        await catalogGate.promise
+        return response([recipe])
+      }
+      await gate.promise
+      return {
+        ok: true,
+        json: async () => {
+          parsed++
+          return []
+        },
+      }
+    } finally {
+      active--
+    }
+  }
+  const discovery = ["1", "2", "3", "4"].map((id) =>
+    client
+      .fetchQuery(presetQueries([source], id, fetcher, false)[0])
+      .catch(() => {}),
+  )
+  await tick()
+  await client.cancelQueries({ queryKey: ["app-presets"] })
+  await Promise.all(discovery)
+  const other = {
+    ...store,
+    github: { ...store.github, repository: "example/other" },
+  }
+  const cold = client.fetchQuery(browseRecipes(other, fetcher, ""))
+  const queued = client.fetchQuery(browseRecipes(store, fetcher, ""))
+  await tick()
+  assert.equal(downloads, 1)
+  assert.equal(active, 4)
+  catalogGate.resolve()
+  assert.equal((await cold)[0].id, recipe.id)
+  assert.equal((await queued)[0].id, recipe.id)
+  assert.equal(active, 3)
+  assert.equal(peak, 4)
+  gate.resolve()
+  await tick()
+  assert.equal(active, 0)
+  assert.equal(parsed, 0)
+})
+
+test("catalog timeout enables retry and discards a late host response", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const client = new QueryClient()
+  const late = Promise.withResolvers()
+  t.after(() => client.clear())
+  let calls = 0,
+    parsed = 0
+  const query = browseRecipes(
+    store,
+    async () => (++calls === 1 ? late.promise : response([recipe])),
+    "",
+  )
+  const pending = assert.rejects(
+    client.fetchQuery(query),
+    /timed out.*try again/i,
+  )
+  await tick()
+  t.mock.timers.tick(30_000)
+  await tick()
+  assert.equal(client.getQueryState(query.queryKey).fetchStatus, "idle")
+  await pending
+  const fresh = await client.fetchQuery(query)
+  assert.equal(fresh[0].id, recipe.id)
+  late.resolve({
+    ok: true,
+    json: async () => {
+      parsed++
+      return []
+    },
+  })
+  await tick()
+  assert.equal(parsed, 0)
+  assert.equal(client.getQueryData(query.queryKey), fresh)
+})
+
+test("queued catalogs time out without starting abandoned downloads or exceeding the host limit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const gate = Promise.withResolvers()
+  let calls = 0
+  const query = browseRecipes(
+    store,
+    async () => {
+      calls++
+      await gate.promise
+      return response([recipe])
+    },
+    "",
+  )
+  const request = () => query.queryFn({ signal: new AbortController().signal })
+  const pending = Array.from({ length: 5 }, () =>
+    assert.rejects(request(), /timed out/),
+  )
+  await tick()
+  assert.equal(calls, 4)
+  t.mock.timers.tick(15_000)
+  await Promise.all(pending)
+  const retry = request()
+  await tick()
+  assert.equal(calls, 4)
+  gate.resolve()
+  assert.equal((await retry)[0].id, recipe.id)
+  assert.equal(calls, 5)
+})
+
 async function dialog(t) {
   const { settings, store, events } = setup(t)
   await settings.load()
@@ -303,6 +431,7 @@ test("headless preset review locks out concurrent apply, saves the reviewed reci
     return true
   })
   assert.equal(api.hasMissing, true)
+  assert.equal(api.validationError, "")
   assert.equal(api.items[0].option.name, "Fast")
   const pending = api.review(api.missingRecipes[0])
   await connect(assert.fail).apply()
@@ -358,6 +487,7 @@ test("conflicting preview choices disable review and subset application before p
     ],
   })
   assert.equal(api.disabled, true)
+  assert.match(api.validationError, /Conflicting preset choices for speed/)
   await api.review(conflicting)
   await api.apply()
   assert.deepEqual(events, [])

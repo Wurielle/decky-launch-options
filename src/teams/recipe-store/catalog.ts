@@ -33,6 +33,23 @@ export function storeTab(stores: SavedStore[], requested?: string) {
   return stores[0] ? `store:${stores[0].url}` : "stores"
 }
 
+async function downloadCatalog(
+  url: string,
+  fetcher: PresetFetcher,
+  signal: AbortSignal,
+) {
+  const response = await fetchPresetResource(
+    `${url}?_=${Date.now()}`,
+    fetcher,
+    signal,
+    "catalog",
+  )
+  if (!response.ok) throw downloadHttpError(response.status, "recipes")
+  const recipes = await readRecipeCatalog(response)
+  signal.throwIfAborted()
+  return recipes
+}
+
 // One canonical cache entry for a catalog, whether discovered via the store
 // browser or a missing preset reference. Only the browser sorts the results.
 export function catalogQuery(store: GithubStore, fetcher: PresetFetcher) {
@@ -42,15 +59,31 @@ export function catalogQuery(store: GithubStore, fetcher: PresetFetcher) {
     staleTime: 60_000,
     retry: false,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const response = await fetchPresetResource(
-        `${url}?_=${Date.now()}`,
-        fetcher,
-        signal,
-      )
-      if (!response.ok) throw downloadHttpError(response.status, "recipes")
-      const recipes = await readRecipeCatalog(response)
       signal.throwIfAborted()
-      return recipes
+      // Bound the entire wait, including queued work. The bridge keeps its
+      // slot until settlement even after the query becomes retryable.
+      const request = new AbortController()
+      const cancel = () => request.abort(signal.reason)
+      signal.addEventListener("abort", cancel, { once: true })
+      const timer = setTimeout(() => {
+        request.abort(new Error("Recipe download timed out. Please try again."))
+      }, 15_000)
+      const aborted = new Promise<never>((_, reject) => {
+        request.signal.addEventListener(
+          "abort",
+          () => reject(request.signal.reason),
+          { once: true },
+        )
+      })
+      try {
+        return await Promise.race([
+          downloadCatalog(url, fetcher, request.signal),
+          aborted,
+        ])
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", cancel)
+      }
     },
   }
 }

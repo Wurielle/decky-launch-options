@@ -27,11 +27,18 @@ export const profileFactory = (profile: Partial<Profile> = {}): Profile => ({
   ...profile,
 })
 
+// An omitted recipe ID requests a new item. Keep malformed IDs invalid through
+// preview so the save can explain the error instead of overwriting a string ID.
+function recipeItemId(id: unknown) {
+  if (id === undefined) return uuid()
+  return typeof id === "string" ? id : ""
+}
+
 export const launchOptionFactory = (
   launchOption: Partial<LaunchOption> = {},
 ): LaunchOption => ({
   // Note: do not spread as launchOptions can be provided by third-party plugins
-  id: launchOption.id || uuid(),
+  id: recipeItemId(launchOption.id),
   name: launchOption.name || "",
   on: launchOption.on || "",
   off: launchOption.off || "",
@@ -50,7 +57,7 @@ export const launchOptionFactory = (
 export const environmentVariableMergeFactory = (
   environmentVariableMerge: Partial<EnvironmentVariableMerge> = {},
 ): EnvironmentVariableMerge => ({
-  id: environmentVariableMerge.id || uuid(),
+  id: recipeItemId(environmentVariableMerge.id),
   name: environmentVariableMerge.name || "",
   delimiter: environmentVariableMerge.delimiter ?? "",
 })

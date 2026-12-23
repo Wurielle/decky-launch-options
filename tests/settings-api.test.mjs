@@ -212,6 +212,34 @@ test("Get includes a selection confirmed before the Steam response", async (t) =
   )
 })
 
+test("Set reports the latest confirmed selection after a delayed Steam reply", async (t) => {
+  const { settings, platform, store, set, get } = await start(t)
+  platform.data.launchOptions.push(shared.launchOptionFactory({ id: "two" }))
+  store.command = "launcher"
+  const subscribe = store.subscribeApp
+  const delayed = Promise.withResolvers()
+  store.subscribeApp = (id, notify) => {
+    store.subscribeApp = subscribe
+    delayed.promise.then(() => subscribe(id, notify))
+    return () => {}
+  }
+  const setting = set()
+  const reading = get(1)
+  await settle()
+  assert.equal(platform.data.profiles[1].state.one, true)
+  settings.actions.setAppLaunchOptionState("1", "one", false)
+  settings.actions.setAppLaunchOptionState("1", "two", true)
+  await settings.flush()
+  delayed.resolve()
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.deepEqual(
+    result.launchOptions.map((item) => item.id),
+    ["two"],
+  )
+  assert.deepEqual(await reading, result)
+})
+
 for (const delay of ["metadata", "preflight", "queue"]) {
   test(`Set keeps an Original edited during ${delay}`, async (t) => {
     const { settings, adapters, platform, store, set } = await start(t)

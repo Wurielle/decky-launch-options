@@ -33,6 +33,25 @@ export function createLaunchOptionsSyncService(
     !!ownValue(preferences.state.autoManageByScope, snapshot.autoManageScopeId)
   const savedOriginal = (key: string) =>
     ownValue(settings.persisted()?.profiles, key)?.originalLaunchOptions ?? ""
+  // Start at page mount or API dispatch, before metadata or either queue.
+  // A cold request takes its baseline from the first confirmed load. An
+  // intervening edit stays significant even if it is subsequently undone.
+  function watchOriginal(appId: string) {
+    const key = store.toProfileKey(appId)
+    let original: string | undefined
+    let changed = false
+    const observe = () => {
+      if (!settings.persisted()) return
+      original ??= savedOriginal(key)
+      if (settings.actions.getAppOriginalLaunchOptions(key) !== original)
+        changed = true
+    }
+    observe()
+    return {
+      unchanged: () => !changed,
+      stop: settings.store.subscribe(observe),
+    }
+  }
   const optedOut = (key: string) =>
     settings.actions.getAppDisableAutoManageLaunchOptions(key)
   const eligible = (snapshot: StoreAppSnapshot) =>
@@ -60,6 +79,7 @@ export function createLaunchOptionsSyncService(
         key: string,
         current: string,
         scope: string,
+        explicit: boolean,
       ) => string | null | undefined)
     | undefined
   function afterRecovery<T>(
@@ -209,7 +229,12 @@ export function createLaunchOptionsSyncService(
       recoveries.delete(profileKey)
     const resume = () =>
       recoveries.get(profileKey)?.managedLaunchOptions ??
-      resumeCommand?.(profileKey, currentCommand, snapshot.autoManageScopeId)
+      resumeCommand?.(
+        profileKey,
+        currentCommand,
+        snapshot.autoManageScopeId,
+        !automatic,
+      )
     const resumed = original !== null ? resume() : undefined
     if (resumed === null) return "unconfirmed" as const
 
@@ -273,6 +298,7 @@ export function createLaunchOptionsSyncService(
         allowed() &&
         (!resumed ||
           (resume() === resumed &&
+            (automatic || savedOriginal(profileKey) === expectedOriginal) &&
             savedOriginal(profileKey) ===
               settings.actions.getAppOriginalLaunchOptions(profileKey))) &&
         (!recovering || savedOriginal(profileKey) === command) &&
@@ -396,6 +422,7 @@ export function createLaunchOptionsSyncService(
   return {
     isLauncherReady,
     recoveries,
+    watchOriginal,
     deferApplyUntil(ready: Promise<void>, resume?: typeof resumeCommand) {
       scheduled = ready
       resumeCommand = resume
@@ -413,10 +440,17 @@ export function createLaunchOptionsSyncService(
       appId: string,
       onObserved?: (command: string) => void,
       originalUnchanged?: () => boolean,
-    ) =>
-      afterRecovery(store.toProfileKey(appId), (original) =>
-        autoApplyIfEligible(appId, original, onObserved, originalUnchanged),
-      ),
+    ) => {
+      const watch = originalUnchanged ? undefined : watchOriginal(appId)
+      return afterRecovery(store.toProfileKey(appId), (original) =>
+        autoApplyIfEligible(
+          appId,
+          original,
+          onObserved,
+          originalUnchanged ?? watch?.unchanged,
+        ),
+      ).finally(watch?.stop)
+    },
     revertToOriginal: (
       snapshot: StoreAppSnapshot,
       original = settings.actions.getAppOriginalLaunchOptions(

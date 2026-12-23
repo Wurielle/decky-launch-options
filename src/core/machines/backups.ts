@@ -34,16 +34,11 @@ interface BackupsSchema {
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
     | { type: "RESTORE"; backupId: string; reviewed?: Backup }
-    | {
-        type: "RESTORE_FINISHED"
-        notification: Notification
-        restored: boolean
-      }
-    | { type: "LATE_RESTORE"; restoreId: number; notification: Notification }
+    | { type: "RESTORE_FINISHED"; restored: boolean }
+    | { type: "LATE_RESTORE"; restoreId: number }
     | { type: "COPY"; backupId: string; reviewed?: Backup }
     | { type: "REQUEST_DELETE"; backupId: string; reviewed?: Backup }
     | ConfirmationEvent
-    | { type: "NOTIFY"; notification: Notification }
   action:
     | "updateBackups"
     | "select"
@@ -51,7 +46,6 @@ interface BackupsSchema {
     | "restoreOrCopy"
     | "finishRestore"
     | "deleteBackup"
-    | "notify"
   effect: "observeBackups"
   guard: "hasBackup"
 }
@@ -113,7 +107,6 @@ export const backupsMachine = createMachine<BackupsSchema>({
       },
       { target: "ready", actions: ["updateBackups"] },
     ],
-    NOTIFY: { actions: ["notify"] },
   },
   states: {
     loading: {},
@@ -252,6 +245,9 @@ export const backupsMachine = createMachine<BackupsSchema>({
         if (!backup) return
         const { command } = backup
         const body = command || "(empty)"
+        // The plugin owns feedback even after the list closes. Only a live
+        // actor may dismiss its own modal, and never during another dialog.
+        const notify = prop("onNotify")
         if (event.type === "RESTORE") {
           const settings = prop("settings")
           const restoreId = context.get("restoreId") + 1
@@ -266,18 +262,12 @@ export const backupsMachine = createMachine<BackupsSchema>({
             async (recipe) => {
               try {
                 await settings.update(recipe)
-                send({
-                  type: "RESTORE_FINISHED",
-                  notification: success,
-                  restored: true,
-                })
               } catch (error) {
                 const restored = !!settings.committedSettings(error)
                 const late = settings.lateCommit(error)
-                send({
-                  type: "RESTORE_FINISHED",
-                  restored,
-                  notification: failure(
+                send({ type: "RESTORE_FINISHED", restored })
+                notify?.(
+                  failure(
                     restored
                       ? "Backup restored with a save warning"
                       : late
@@ -285,50 +275,47 @@ export const backupsMachine = createMachine<BackupsSchema>({
                         : "Restore failed",
                     error,
                   ),
-                })
-                if (late && (await late))
-                  send({
-                    type: "LATE_RESTORE",
-                    restoreId,
-                    notification: success,
-                  })
+                )
+                if (late && (await late)) {
+                  notify?.(success)
+                  send({ type: "LATE_RESTORE", restoreId })
+                }
+                return
               }
+              send({ type: "RESTORE_FINISHED", restored: true })
+              notify?.(success)
             },
           )
           actions.setAppOriginalLaunchOptions(prop("profileKey"), command)
           return
         }
-        send({
-          type: "NOTIFY",
-          notification: await copyCommand(
-            prop("platform"),
-            prop("capabilities"),
-            command,
-          ),
-        })
+        const result = await copyCommand(
+          prop("platform"),
+          prop("capabilities"),
+          command,
+        )
+        notify?.(result)
       },
       finishRestore({ prop, event }) {
         if (event.type !== "RESTORE_FINISHED" && event.type !== "LATE_RESTORE")
           return
-        prop("onNotify")?.(event.notification)
         if (event.type === "LATE_RESTORE" || event.restored)
           prop("onRestored")?.()
       },
-      async deleteBackup({ prop, context, send }) {
+      async deleteBackup({ prop, context }) {
         const row = context.get("pending")
-        if (!row || !isCurrent(prop("settings"), prop("profileKey"), row))
+        if (
+          !prop("capabilities").backups ||
+          !row ||
+          !isCurrent(prop("settings"), prop("profileKey"), row)
+        )
           return
+        const notify = prop("onNotify")
         try {
           await prop("settings").deleteBackup(prop("profileKey"), row.id)
         } catch (error) {
-          send({
-            type: "NOTIFY",
-            notification: failure("Delete failed", error),
-          })
+          notify?.(failure("Delete failed", error))
         }
-      },
-      notify({ prop, event }) {
-        if (event.type === "NOTIFY") prop("onNotify")?.(event.notification)
       },
     },
   },

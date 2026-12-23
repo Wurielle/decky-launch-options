@@ -1391,6 +1391,114 @@ for (const replay of [false, true]) {
   })
 }
 
+const renameOptions = [
+  { id: "a", valueId: "fsr2", on: "--a", enableGlobally: true },
+  { id: "c", valueId: "fsr2", on: "--c", fallbackValue: true },
+  {
+    id: "b",
+    valueId: "fsr",
+    on: "--b",
+    enableGlobally: true,
+    fallbackValue: true,
+  },
+]
+
+for (const path of ["typed", "pasted", "rollback"]) {
+  test(`a ${path} rename preserves both dropdown defaults after reload`, async (t) => {
+    const { api, settings, platform, notifications, find } = await editor(
+      t,
+      {},
+      renameOptions,
+    )
+    settings.actions.setAppLaunchOptionState("off", "c", false)
+    await settings.flush()
+    const gate = path === "rollback" ? holdNextSave(platform) : null
+    const field = api()
+    if (path !== "pasted") {
+      field.setField("valueId", "fsr")
+      await settle()
+      assert.equal(find("a").enableGlobally, false)
+      assert.equal(find("b").enableGlobally, true)
+      assert.equal(settings.actions.getAppLaunchOptionState("off", "b"), true)
+    }
+    field.setField("valueId", "fsr3")
+    field.blurValueId()
+    await settle()
+    if (gate) {
+      gate.reject(Error("failure during rename"))
+      await settle()
+      assert.match(notifications.at(-1).body, /failure during rename/)
+    }
+    await settings.flush()
+    await settings.load()
+    assert.equal(find("a").valueId, "fsr3")
+    assert.equal(find("c").valueId, "fsr3")
+    assert.equal(find("b").valueId, "fsr")
+    assert.equal(find("c").fallbackValue, true)
+    assert.equal(find("b").fallbackValue, true)
+    assert.deepEqual(
+      settings.actions
+        .getAppActiveGlobalLaunchOptions("fresh")
+        .map((item) => item.on),
+      ["--a", "--b"],
+    )
+    assert.deepEqual(
+      settings.actions.getAppActiveLocalLaunchOptions("fresh"),
+      [],
+    )
+    assert.deepEqual(platform.data.profiles.off.state, { a: false })
+    assert.equal(settings.actions.getAppLaunchOptionState("off", "b"), true)
+  })
+}
+
+for (const boundary of ["blur", "external edit"]) {
+  test(`a completed merge isn't undone by a later rename after ${boundary}`, async (t) => {
+    const { api, settings, find } = await editor(t, {}, renameOptions)
+    api().setField("valueId", "fsr")
+    await settle()
+    if (boundary === "blur") api().blurValueId()
+    else
+      settings.actions.updateLaunchOption(find("b"), "name", "External", false)
+    await settle()
+    api().setField("valueId", "fsr3")
+    await settle()
+    assert.equal(find("a").enableGlobally, false)
+    assert.equal(find("b").enableGlobally, true)
+    if (boundary === "external edit") assert.equal(find("b").name, "External")
+  })
+}
+
+test("moving the Off marker retains the old opt-out and the destination selection on retry", async (t) => {
+  const { settings, platform } = await editor(t, {}, [
+    { id: "a", valueId: "quality" },
+    { id: "b", valueId: "quality" },
+    { id: "c", valueId: "other" },
+  ])
+  const { actions } = settings
+  actions.setAppLaunchOptionState("off", "b", false)
+  actions.setAppLaunchOptionState("selected", "b", true)
+  await settings.flush()
+  assert.deepEqual(platform.data.profiles.off.state, { a: false })
+  const nested = nestedEditor(t, settings, "a")
+  const gate = holdNextSave(platform)
+  nested.api().setField("valueId", "other")
+  await settle()
+  assert.equal(actions.getAppLaunchOptionState("off", "c"), true)
+  assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+  gate.reject(Error("move failed"))
+  await settle()
+  assert.deepEqual(settings.store.state.profiles.off.state, { a: false })
+  assert.equal(nested.api().data.valueId, "quality")
+  nested.api().setField("valueId", "other")
+  await settle()
+  await settings.load()
+  assert.equal(actions.getAppLaunchOptionState("off", "c"), true)
+  assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+  assert.equal(actions.getAppLaunchOptionState("off", "a"), false)
+  assert.deepEqual(platform.data.profiles.selected.state, { b: true })
+  assert.equal(actions.getAppLaunchOptionState("fresh", "b"), true)
+})
+
 test("a failed merge restores both globals before a successful retry and reload", async (t) => {
   const { platform, api, settings, find } = await editor(t, {}, [
     { id: "b", valueId: "dest", enableGlobally: true },

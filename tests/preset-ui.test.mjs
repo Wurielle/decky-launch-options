@@ -776,7 +776,11 @@ test("missing options in an imported recipe offer reviewed re-import even when n
     type: PresetDialog,
     props: { preset, signal: new AbortController().signal, onClose: () => {} },
   })
-  assert.ok(button(tree, "Add Renderer recipe"))
+  assert.equal(button(tree, "Add Renderer recipe").props.disabled, false)
+  assert.equal(
+    tree.some((node) => node?.props?.role === "alert"),
+    false,
+  )
   const reader = tree.find((node) => node?.type === "ModalScrollContent")
   assert.equal(
     button(f.render(reader), "Add Renderer recipe"),
@@ -854,10 +858,23 @@ test("conflicting choices discovered in an unimported recipe cannot partially ap
   })
   const apply = button(tree, "Apply preset anyway")
   assert.equal(apply.props.disabled, true)
+  const add = button(tree, "Add Renderer recipe")
+  assert.equal(add.props.disabled, true)
+  const alert = tree.find((node) => node?.props?.role === "alert")
+  assert.match(alert?.props.children, /Conflicting preset choices for quality/)
+  assert.match(
+    alert.props.children,
+    /before adding recipes or applying the preset/,
+  )
   assert.equal(
-    tree.some((node) => node?.props?.role === "alert"),
+    tree.some(
+      (node) =>
+        typeof node === "string" &&
+        node.includes("Add their corresponding recipes"),
+    ),
     false,
   )
+  add.props.onClick()
   apply.props.onClick()
   await tick()
   assert.equal(f.writes.length, 0)

@@ -102,10 +102,16 @@ for (const [stem, page, collection] of [
       "a/b",
       "a%2Fb",
       "item-new",
+      "123",
+      123,
+      undefined,
       "汉字|?#",
       "__proto__",
     ]
-    platform.data[collection] = ids.map((id) => ({ id, name: id }))
+    platform.data[collection] = ids.map((id) => ({
+      id,
+      name: typeof id === "string" ? id : typeof id,
+    }))
     await settings.load()
     const render = manager(t, settings, stem, page)
     const { sidebar } = render()
@@ -123,7 +129,10 @@ for (const [stem, page, collection] of [
       sidebar.onPageRequested(item.route)
       await settle()
       assert.equal(render().sidebar.page, item.route)
-      assert.equal(item.content.props.children.props.id, item.title)
+      const expected = settings
+        .persisted()
+        [collection].find((entry) => entry.name === item.title)
+      assert.equal(item.content.props.children.props.id, expected.id)
     }
     sidebar.onPageRequested(create.route)
     await settle()

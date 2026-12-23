@@ -62,6 +62,40 @@ for (const existingB of [true, false]) {
   })
 }
 
+test("recipe membership changes transfer Off only when an original sibling survives", async (t) => {
+  const { api, platform, settings } = await review(
+    t,
+    [
+      { id: "a", valueId: "quality" },
+      { id: "b", valueId: "quality" },
+      { id: "c", valueId: "other" },
+      { id: "d", valueId: "size" },
+      { id: "e", valueId: "size" },
+    ],
+    [
+      { id: "a", valueId: "other" },
+      { id: "d", valueId: "renamed" },
+      { id: "e", valueId: "renamed" },
+    ],
+  )
+  const { actions } = settings
+  actions.setAppLaunchOptionState("off", "b", false)
+  actions.setAppLaunchOptionState("off", "e", false)
+  actions.setAppLaunchOptionState("both", "a", false)
+  actions.setAppLaunchOptionState("both", "c", false)
+  await settings.flush()
+  api().submit()
+  await settle()
+  assert.equal(api().state, "closed")
+  await settings.load()
+  assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+  assert.equal(actions.getAppLaunchOptionState("off", "c"), true)
+  assert.equal(actions.getAppLaunchOptionState("off", "d"), false)
+  assert.equal(actions.getAppLaunchOptionState("off", "e"), false)
+  assert.deepEqual(platform.data.profiles.both.state, { b: false, c: false })
+  assert.deepEqual(platform.data.profiles[profileKey].state, { b: true })
+})
+
 test("a moved global frees its old group but cannot displace the destination's retained selection", async (t) => {
   const { api, platform } = await review(
     t,

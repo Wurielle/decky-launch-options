@@ -263,6 +263,22 @@ test("only confirmation deletes the selected backup and refreshes the list", asy
   assert.deepEqual(api().backups, [empty])
 })
 
+test("revoking backup support retires a pending deletion without a host call", async (t) => {
+  const { api, store, platform } = await start(t)
+  let calls = 0
+  platform.deleteBackup = async () => calls++
+  api().requestDelete(first.id)
+  await settle()
+  assert.equal(api().state, "confirmingDelete")
+  store.capabilities.backups = false
+  api().confirm()
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.equal(api().pendingConfirmation, null)
+  assert.equal(calls, 0)
+  assert.deepEqual(api().backups, [first, empty])
+})
+
 test("cache changes retain a valid confirmation and dismiss a stale one", async (t) => {
   const { api, settings, platform, events, notifications } = await start(t)
   const { queryKey } = settings.backupsQuery(profileKey)
@@ -752,6 +768,81 @@ test("a restore confirmed after timeout completes once when the write lands", as
   assert.deepEqual(restored, [first.command])
   assert.equal(notifications.at(-1).tone, "success")
 })
+
+for (const [operation, method, title] of [
+  ["restore", "saveSettings", "Restore failed"],
+  ["copy", "copyToClipboard", "Copy failed"],
+  ["requestDelete", "deleteBackup", "Delete failed"],
+]) {
+  test(`${operation} still reports a host failure once after closing the list`, async (t) => {
+    const { api, actor, platform, notifications, restored } = await start(t)
+    const gate = Promise.withResolvers()
+    let calls = 0
+    platform[method] = () => {
+      calls++
+      return gate.promise
+    }
+    api()[operation](first.id)
+    await settle()
+    if (operation === "requestDelete") {
+      api().confirm()
+      await settle()
+    }
+    assert.equal(calls, 1)
+    actor.stop()
+    gate.reject(Error("offline"))
+    await settle()
+    assert.deepEqual(
+      notifications.map((n) => [n.tone, n.title]),
+      [["error", title]],
+    )
+    assert.deepEqual(restored, [])
+  })
+}
+
+for (const closed of [true, false]) {
+  test(`late Restore notifies without closing a newer confirmation (closed=${closed})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { api, actor, settings, platform, store, notifications, restored } =
+      await start(t)
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings.bind(platform)
+    platform.saveSettings = async (data) => {
+      await gate.promise
+      await save(data)
+    }
+    api().restore(first.id)
+    await settle()
+    t.mock.timers.tick(5000)
+    await settle()
+    if (closed) actor.stop()
+    const current = closed
+      ? startMachine(t, backupsMachine, connect, {
+          settings,
+          platform,
+          profileKey,
+          capabilities: store.capabilities,
+          onRestored: () => restored.push("replacement"),
+        }).api
+      : api
+    await settle()
+    current().requestDelete(empty.id)
+    await settle()
+    assert.equal(current().state, "confirmingDelete")
+    gate.resolve()
+    await settle()
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      first.command,
+    )
+    assert.deepEqual(
+      notifications.map((n) => n.title),
+      ["Backup restore unconfirmed", "Backup restored"],
+    )
+    assert.deepEqual(restored, [])
+    assert.equal(current().pendingConfirmation.backupId, empty.id)
+  })
+}
 
 test("a same-turn Restore cannot run ahead of the delete observer", async (t) => {
   const { api, restored, events } = await start(t)

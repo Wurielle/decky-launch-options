@@ -50,6 +50,24 @@ for (const reset of [true, false]) {
   })
 }
 
+test("a cold automatic request uses the first confirmed load while startup is pending", async (t) => {
+  const { settings, sync, platform, events, store } = setup(t)
+  const gate = Promise.withResolvers()
+  sync.deferApplyUntil(gate.promise)
+  store.command = ""
+  const applying = sync.autoApplyIfEligible(appId)
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--typed")
+  await settings.flush()
+  gate.resolve()
+  assert.equal(await applying, "unconfirmed")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--typed",
+  )
+  assert.deepEqual(events, ["save"])
+})
+
 test("an original edited while startup holds Apply survives queue release", async (t) => {
   const { settings, sync, platform, events } = setup(t)
   await settings.load()
