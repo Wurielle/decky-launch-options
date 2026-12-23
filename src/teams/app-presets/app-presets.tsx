@@ -618,7 +618,11 @@ export function PresetDialog({
               disabled={loading || busy || invalidPreset}
               onClick={() =>
                 void run(async () => {
-                  const outcome = await applyAppPreset(preset, previewOptions)
+                  const outcome = await applyAppPreset(
+                    preset,
+                    previewOptions,
+                    resolution,
+                  )
                   if (controller.current.signal.aborted) return
                   onClose()
                   onNotify({

@@ -2,6 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { produce } from "immer"
 import { sourceModule } from "./source-module.mjs"
+import { setup, profileKey, appId } from "./core-fixture.mjs"
+import { startMachine, settle } from "./machine-fixture.mjs"
+import {
+  appLaunchOptionsMachine,
+  connect,
+} from "../src/core/machines/app-launch-options.ts"
 
 const utils = await sourceModule("src/core/utils/settings.ts")
 const { createProfileActions } = await import(
@@ -12,6 +18,55 @@ const { createProfileActions } = await import(
 const { getLaunchOptionState } = await import(utils)
 const { launchOptionFactory, profileFactory } =
   await import("../src/core/shared.ts")
+
+test("preset Off commands count and sort as active only after explicit selection", async (t) => {
+  const fixture = setup(t)
+  const { settings, platform, preferences } = fixture
+  platform.data.launchOptions = [
+    { id: "ordinary", name: "Z", off: "--ordinary" },
+    {
+      id: "preset",
+      name: "A",
+      on: "--on",
+      off: "--off",
+      requireExplicitSelection: true,
+    },
+  ]
+  platform.data.profiles = { other: { state: { preset: false } } }
+  await settings.load()
+  preferences.setState((draft) => {
+    draft.launchOptionSort = "local-active"
+  })
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  const active = (key) =>
+    settings.actions.getAppActiveLocalLaunchOptions(key).map((item) => item.id)
+  const check = (selected) => {
+    assert.equal(api().tabCounts.local, selected ? 2 : 1)
+    assert.deepEqual(
+      active(profileKey),
+      selected ? ["ordinary", "preset"] : ["ordinary"],
+    )
+    assert.equal(
+      api().localItems[0].launchOption.id,
+      selected ? "preset" : "ordinary",
+    )
+    assert.deepEqual(active("other"), ["ordinary", "preset"])
+  }
+  check(false)
+  for (const value of [true, false]) {
+    api().toggleOption("preset", value)
+    await settle()
+    assert.equal(settings.persisted().profiles[profileKey].state.preset, value)
+    check(true)
+  }
+  api().resetSelection()
+  await settle()
+  check(false)
+})
 
 test("resetting an app restores inherited selections without changing its settings or another app", () => {
   const settings = {

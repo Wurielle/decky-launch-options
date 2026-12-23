@@ -1,3 +1,4 @@
+import { isEqual } from "es-toolkit"
 import { launchOptionFactory, profileFactory } from "../../core/shared"
 import { parseRecipes } from "../recipe-store/recipes"
 import type { LaunchOption, Recipe, Settings } from "../../core/shared"
@@ -259,12 +260,14 @@ export function applyPreset(
   preset: AppPreset,
   previews: LaunchOption[] = [],
   profileKey = preset.appid,
+  reviewed?: ReturnType<typeof resolvePreset>,
 ) {
-  const { selected, missing, protectedOptions } = resolvePreset(
-    preset,
-    settings,
-    previews,
-  )
+  const current = resolvePreset(preset, settings, previews)
+  // A rollback can restore a missing choice, lift global protection, or
+  // replace a command under the same ID. Require review before any mutation.
+  if (reviewed && !isEqual(current, reviewed))
+    throw new Error("Launch options changed. Review the preset again.")
+  const { selected, missing, protectedOptions } = current
   const skipped: PresetSkip[] = [
     ...missing,
     ...protectedOptions

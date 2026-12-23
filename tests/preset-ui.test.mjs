@@ -1603,6 +1603,21 @@ test("global-protected preset choices explain skips without reimport and only ef
       ),
       false,
     )
+    // A rollback can lift protection before the rendered button is replaced.
+    f.settings = structuredClone(before)
+    f.settings.launchOptions[0].enableGlobally = false
+    button(tree, "Apply preset").props.onClick()
+    await tick()
+    assert.equal(modal.closed, false)
+    assert.equal(f.writes.length, 0)
+    assert.equal(f.notifications.length, 0)
+    assert.ok(
+      f
+        .render(modal.element)
+        .includes("Launch options changed. Review the preset again."),
+    )
+    f.settings = before
+    tree = f.render(modal.element)
     button(tree, "Apply preset").props.onClick()
     await tick()
     assert.equal(modal.closed, true)

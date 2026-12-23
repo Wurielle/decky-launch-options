@@ -2,7 +2,7 @@ import { original } from "immer"
 import type { StoreAdapter } from "../../core/adapters"
 import { createLaunchOptionActions } from "../../core/settings/launch-option-actions"
 import type { EnvironmentVariableMerge, LaunchOption } from "../../core/shared"
-import { applyPreset, getGlobalPreference } from "./model"
+import { applyPreset, getGlobalPreference, resolvePreset } from "./model"
 import type { AppPreset } from "./model"
 import type { SettingsService } from "../../core/settings-service"
 
@@ -60,14 +60,19 @@ export function createPresetActions(
     applyAppPreset: async (
       preset: AppPreset,
       previews: LaunchOption[] = [],
+      reviewed?: ReturnType<typeof resolvePreset>,
     ) => {
       let result!: ReturnType<typeof applyPreset>
       await update((draft) => {
+        // A caller without a dialog approves the initial selection. Keep the
+        // plain snapshot across replays, never a revoked Immer draft.
+        reviewed ??= resolvePreset(preset, original(draft)!, previews)
         result = applyPreset(
           draft,
           preset,
           previews,
           store.toProfileKey(preset.appid),
+          reviewed,
         )
       })
       return result

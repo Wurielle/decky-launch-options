@@ -5,6 +5,7 @@ import { test } from "node:test"
 import { parseRecipes } from "../src/teams/recipe-store/recipes.ts"
 import { sourceModule } from "./source-module.mjs"
 import { launchOptionFactory } from "../src/core/shared.ts"
+import { setup } from "./core-fixture.mjs"
 
 const store = {
   url: "https://example.test/store.json",
@@ -24,6 +25,71 @@ const presetData = {
 }
 const model = () =>
   sourceModule("src/teams/app-presets/model.ts").then((url) => import(url))
+
+for (const change of ["missing", "protected", "command"]) {
+  test(`preset replay rejects a changed ${change} choice and allows fresh review`, async (t) => {
+    const { createPresetActions } = await import(
+      await sourceModule("src/teams/app-presets/actions.ts")
+    )
+    const { parsePreset, resolvePreset } = await model()
+    const preset = parsePreset(
+      {
+        ...presetData,
+        launchOptions: [
+          ...presetData.launchOptions,
+          { recipeId: "renderer", launchOptionId: "b" },
+        ],
+      },
+      "handheld.json",
+      store,
+      "42",
+    )
+    const { settings, platform, store: adapter, events } = setup(t)
+    const key = adapter.toProfileKey("42")
+    platform.data.launchOptions = [
+      { id: "install", on: "--install" },
+      { id: "b", valueId: "quality", on: "--b" },
+      { id: "c", valueId: "quality", on: "--c" },
+    ]
+    platform.data.profiles = { [key]: { state: { c: true } } }
+    const original = await settings.load()
+    const actions = createPresetActions(settings.update, adapter)
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings
+    platform.saveSettings = () => {
+      platform.saveSettings = save
+      return gate.promise
+    }
+    const predecessor = assert.rejects(
+      settings.update((draft) => {
+        if (change === "missing") draft.launchOptions.splice(1, 1)
+        if (change === "protected") draft.launchOptions[2].enableGlobally = true
+        if (change === "command") draft.launchOptions[1].on = "--preview"
+      }),
+      /edit failed/,
+    )
+    const review = resolvePreset(preset, settings.store.state)
+    const pending = assert.rejects(actions.applyAppPreset(preset), /review/i)
+    if (change !== "command")
+      assert.deepEqual(settings.store.state.profiles[key].state, {
+        c: true,
+        install: true,
+      })
+    gate.reject(Error("edit failed"))
+    await Promise.all([predecessor, pending])
+    assert.deepEqual(settings.persisted(), original)
+    // A previously rendered Apply button must also fail after the rollback.
+    await assert.rejects(actions.applyAppPreset(preset, [], review), /review/i)
+    assert.deepEqual(events, [])
+    const current = resolvePreset(preset, settings.store.state)
+    const result = await actions.applyAppPreset(preset, [], current)
+    assert.equal(result.selected, 2)
+    assert.deepEqual(platform.data.profiles[key].state, {
+      install: true,
+      b: true,
+    })
+  })
+}
 
 test("preset author and optional notes survive parsing while malformed metadata is rejected", async () => {
   const { parsePreset } = await model()

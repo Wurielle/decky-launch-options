@@ -65,8 +65,15 @@ export function createProfileActions(
         appProfile.state[launchOptionId] = value
       })
     },
-    getAppLaunchOptionState: (appid: string, launchOptionId: string) => {
-      return getLaunchOptionState(getSettings(), appid, launchOptionId)
+    getAppLaunchOptionState: (
+      appid: string,
+      launchOptionId: string,
+      check?: "explicitlyOff",
+    ) => {
+      const settings = getSettings()
+      if (check === "explicitlyOff")
+        return settings.profiles[appid]?.state?.[launchOptionId] === false
+      return getLaunchOptionState(settings, appid, launchOptionId)
     },
     setAppValueIdState: (
       appid: string,
@@ -124,6 +131,7 @@ export function createProfileActions(
           return getLaunchOptionState(settings, appid, item.id) && !!item.on
         }
         const state = appProfile?.state?.[item.id]
+        if (item.requireExplicitSelection && state === undefined) return false
         const isActive = state !== undefined ? state : false
         return isActive ? !!item.on : !!item.off
       })

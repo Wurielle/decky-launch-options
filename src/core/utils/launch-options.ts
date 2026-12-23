@@ -3,6 +3,12 @@ import type { LaunchOptionSort } from "../adapters/index.ts"
 
 export type LaunchOptionScope = "local" | "global"
 
+type GetAppLaunchOptionState = (
+  appid: string,
+  launchOptionId: string,
+  check?: "explicitlyOff",
+) => boolean
+
 export interface HierarchicalLaunchOption {
   launchOption: LaunchOption
   displayName: string
@@ -35,18 +41,22 @@ function compareLaunchOptionsAlphabetically(
 function isLaunchOptionActive(
   item: LaunchOption,
   appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
 ): boolean {
-  const isActive = getAppLaunchOptionState(appid, item.id)
-  // The launcher ignores Off commands for unselected dropdown values.
-  return isActive ? !!item.on : !item.valueId && !!item.off
+  if (getAppLaunchOptionState(appid, item.id)) return !!item.on
+  if (item.valueId || !item.off) return false
+  // An unchecked preset can mean either explicitly Off or never selected.
+  return (
+    !item.requireExplicitSelection ||
+    getAppLaunchOptionState(appid, item.id, "explicitlyOff")
+  )
 }
 
 function sortLaunchOptions(
   options: LaunchOption[],
   sortMode: LaunchOptionSort,
   appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
   sortActive: boolean = sortMode.endsWith("-active"),
 ): LaunchOption[] {
   return [...options].sort((a, b) => {
@@ -65,7 +75,7 @@ function sortHierarchicalLaunchOptions(
   items: HierarchicalLaunchOption[],
   sortMode: LaunchOptionSort,
   appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
 ): HierarchicalLaunchOption[] {
   if (!sortMode.endsWith("-active")) return items
 
@@ -147,7 +157,7 @@ export function toHierarchicalLaunchOptions(
   useHierarchy: boolean,
   sortMode: LaunchOptionSort,
   appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
 ): HierarchicalLaunchOption[] {
   if (!useHierarchy) {
     return sortLaunchOptions(
@@ -245,7 +255,7 @@ function buildHierarchy(options: LaunchOption[]): HierarchicalLaunchOption[] {
 export function countActiveLaunchOptions(
   launchOptions: LaunchOption[],
   appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  getAppLaunchOptionState: GetAppLaunchOptionState,
   filter?: (item: LaunchOption) => boolean,
 ): number {
   const filtered = filter ? launchOptions.filter(filter) : launchOptions
