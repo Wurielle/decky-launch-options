@@ -16,8 +16,16 @@ function text(node) {
   return [node.children].flat().filter(Boolean).map(text).join("")
 }
 
+// The store also has a Reset button that clears the app's option selection.
+function commandButtons(rows) {
+  return rows.filter(
+    (row) =>
+      row.type === "button" && row.label !== "Reset launch options selection",
+  )
+}
+
 function command(rows, action, ...lines) {
-  const buttons = rows.filter((row) => row.type === "button")
+  const buttons = commandButtons(rows)
   assert.deepEqual(
     buttons.map((button) => button.children),
     [action],
@@ -73,7 +81,7 @@ test("Advanced opt-out unlocks only Portal's Revert and can be turned off after 
   const optOut = (page) =>
     toggle(page(), 'Disable "Auto-manage Launch Options" for this app')
   const disabled = (page, action) =>
-    page().find((row) => row.children === action).disabled
+    commandButtons(page()).find((row) => row.children === action).disabled
 
   await step(() => automate(true))
   assert.equal(disabled(p, "Revert"), true)
