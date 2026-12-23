@@ -1,0 +1,40 @@
+# Two-game regression suite
+
+Run from the repository root with Node 24, the installed pnpm dependencies and Python 3. The full suite also uses Git, Bash and `python3` on PATH. On Windows, put Git Bash on PATH and set `$env:PYTHONUTF8 = "1"` for the changelog fixtures. The focused run accepts `PYTHON` as a Python executable path.
+
+```sh
+pnpm test
+pnpm test:e2e
+```
+
+The first command includes the second suite. Both are local. Neither connects to a Deck, changes Steam options or starts a game. The two-game tests drive the production app, recipe, backup and editor machines with in-memory Steam fields and persistence. They pass serialized settings to the existing Python launcher in a child process that only resolves the command and environment. The [device run](steam-deck.md) separately checks the installed build, controller, real Steam writes, launcher and title menus.
+
+## What to check after a change
+
+| Area                              | Automated coverage                                                                                                                                                                                                                                                                                 |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-game choices                  | `handheld.test.mjs` applies Portal's original, restores a backup, reimports a recipe, corrects Quick Select twice and renames a dropdown across another game's save. Checks both commands, sensor order, Revert, Reset and opt-out.                                                                |
+| Moving options and restoring data | `recovery.test.mjs` checks inherited and explicit choices after detaching a disabled value by hand or import. A separate rejected write and failed verification must preserve an observed restore through the next edit.                                                                           |
+| Presets on with-store             | `preset.test.mjs` recovers a missing local fixture, applies it, deselects and reapplies, then reimports. Only Portal should receive the preset.                                                                                                                                                    |
+| Steam lifecycle and API           | Parent suites `adapters`, `launch-options-lifecycle`, `launch-options-mutations`, `launch-sync-guards` and `settings-api` cover wrapper detection, VDF readiness, delayed replies, dismount, opt-outs, Original and API ordering.                                                                  |
+| Persistence                       | `core-services`, `settings-recovery`, `settings-normalization`, `backup-persistence` and `backups` cover stale writes, external restores, read-only recovery, late replies, deletion order and history feedback.                                                                                   |
+| Editing and imports               | Parent machine, editor, navigation, provider, manager and profile suites cover confirmation identity, failed-save replay, draft retention, capability gating, counts, reserved keys, global scope and stale menus. With-store also runs its catalog, preset, cache, cancellation and reset suites. |
+
+The [deferred cases](deferred.md) are separate review probes. A passing automated run does not close them.
+
+## Check actual launches
+
+For each managed launch in the [run sheet](steam-deck.md), wait for a responsive menu. Before the next launch, confirm the timestamp is from this launch and append just the relevant fields to a private file on the Deck. Start with a new file for each run. Keep logs, screenshots and snapshots outside the checkout.
+
+```sh
+grep -E '^Timestamp:|^AppID:|^DLO_QA_|^[0-9]+: -novid$' "$HOME/.dlo/debug.log" >> "$HOME/handheld-launches.txt"
+```
+
+Run the verifier where the checkout and filtered file are available. Supply the actual stages in launch order. For the main run use the first command. The second covers a separate preset launch from the corrected profile followed by Hollow Knight.
+
+```sh
+node tests/e2e/verify-log.mjs ~/handheld-launches.txt setup control corrected renamed independent
+node tests/e2e/verify-log.mjs ~/preset-launches.txt preset independent
+```
+
+Every stage requires one increasing timestamp, the correct AppID, exact QA markers and the expected count of intro flags. The verifier rejects extra QA variables, lost choices and duplicated arguments. It cannot prove the game responded or the controller worked. Record menu and exit results separately. The environment markers do not change actual graphics quality or FPS.

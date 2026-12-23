@@ -1,0 +1,61 @@
+{
+  "name": "QA Handheld",
+  "launchOptions": [
+    {
+      "id": "skip",
+      "name": "QA Skip intro",
+      "on": "%command% -novid"
+    },
+    {
+      "id": "overlay",
+      "name": "QA Overlay",
+      "on": "DLO_QA_OVERLAY=on %command%",
+      "off": "DLO_QA_OVERLAY=off %command%",
+      "group": "QA Handheld"
+    },
+    {
+      "id": "default",
+      "name": "QA Quality",
+      "valueId": "qa-quality",
+      "valueName": "Default",
+      "fallbackValue": true,
+      "on": "DLO_QA_QUALITY=default %command%"
+    },
+    {
+      "id": "low",
+      "name": "QA Quality",
+      "valueId": "qa-quality",
+      "valueName": "Low",
+      "on": "DLO_QA_QUALITY=low %command%"
+    },
+    {
+      "id": "60",
+      "name": "QA FPS",
+      "valueId": "qa-fps",
+      "valueName": "60",
+      "enableGlobally": true,
+      "on": "DLO_QA_RATE=60 %command%"
+    },
+    {
+      "id": "cpu",
+      "name": "QA Sensors CPU",
+      "group": "QA Handheld",
+      "priority": 0,
+      "on": "DLO_QA_SENSORS=cpu %command%"
+    },
+    {
+      "id": "gpu",
+      "name": "QA Sensors GPU",
+      "group": "QA Handheld",
+      "priority": 10,
+      "on": "DLO_QA_SENSORS=gpu %command%"
+    }
+  ],
+  "environmentVariableMerges": [
+    {
+      "id": "sensors",
+      "name": "DLO_QA_SENSORS",
+      "delimiter": ","
+    }
+  ]
+}
