@@ -6,7 +6,11 @@ import {
   launchOptionEditorMachine,
 } from "../src/core/machines/launch-option-editor.ts"
 import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
-import { setup, profileKey } from "./core-fixture.mjs"
+import {
+  connect as connectRecipe,
+  recipeImportMachine,
+} from "../src/core/machines/recipe-import.ts"
+import { setup, appId, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 
 async function editor(
@@ -1396,6 +1400,119 @@ const splitOptions = [
   { id: "b", valueId: "quality", on: "--b", enableGlobally: true },
 ]
 
+for (const write of ["auto-apply", "another app", "same app"]) {
+  test(`a shared rename survives an unrelated profile write (${write})`, async (t) => {
+    const { api, settings, sync, find, notifications } = await editor(t, {}, [
+      ...splitOptions,
+      { id: "x", on: "--x" },
+    ])
+    const { actions } = settings
+    actions.setAppLaunchOptionState("off", "a", false)
+    await settings.flush()
+    api().setField("valueId", "")
+    await settle()
+    assert.deepEqual(settings.store.state.profiles.off.state, {
+      a: false,
+      b: false,
+    })
+    const key = write === "same app" ? "off" : "another"
+    if (write === "auto-apply") await sync.autoApplyIfEligible(appId)
+    else actions.setAppLaunchOptionState(key, "x", true)
+    await settings.flush()
+    api().setField("valueId", "n")
+    api().setField("valueId", "new")
+    api().blurValueId()
+    await settle()
+    await settings.flush()
+    await settings.load()
+    assert.equal(find("a").valueId, "new")
+    assert.equal(find("b").valueId, "new")
+    assert.equal(actions.getAppLaunchOptionState("fresh", "a"), false)
+    assert.equal(actions.getAppLaunchOptionState("fresh", "b"), true)
+    assert.deepEqual(
+      settings.store.state.profiles.off.state,
+      write === "same app" ? { a: false, x: true } : { a: false },
+    )
+    if (write === "auto-apply")
+      assert.equal(actions.getAppOriginalLaunchOptions(profileKey), "--custom")
+    else assert.equal(actions.getAppLaunchOptionState(key, "x"), true)
+    assert.deepEqual(notifications, [])
+  })
+}
+
+test("a conflicting profile choice interrupts a shared rename", async (t) => {
+  const { api, settings, notifications } = await editor(t, {}, splitOptions)
+  api().setField("valueId", "")
+  await settle()
+  settings.actions.setAppLaunchOptionState("another", "b", false)
+  await settings.flush()
+  const before = settings.persisted()
+  api().setField("valueId", "new")
+  await settle()
+  assert.match(notifications.at(-1)?.body ?? "", /dropdown changed/i)
+  await settings.load()
+  assert.deepEqual(settings.store.state, before)
+})
+
+for (const method of ["edit", "import"]) {
+  for (const split of [false, true]) {
+    for (const global of [true, false]) {
+      test(`${method} keeps destination choices on a ${split ? "two-step" : "direct"} move (${global ? "global" : "implicit"})`, async (t) => {
+        const { settings, find } = await editor(t, {}, [
+          ...splitOptions,
+          { id: "c", valueId: "dest", enableGlobally: global },
+          { id: "d", valueId: "dest" },
+        ])
+        const { actions } = settings
+        for (const key of ["inherited", "explicit", "disabled"])
+          actions.setAppLaunchOptionState(key, "b", false)
+        actions.setAppLaunchOptionState("explicit", "d", true)
+        actions.setAppLaunchOptionState("disabled", "c", false)
+        await settings.flush()
+        const child = nestedEditor(t, settings, "b")
+        async function move(valueId) {
+          if (method === "edit") {
+            child.api().setField("valueId", valueId)
+            child.api().blurValueId()
+          } else {
+            const review = startMachine(t, recipeImportMachine, connectRecipe, {
+              settings,
+              initialRecipe: [{ id: "b", valueId, on: "--b" }],
+            })
+            review.api().submit()
+          }
+          await settle()
+          await settings.flush()
+          await settings.load()
+        }
+        if (split) {
+          await move("")
+          assert.deepEqual(settings.store.state.profiles.inherited.state, {
+            a: false,
+            b: false,
+          })
+        }
+        await move("dest")
+        assert.equal(find("b").valueId, "dest")
+        assert.equal(actions.getAppLaunchOptionState("inherited", "c"), true)
+        assert.equal(actions.getAppLaunchOptionState("explicit", "d"), true)
+        assert.equal(actions.getAppLaunchOptionState("disabled", "c"), false)
+        for (const key of ["inherited", "explicit", "disabled"]) {
+          assert.equal(actions.getAppLaunchOptionState(key, "a"), false)
+          assert.equal(actions.getAppLaunchOptionState(key, "b"), false)
+          if (global)
+            assert.equal(settings.store.state.profiles[key].state.b, undefined)
+        }
+        if (!global) {
+          await move("")
+          assert.equal(actions.getAppLaunchOptionState("explicit", "b"), false)
+          assert.equal(actions.getAppLaunchOptionState("explicit", "d"), true)
+        }
+      })
+    }
+  }
+}
+
 for (const nested of [false, true]) {
   test(`global confirmation after a ${nested ? "nested" : "direct"} split affects only the approved toggle`, async (t) => {
     const { api, settings, platform, find } = await editor(
@@ -1478,7 +1595,7 @@ test("standalone confirmation cannot clear a dropdown restored by a failed split
 })
 
 for (const marker of ["global", "sibling", "round trip"]) {
-  test(`detaching a global preserves Off on both controls (${marker})`, async (t) => {
+  test(`detaching a global preserves opt-outs (${marker})`, async (t) => {
     const a = {
       id: "a",
       on: "--a",
@@ -1503,14 +1620,23 @@ for (const marker of ["global", "sibling", "round trip"]) {
       child.api().setField("valueId", "quality")
       child.api().blurValueId()
       await settle()
+      // Only the standalone toggle was off. The existing implicit choice
+      // must stay active both during the merge and after detaching again.
+      assert.equal(actions.getAppLaunchOptionState("off", "b"), true)
     }
     child.api().setField("valueId", "")
     child.api().blurValueId()
     await settle()
     await settings.load()
-    assert.deepEqual(platform.data.profiles.off.state, { a: false, b: false })
+    assert.deepEqual(platform.data.profiles.off.state, {
+      a: false,
+      b: marker === "round trip",
+    })
     assert.equal(actions.getAppLaunchOptionState("off", "a"), false)
-    assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+    assert.equal(
+      actions.getAppLaunchOptionState("off", "b"),
+      marker === "round trip",
+    )
     assert.deepEqual(actions.getAppActiveGlobalLaunchOptions("off"), [])
     assert.equal(actions.getAppLaunchOptionState("fresh", "a"), true)
   })
