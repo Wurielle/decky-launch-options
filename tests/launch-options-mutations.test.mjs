@@ -1067,6 +1067,83 @@ test("Set reports the live edit seen by the page before a stale setter acknowled
   assert.deepEqual(result, await request(getEvent, { appid: 620 }))
 })
 
+async function openManagedPage(t) {
+  fixture.release()
+  fixture.prefs.autoManageByScope = { steam: false, "steam-non-steam": false }
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "--important",
+  }
+  fixture.live = info.COMMAND
+  await fixture.services.settingsService.load()
+  const snapshots = []
+  t.after(
+    fixture.store.subscribeApp("620", (snapshot) => snapshots.push(snapshot)),
+  )
+  await settle()
+  return snapshots
+}
+
+test("Revert keeps Original when the page sees a new wrapper before a stale setter acknowledgement", async (t) => {
+  const register = SteamClient.Apps.RegisterForAppDetails
+  let page, setter
+  SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+    page ??= callback
+    setter = callback
+    return register(id, callback)
+  }
+  const snapshots = await openManagedPage(t)
+  const wrapper = `mangohud ${info.COMMAND}`
+  SteamClient.Apps.SetAppLaunchOptions = (_, value) => {
+    const acknowledge = setter
+    fixture.live = value
+    queueMicrotask(() => {
+      fixture.live = wrapper
+      page({ strLaunchOptions: fixture.live })
+      acknowledge({ strLaunchOptions: value })
+    })
+  }
+  await assert.rejects(actions.revertToOriginal(snapshots.at(-1)), /verified/)
+  assert.equal(snapshots.at(-1).currentCommand, wrapper)
+  assert.equal(fixture.live, wrapper)
+  assert.equal(
+    fixture.settings.profiles[620].originalLaunchOptions,
+    "--important",
+  )
+  assert.equal(fixture.saves, 0)
+})
+
+for (const result of [
+  "scope changed",
+  "unavailable",
+  "unverified shortcut",
+  "confirmed",
+]) {
+  test(`Revert checks the field after acknowledgement (${result})`, async (t) => {
+    fixture.nonSteam = result === "unverified shortcut"
+    const snapshots = await openManagedPage(t)
+    const write = SteamClient.Apps.SetAppLaunchOptions
+    SteamClient.Apps.SetAppLaunchOptions = (id, command) => {
+      write(id, command)
+      queueMicrotask(() => {
+        if (result === "scope changed") fixture.nonSteam = true
+        if (result === "unavailable") fixture.unknownApps.add(id)
+        // The fallback still displays the target text without verifying it.
+        if (result === "unverified shortcut") fixture.shortcutRead = null
+      })
+    }
+    const reverted = actions.revertToOriginal(snapshots.at(-1))
+    if (result === "confirmed") assert.equal(await reverted, "--important")
+    else await assert.rejects(reverted, /verified/)
+    assert.deepEqual(fixture.writes, ["--important"])
+    assert.equal(
+      fixture.settings.profiles[620].originalLaunchOptions,
+      result === "confirmed" ? "" : "--important",
+    )
+    assert.equal(fixture.saves, result === "confirmed" ? 1 : 0)
+  })
+}
+
 test("Set reports partial success when post-write verification is unavailable", async () => {
   withApiOptions()
   fixture.live = "--before"
@@ -1572,6 +1649,9 @@ test("unresolved launcher references cannot become their own Original", async ()
     "bash -c 'exec ~/.dlo/run %command%>/tmp/dlo.log 2>&1'",
     "bash -c 'set -- %command%; exec ~/.dlo/run \"$@\"'",
     "bash -c 'args=(%command%); exec ~/.dlo/run \"${args[@]}\"'",
+    'bash -c \'cmd=(~/.dlo/run "$@"); exec "${cmd[@]}"\' -- %command%',
+    'bash -c \'DLO=~/.dlo/run; exec "${DLO:?}" "$@"\' -- %command%',
+    'bash -c \'exec "${DLO:-$HOME/.dlo/run}" "$@"\' -- %command%',
     'bash -c \'DLO=~/.dlo/run; exec "$DLO" "$@"\' -- %command%',
     'bash -c \'DLO="/home/deck/.dlo/run"; exec "${DLO}" "$@"\' -- %command%',
     'DLO=~/.dlo/run; "$DLO" %command%',
@@ -1654,6 +1734,8 @@ for (const shortcut of [false, true]) {
     assert.equal(api().canManuallyChange, true)
     api().revert()
     await settle()
+    assert.equal(notes.at(-1)?.title, "App launch options reverted")
+    assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "")
     assert.equal(fixture.live, "--before")
     assert.equal(api().showApply, true)
   })
