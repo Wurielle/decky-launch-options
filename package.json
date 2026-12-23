@@ -9,7 +9,8 @@
     "format": "prettier --write src",
     "format:check": "prettier --check src",
     "watch": "rollup -c -w",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.mjs tests/e2e/*.test.mjs",
+    "test:e2e": "node --experimental-strip-types --test tests/e2e/*.test.mjs"
   },
   "repository": {
     "type": "git",
