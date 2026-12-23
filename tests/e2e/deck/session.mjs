@@ -473,6 +473,39 @@ export async function exercise(bundle, rpc) {
     assert(equal(await files(), [marker]), "Deleted only selected backup")
     menuList.Close()
     await check("Single deletion cancellation, disk refusal and retry")
+
+    // Applying the same command twice creates identical labels. Compare the
+    // timestamped file IDs so deleting the wrong copy cannot pass this check.
+    const backupIds = async () =>
+      (await rpc("get_original_launch_options_backups", portal)).map(
+        (row) => row.id,
+      )
+    const [older] = await backupIds()
+    await open(portal)
+    await click("Revert")
+    await wait(
+      () => fields[portal] === marker && button("Apply"),
+      "Revert before repeat capture",
+    )
+    await capture(portal, marker)
+    const duplicates = await show([marker, marker])
+    const [newer, second] = await backupIds()
+    assert(
+      newer && older && newer !== older && second === older,
+      "Distinct history entries",
+    )
+    await choose("Delete", 1, true)
+    await confirm(true)
+    await wait(() => rows().length === 1, "Delete older duplicate")
+    duplicates.Close()
+    await restart()
+    ;(await show([marker])).Close()
+    assert(equal(await backupIds(), [newer]), "Newer duplicate survived reload")
+    assert(equal(await files(hollow), [other]), "Other history unchanged")
+    await check(
+      "Identical backup commands retain the correct file after deleting the older row",
+    )
+
     await open(portal)
     const clear = async (ok) => {
       await choose("Delete all")

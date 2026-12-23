@@ -5,6 +5,8 @@ import { beforeEach, test } from "node:test"
 import ts from "typescript"
 import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 import { createSettingsService } from "../src/core/settings-service.ts"
+import { resolveGame } from "./e2e/fixture.mjs"
+import { portal } from "./e2e/launches.mjs"
 
 const compile = (file) =>
   ts.transpileModule(readFileSync(file, "utf8"), {
@@ -37,9 +39,10 @@ beforeEach(() => {
 })
 
 // Execute the real entry point and Steam helpers in a fresh bundle context on
-// every reload, sharing only the same browser window and live Steam shortcut.
+// every reload, sharing only the same browser window and live Steam field.
 function mount({
   service,
+  shortcut = true,
   settingsReady = Promise.resolve(settings),
   infoReady = Promise.resolve(info),
   shellReady = Promise.resolve(true),
@@ -55,6 +58,10 @@ function mount({
 } = {}) {
   let saved
   let delivering
+  const details = () =>
+    shortcut
+      ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: current }
+      : { strLaunchOptions: current }
   const platformAdapter = {
     observeInfo(notify) {
       let active = true
@@ -81,10 +88,7 @@ function mount({
           ;(deferDetails ?? queueMicrotask)(() => {
             if (listeners.has(callback)) {
               delivering = callback
-              callback({
-                strShortcutExe: "/bin/game",
-                strShortcutLaunchOptions: current,
-              })
+              callback(details())
             }
           })
           return {
@@ -100,10 +104,7 @@ function mount({
             current = value
             queueMicrotask(() => {
               for (const callback of setterOnly ? [setter] : listeners)
-                callback({
-                  strShortcutExe: "/bin/game",
-                  strShortcutLaunchOptions: current,
-                })
+                callback(details())
             })
           }
           if (heldWrites) heldWrites.push(publish)
@@ -383,9 +384,9 @@ const enabled = () => ({
   state: { autoManageByScope: { "steam-non-steam": true } },
 })
 
-async function snapshot(plugin) {
+async function snapshot(plugin, appid = "1") {
   const result = Promise.withResolvers()
-  const stop = plugin.storeAdapter.subscribeApp("1", (value) => {
+  const stop = plugin.storeAdapter.subscribeApp(appid, (value) => {
     if (value.status !== "loading") result.resolve(value)
   })
   return result.promise.finally(stop)
@@ -835,6 +836,89 @@ function sharedFile(original, disabled = false) {
   }
 }
 
+function visitLibraryPage(plugin, appid) {
+  let cleanup
+  const modules = {
+    react: { useEffect: (effect) => (cleanup = effect()) },
+    "@decky/ui": { useParams: () => ({ appid }) },
+    "../adapters/decky": { platformAdapter: plugin.platformAdapter },
+    "../stores": { launchOptionsSyncService: plugin.sync },
+  }
+  const page = {}
+  const source = compile(
+    new URL("../src/components/apply-launch-options.tsx", import.meta.url),
+  )
+  vm.runInNewContext(`(function(exports, require){${source}\n})`, {
+    console,
+  })(page, (name) => modules[name])
+  page.ApplyLaunchOptions({})
+  return cleanup
+}
+
+test("A Steam Properties edit survives plugin reload, Portal's next library visit and Revert", async () => {
+  const old = "DLO_QA_ORIG=old %command%"
+  const replacement = 'DLO_QA_ORIG="new value" %command%'
+  current = old
+  let file = {
+    profiles: {},
+    launchOptions: [{ id: "skip", name: "Skip intro", on: "%command% -novid" }],
+  }
+  const platform = {
+    loadSettings: async () => structuredClone(file),
+    saveSettings: async (data) => {
+      file = structuredClone(data)
+    },
+    saveBackup: async () => {},
+  }
+  const preferences = { state: { autoManageByScope: { steam: true } } }
+  const start = () =>
+    mount({
+      shortcut: false,
+      preferences,
+      service: createSettingsService(platform),
+    })
+  const first = start()
+  const leave = visitLibraryPage(first, portal)
+  await flush()
+  assert.equal(current, info.COMMAND)
+  assert.equal(file.profiles[portal].originalLaunchOptions, old)
+  first.settingsService.actions.setAppLaunchOptionState(portal, "skip", true)
+  await first.settingsService.flush()
+  leave()
+
+  // The player replaces the whole launcher in Steam, outside DLO.
+  current = replacement
+  first.onDismount()
+  await restoredWithinTurn()
+  const next = start()
+  await flush()
+  const install = { appid: Number(portal), value: info.COMMAND }
+  assert.deepEqual(writes, [install])
+  assert.equal(current, replacement)
+  assert.equal(file.profiles[portal].originalLaunchOptions, old)
+
+  const close = visitLibraryPage(next, portal)
+  await flush()
+  close()
+  assert.deepEqual(writes, [install, install])
+  assert.equal(current, info.COMMAND)
+  assert.equal(file.profiles[portal].originalLaunchOptions, replacement)
+  assert.deepEqual(resolveGame(file, portal), [
+    ["/fixture/game", "-novid"],
+    { DLO_QA_ORIG: "new value" },
+  ])
+  preferences.state.autoManageByScope.steam = false
+  await next.sync.revertToOriginal(await snapshot(next, portal))
+  assert.equal(current, replacement)
+  next.onDismount()
+  await restoredWithinTurn()
+  assert.deepEqual(writes, [
+    install,
+    install,
+    { appid: Number(portal), value: replacement },
+  ])
+})
+
 for (const delay of ["metadata", "readiness"]) {
   test(`a cold page preserves Original edited before startup ${delay} resolves`, async () => {
     current = ""
@@ -859,21 +943,7 @@ for (const delay of ["metadata", "readiness"]) {
       infoReady: delay === "metadata" ? gate.promise : Promise.resolve(info),
       shellReady: delay === "readiness" ? gate.promise : Promise.resolve(true),
     })
-    let cleanup
-    const modules = {
-      react: { useEffect: (effect) => (cleanup = effect()) },
-      "@decky/ui": { useParams: () => ({ appid: "1" }) },
-      "../adapters/decky": { platformAdapter: plugin.platformAdapter },
-      "../stores": { launchOptionsSyncService: plugin.sync },
-    }
-    const page = {}
-    const source = compile(
-      new URL("../src/components/apply-launch-options.tsx", import.meta.url),
-    )
-    vm.runInNewContext(`(function(exports, require){${source}\n})`, {
-      console,
-    })(page, (name) => modules[name])
-    page.ApplyLaunchOptions({})
+    const cleanup = visitLibraryPage(plugin, "1")
     await flush()
     assert.equal(service.persisted(), undefined)
     opening.resolve()
