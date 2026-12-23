@@ -4,6 +4,32 @@ import { onlineManager } from "@tanstack/query-core"
 import { createSettingsService } from "../src/core/settings-service.ts"
 import { setup, appId, profileKey } from "./core-fixture.mjs"
 
+test("independent cores use their own settings, preferences and live host lifecycle", async (t) => {
+  let active = true
+  const first = setup(t, { isActive: () => active })
+  const second = setup(t)
+  await Promise.all([first.settings.load(), second.settings.load()])
+  first.preferences.setState((draft) => {
+    draft.autoManageByScope.games = false
+  })
+  assert.equal(second.preferences.state.autoManageByScope.games, true)
+  await first.sync.autoApplyIfEligible(appId)
+  assert.equal(first.store.command, "--custom")
+  first.preferences.setState((draft) => {
+    draft.autoManageByScope.games = true
+  })
+  active = false
+  await first.sync.autoApplyIfEligible(appId)
+  await second.sync.autoApplyIfEligible(appId)
+  assert.equal(first.store.command, "--custom")
+  assert.equal(first.settings.persisted().profiles[profileKey], undefined)
+  assert.equal(second.store.command, "launcher")
+  assert.equal(
+    second.settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+})
+
 test("offline settings, profile writes and backup reads use local I/O", async (t) => {
   const { settings, platform } = setup(t)
   const previous = onlineManager.isOnline()
@@ -1325,12 +1351,10 @@ test(
 )
 
 test("subscriber failures cannot interrupt other views or change save outcomes", async (t) => {
-  const { platform, events } = setup(t)
   const reports = []
-  const settings = createSettingsService(platform, undefined, {
+  const { platform, events, settings } = setup(t, {
     onSubscriberError: (error) => reports.push(error.message),
   })
-  t.after(() => settings.dispose())
   await settings.load()
   const observed = []
   const fail = () => {

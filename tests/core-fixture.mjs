@@ -1,13 +1,11 @@
 import assert from "node:assert/strict"
 
-import { createSettingsService } from "../src/core/settings-service.ts"
-import { createPreferencesStore } from "../src/core/preferences-store.ts"
-import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
+import { createLaunchOptionsCore } from "../src/core/create-core.ts"
 
 export const appId = "game-one"
 export const profileKey = "library:game-one"
 
-export function setup(t) {
+export function setup(t, options = {}) {
   const events = []
   const platform = {
     data: { envVariableMerges: [] },
@@ -109,9 +107,7 @@ export function setup(t) {
       this.command = command
     },
   }
-  const preferences = createPreferencesStore(platform, store.autoManageScopes)
-  const settings = createSettingsService(platform)
-  t.after(() => settings.dispose())
-  const sync = createLaunchOptionsSyncService(store, settings, preferences)
-  return { platform, store, settings, preferences, sync, events }
+  const core = createLaunchOptionsCore({ ...options, platform, store })
+  t.after(() => core.settings.dispose())
+  return { ...core, events }
 }

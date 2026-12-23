@@ -121,13 +121,15 @@ class CommittedSaveError extends Error {
   }
 }
 
+export interface SettingsServiceOptions {
+  fence?: SettingsWriteFence
+  onSubscriberError?: (error: unknown) => void
+}
+
 export function createSettingsService(
   platform: PlatformAdapter,
   queryClient = new QueryClient(),
-  options: {
-    fence?: SettingsWriteFence
-    onSubscriberError?: (error: unknown) => void
-  } = {},
+  options: SettingsServiceOptions = {},
 ) {
   const fence: SettingsWriteFence = options.fence ?? fences.get(platform) ?? {}
   fences.set(platform, fence)
