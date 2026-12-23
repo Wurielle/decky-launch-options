@@ -111,7 +111,7 @@ export async function journey(t) {
       onNotify,
       ...props,
     }).api
-  const importRecipe = async (data = handheld, props = {}) => {
+  const reviewRecipe = (data, props = {}) => {
     const { api } = startMachine(t, recipeImportMachine, review, {
       settings,
       initialRecipe: data,
@@ -119,6 +119,10 @@ export async function journey(t) {
       ...props,
     })
     assert.equal(api().canSubmit, true)
+    return api
+  }
+  const importRecipe = async (data = handheld, props = {}) => {
+    const api = reviewRecipe(data, props)
     await step(() => api().submit())
     assert.equal(api().state, "closed")
   }
@@ -210,6 +214,7 @@ export async function journey(t) {
     verify,
     setupGames,
     prepare,
+    reviewRecipe,
     importRecipe,
     automate,
   }

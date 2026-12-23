@@ -9,6 +9,15 @@ pnpm test:e2e
 
 The first command includes the second suite. Both run locally without connecting to a Deck, changing Steam options or starting a game. The two-game tests drive the production app, recipe, backup and editor machines with in-memory Steam fields and persistence. The Python launcher resolves the command and environment. One override test also starts a temporary marker script with the current Node executable after checking the exact executable, arguments and environment. The [device run](steam-deck.md) separately checks the installed build, real Steam writes, launcher and title menus.
 
+## Cross-game and recovery checks
+
+- `workflows.test.mjs` checks that updating a global recipe preserves Portal's opt-out, deleting a selected value restores the current fallback, and removing the last MangoHud merge rule lets priority win until reimport.
+- `shortcut.test.mjs` checks companion changes before and after manual Apply on Chrome with automation disabled. It also restores a previous Flatpak command from history, reopens the page, resolves arguments and verifies Revert.
+- `tests/launch-options-lifecycle.test.mjs` checks a Steam Properties edit across reload, Portal's next library visit and Revert. Run it with `pnpm test` or invoke that file directly with Node's test runner.
+- On with-store, `store.test.mjs` checks the two Reset actions on a preset, offline reuse of a cached universal preset on another game and deletion of a custom store while keeping imported choices.
+
+Run `node --test tests/e2e/missing-override.mjs` separately to check launcher fallback. The test intercepts both execution attempts and expects the second to use Steam's original executable and complete argument list. It currently fails because the launcher retries the missing override. Neither executable starts. Keep this check separate from the passing suite until the launcher is fixed.
+
 ## Advanced tab
 
 Run just these checks with `node --experimental-strip-types --test tests/e2e/advanced-*.test.mjs`. They use simulated Steam fields, Decky controls, file picker and clipboard. Use [the Advanced tab checklist](steam-deck.md#advanced-tab-checks) to verify native behavior.
@@ -30,7 +39,7 @@ The runner mounts the installed frontend in a detached Steam React tree using De
 
 Steam launch fields, preferences, clipboard, picker responses, notification delivery and menu presentation are isolated. Use the manual run for native picker, clipboard, real Steam writes and game launches. The automated run does not take over the controller.
 
-- The first run covers the normal workflows plus denied settings writes during Restore and denied deletions with readable history. It verifies error feedback, retries, restored commands and the second game's files.
+- The first run covers the normal workflows plus denied settings writes during Restore and denied deletions with readable history. It saves the same command twice, deletes the older entry and checks the surviving file identity after reopening. It verifies error feedback, retries, restored commands and the second game's files.
 - The second run requires honest failure reporting for unreadable history and a refused backup write during Apply. It exits unsuccessfully if Show silently displays an empty list, Delete all claims success while files remain, or Apply silently skips a backup. A passing first run alone does not establish that these cases work.
 
 ## What to check after a change
