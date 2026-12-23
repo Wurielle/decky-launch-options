@@ -17,6 +17,22 @@ Run just these checks with `node --experimental-strip-types --test tests/e2e/adv
 - `advanced-override.test.mjs` checks manual entry, quoted arguments, Browse cancellation and selection, saved paths, disabling and clearing, executable replacement and isolation between games.
 - `advanced-backups.test.mjs` checks empty history, capture, copy, restore and modal closure. It cancels and confirms both deletion actions and verifies the other game's history survives.
 
+### Advanced on Steam Deck
+
+Run both commands as the Deck user from the checkout, with Node 24, Python 3, Steam Gaming Mode, Decky and local Steam CEF debugging on port 8080. The installed standard build under `~/homebrew/plugins/Launch Options` must be trusted and retain its Rollup component names. These checks use the installed files, so confirm the build revision before testing.
+
+```sh
+node tests/e2e/deck/advanced.mjs
+node tests/e2e/deck/advanced.mjs --faults
+```
+
+The runner mounts the installed frontend in a detached Steam React tree using Decky controls. It drives tab and menu callbacks, opens the backup list, and calls the installed Python handlers in fresh processes with a private temporary home. It compares actual backup files with the UI across reloads. The override test runs the installed launcher with a guarded `/usr/bin/printf` command. The runner removes its temporary library on exit.
+
+Steam launch fields, preferences, clipboard, picker responses, notification delivery and menu presentation are isolated. Use the manual run for native picker, clipboard, real Steam writes and game launches. The automated run does not take over the controller.
+
+- The first run covers the normal workflows plus denied settings writes during Restore and denied deletions with readable history. It verifies error feedback, retries, restored commands and the second game's files.
+- The second run requires honest failure reporting for unreadable history and a refused backup write during Apply. It exits unsuccessfully if Show silently displays an empty list, Delete all claims success while files remain, or Apply silently skips a backup. A passing first run alone does not establish that these cases work.
+
 ## What to check after a change
 
 - `shortcut.test.mjs` uses the real Steam adapter with simulated callbacks and a synthetic high-bit app ID. Check that Steam-only automation ignores Google Chrome, non-Steam automation and manual Apply each capture one exact Original, Flatpak arguments survive resolution, and Revert restores the quoted string.
