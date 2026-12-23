@@ -1,24 +1,24 @@
-import { produce } from "immer"
-import { createLaunchOptionActions } from "../../settings/launch-option-actions"
-import type {
-  EnvironmentVariableMerge,
-  LaunchOption,
-  Settings,
-} from "../../shared"
+import { original } from "immer"
+import type { StoreAdapter } from "../../core/adapters"
+import { createLaunchOptionActions } from "../../core/settings/launch-option-actions"
+import type { EnvironmentVariableMerge, LaunchOption } from "../../core/shared"
 import { applyPreset, getGlobalPreference } from "./model"
 import type { AppPreset } from "./model"
+import type { SettingsService } from "../../core/settings-service"
 
+// Re-evaluate global protection and selections against the replayed draft when
+// the shared settings queue rolls back an earlier optimistic edit.
 export function createPresetActions(
-  getSettings: () => Settings,
-  save: (settings: Settings) => Promise<void>,
+  update: SettingsService["update"],
+  store: Pick<StoreAdapter, "toProfileKey">,
 ) {
   return {
     savePresetRecipe: async (
       options: LaunchOption[],
       merges: EnvironmentVariableMerge[],
     ) => {
-      const current = getSettings()
-      const next = produce(current, (draft) => {
+      await update((draft) => {
+        const current = original(draft)!
         const localOptions = options
           .filter((option) => !getGlobalPreference(current, option))
           .map((option) => {
@@ -56,18 +56,20 @@ export function createPresetActions(
           draft.launchOptions[index] = existing
         }
       })
-      await save(next)
     },
     applyAppPreset: async (
       preset: AppPreset,
       previews: LaunchOption[] = [],
     ) => {
       let result!: ReturnType<typeof applyPreset>
-      const current = getSettings()
-      const next = produce(current, (draft) => {
-        result = applyPreset(draft, preset, previews)
+      await update((draft) => {
+        result = applyPreset(
+          draft,
+          preset,
+          previews,
+          store.toProfileKey(preset.appid),
+        )
       })
-      if (next !== current) await save(next)
       return result
     },
   }

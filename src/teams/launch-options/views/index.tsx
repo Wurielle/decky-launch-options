@@ -1,82 +1,67 @@
 import { DialogBody, SidebarNavigation, SteamSpinner } from "@decky/ui"
-import { useEffect, useMemo, useState } from "react"
-import { useSettings } from "../../../hooks"
+import { useMachine } from "@zag-js/react"
+import {
+  connectMasterDetail,
+  masterDetailMachine,
+} from "../../../core/machines"
 import { FaPlus, FaTerminal } from "react-icons/fa"
-import { PluginProvider } from "../../../components/plugin-provider"
-import { CreateLaunchOptionForm } from "../../../components/create-launch-option-form"
+import { usePlugin } from "../../../components/plugin-provider"
+import {
+  CreateLaunchOptionContent,
+  useCreateLaunchOption,
+} from "../../../components/create-launch-option-form"
 import { UpdateLaunchOptionForm } from "../../../components/update-launch-option-form"
-import { routes } from "../../../shared"
+import { routes } from "../../../core/shared"
 
 export function LaunchOptionsPage() {
-  const { settings, loading } = useSettings()
-  const newLaunchOptionRoute = routes.launchOptionsManagerItem("new")
-  const [activePage, setActivePage] = useState<string>(newLaunchOptionRoute)
-
-  const navKey = useMemo(
-    () => settings.launchOptions.map(({ id }) => id).join("|"),
-    [settings.launchOptions],
+  const { settings, loading } = usePlugin()
+  const api = connectMasterDetail(
+    useMachine(masterDetailMachine, { settings, collection: "launchOptions" }),
   )
+  // Optimistic additions and rollbacks remount the keyed sidebar.
+  const create = useCreateLaunchOption()
+  if (loading) return <SteamSpinner width="100%" height="100%" />
 
-  const pageRoutes = useMemo(
-    () =>
-      new Set<string>([
-        newLaunchOptionRoute,
-        ...settings.launchOptions.map((item) =>
-          routes.launchOptionsManagerItem(item.id),
-        ),
-      ]),
-    [newLaunchOptionRoute, settings.launchOptions],
-  )
-
-  useEffect(() => {
-    if (!pageRoutes.has(activePage)) {
-      setActivePage(newLaunchOptionRoute)
-    }
-  }, [activePage, newLaunchOptionRoute, pageRoutes])
-
+  const route = routes.launchOptionsManagerItem
   return (
-    <PluginProvider>
-      {loading ? (
-        <SteamSpinner width={"100%"} height={"100%"} />
-      ) : (
-        <SidebarNavigation
-          key={navKey}
-          title={"Launch options"}
-          showTitle={true}
-          disableRouteReporting={true}
-          page={activePage}
-          onPageRequested={setActivePage}
-          pages={[
-            {
-              icon: <FaPlus />,
-              title: "New launch option",
-              identifier: "new-launch-option",
-              route: routes.launchOptionsManagerItem("new"),
-              content: (
-                <DialogBody>
-                  <CreateLaunchOptionForm />
-                </DialogBody>
-              ),
-            },
-            ...settings.launchOptions.map(({ id, name }) => ({
-              icon: <FaTerminal />,
-              title: name || "Unnamed",
-              identifier: id,
-              route: routes.launchOptionsManagerItem(id),
-              content: (
-                <DialogBody>
-                  <UpdateLaunchOptionForm
-                    key={id || ""}
-                    id={id}
-                    commonOnly={false}
-                    syncCommonFields={false}
-                  />
-                </DialogBody>
-              ),
-            })),
-          ]}
-        />
-      )}
-    </PluginProvider>
+    <SidebarNavigation
+      key={api.navKey}
+      title={"Launch options"}
+      showTitle={true}
+      disableRouteReporting={true}
+      page={route(api.selectedId)}
+      onPageRequested={(page) =>
+        api.select(api.items.find(({ id }) => route(id) === page)?.id ?? "new")
+      }
+      pages={[
+        {
+          icon: <FaPlus />,
+          title: "New launch option",
+          identifier: "new-launch-option",
+          route: route("new"),
+          content: (
+            <DialogBody>
+              <CreateLaunchOptionContent api={create} />
+            </DialogBody>
+          ),
+        },
+        ...api.items.map(({ id, title }) => ({
+          icon: <FaTerminal />,
+          title,
+          identifier: id,
+          route: route(id),
+          content: (
+            <DialogBody>
+              <UpdateLaunchOptionForm
+                key={id}
+                id={id}
+                commonOnly={false}
+                syncCommonFields={false}
+              />
+            </DialogBody>
+          ),
+        })),
+      ]}
+    />
   )
 }

@@ -1,0 +1,292 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { compileFunction } from "node:vm"
+import ts from "typescript"
+import { connectConfirmation } from "../src/core/machines/confirmation.ts"
+import { setup } from "./core-fixture.mjs"
+
+function component(name, modules) {
+  const file = new URL(`../src/components/${name}.tsx`, import.meta.url)
+  const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  })
+  const exports = {}
+  compileFunction(outputText, ["exports", "require"])(
+    exports,
+    (id) => modules[id],
+  )
+  return exports
+}
+
+// Each binding has one effect. Exercise its dependency changes and cleanup
+// while keeping real service/store instances and connected callbacks.
+function fixture(t) {
+  const { platform, store, settings, preferences, sync } = setup(t)
+  const modals = []
+  const toasts = []
+  const params = {}
+  let context, previous, cleanup
+  const modules = {
+    react: {
+      createContext: () => ({ Provider: "Provider" }),
+      useContext: () => context,
+      useState: (initial) => [initial, () => {}],
+      useMemo: (read) => read(),
+      useEffect(effect, deps) {
+        if (previous && deps.every((item, i) => Object.is(item, previous[i])))
+          return
+        cleanup?.()
+        previous = deps
+        cleanup = effect()
+      },
+    },
+    "react/jsx-runtime": {
+      jsx: (type, props) => ({ type, props }),
+      jsxs: (type, props) => ({ type, props }),
+    },
+    "@tanstack/react-store": {
+      useStore: (store, select = (state) => state) => select(store.state),
+    },
+    "@decky/api": { toaster: { toast: (value) => toasts.push(value) } },
+    "@decky/ui": {
+      useParams: () => params,
+      ConfirmModal: "ConfirmModal",
+      showModal({ type, props }, _parent, { fnOnClose }) {
+        assert.equal(type, "ConfirmModal")
+        const modal = {
+          props,
+          dismiss: fnOnClose,
+          closes: 0,
+          Close() {
+            this.closes++
+            fnOnClose()
+          },
+        }
+        modals.push(modal)
+        return modal
+      },
+    },
+    "../adapters/decky": { platformAdapter: platform, storeAdapter: store },
+    "../stores": {
+      settingsService: settings,
+      preferencesStore: preferences,
+      launchOptionsSyncService: sync,
+    },
+  }
+  const { PluginProvider, usePlugin, useConfirmation } = component(
+    "plugin-provider",
+    modules,
+  )
+  modules["./plugin-provider"] = { usePlugin }
+  function renderProvider() {
+    context = PluginProvider({ children: "page" }).props.value
+    return usePlugin()
+  }
+  return {
+    platform,
+    store,
+    settings,
+    preferences,
+    sync,
+    params,
+    modals,
+    toasts,
+    renderProvider,
+    useConfirmation,
+    modules,
+    unmount: () => cleanup?.(),
+  }
+}
+
+test("the provider shares the startup load and exposes the same services", async (t) => {
+  const f = fixture(t)
+  let reads = 0
+  const gate = Promise.withResolvers()
+  f.platform.loadSettings = () => {
+    reads++
+    return gate.promise
+  }
+  const startup = f.settings.load()
+  assert.equal(f.renderProvider().loading, true)
+  assert.equal(reads, 1)
+  gate.resolve({})
+  await startup
+  const plugin = f.renderProvider()
+  assert.equal(plugin.loading, false)
+  for (const key of ["settings", "preferences", "sync", "store", "platform"])
+    assert.equal(plugin[key], f[key])
+  plugin.onNotify({ tone: "info", title: "Test", body: "Ready" })
+  plugin.onNotify({ tone: "error", title: "Save failed", body: "Offline" })
+  assert.deepEqual(f.toasts, [
+    { title: "Test", body: "Ready", duration: 5000, critical: false },
+    { title: "Save failed", body: "Offline", duration: 5000, critical: true },
+  ])
+})
+
+test("a standalone provider retries a failed startup settings load", async (t) => {
+  const { platform, settings, renderProvider } = fixture(t)
+  let reads = 0
+  platform.loadSettings = async () => {
+    if (++reads === 1) throw Error("backend starting")
+    return {}
+  }
+  await assert.rejects(settings.load(), /backend starting/)
+  assert.equal(renderProvider().loading, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(renderProvider().loading, false)
+})
+
+test("a mounted provider recovers from a transient failure without a second root", async (t) => {
+  const { platform, renderProvider, toasts, unmount } = fixture(t)
+  let reads = 0
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  platform.loadSettings = async () => {
+    if (++reads === 1) throw Error("starting")
+    return {}
+  }
+  assert.equal(renderProvider().loading, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(500)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(renderProvider().loading, false)
+  assert.deepEqual(toasts, [])
+  unmount()
+})
+
+test("settings controls persist the provider's preferences and adapter scopes", async (t) => {
+  const { platform, settings, renderProvider, modules } = fixture(t)
+  await settings.load()
+  renderProvider()
+  const { PluginSettings } = component("plugin-settings", modules)
+  const [sort, scopes, hierarchy, commands] = PluginSettings().props.children
+  const dropdown = sort.props.children.props.children.props
+  const field = (row) => row.props.children.props
+  assert.equal(dropdown.selectedOption, "global-active")
+  assert.deepEqual(
+    scopes.map((row) => field(row).label),
+    ["Games", "Other"],
+  )
+  assert.equal(field(scopes[1]).checked, false)
+  dropdown.onChange({ data: "local-active" })
+  field(scopes[1]).onChange(true)
+  field(hierarchy).onChange(false)
+  field(commands).onChange(false)
+  assert.deepEqual(platform.preferences.saved, {
+    autoManageByScope: { games: true, other: true },
+    useHierarchy: false,
+    showCommands: false,
+    launchOptionSort: "local-active",
+  })
+})
+
+test("settings hide all scope toggles when the store cannot auto-manage", async (t) => {
+  const { store, settings, renderProvider, modules } = fixture(t)
+  await settings.load()
+  store.capabilities.autoManage = false
+  renderProvider()
+  const { PluginSettings } = component("plugin-settings", modules)
+  const rows = PluginSettings().props.children.flat().filter(Boolean)
+  assert.deepEqual(
+    rows.map((row) => row.props.children.props.label),
+    ["Sort launch options", "Enable hierarchy display", "Show commands"],
+  )
+})
+
+const dialog = {
+  title: "Delete?",
+  description: "Remove this item",
+  okText: "Delete",
+  cancelText: "Keep",
+}
+
+test("rerenders retain one dialog, and stale Decky callbacks cannot answer a replacement", (t) => {
+  const { useConfirmation, modals, unmount } = fixture(t)
+  const events = []
+  const connect = (id) => connectConfirmation(id, (event) => events.push(event))
+  useConfirmation(connect(0), null)
+  assert.equal(modals.length, 0)
+  useConfirmation(connect(1), dialog)
+  useConfirmation(connect(1), { ...dialog })
+  assert.equal(modals.length, 1)
+  const [first] = modals
+  assert.equal(first.props.strTitle, dialog.title)
+  assert.equal(first.props.strDescription, dialog.description)
+  assert.equal(first.props.strOKButtonText, "Delete")
+  assert.equal(first.props.strCancelButtonText, "Keep")
+  useConfirmation(connect(2), dialog)
+  assert.equal(first.closes, 1)
+  first.props.onOK()
+  first.props.onCancel()
+  first.dismiss()
+  assert.deepEqual(events, [])
+  const second = modals[1]
+  second.props.onOK()
+  second.props.onCancel()
+  unmount()
+  assert.equal(second.closes, 1)
+  assert.deepEqual(events, [{ type: "CONFIRM", confirmationId: 2 }])
+})
+
+test("cancel and host dismissal each cancel once, cleanup never cancels a later request", (t) => {
+  const { useConfirmation, modals, unmount } = fixture(t)
+  const events = []
+  const connect = (id) => connectConfirmation(id, (event) => events.push(event))
+  useConfirmation(connect(1), dialog)
+  modals[0].props.onCancel()
+  assert.equal(modals[0].closes, 1)
+  useConfirmation(connect(2), dialog)
+  modals[1].dismiss()
+  modals[1].props.onOK()
+  assert.equal(modals[1].closes, 0)
+  useConfirmation(connect(3), dialog)
+  useConfirmation(connect(3), null)
+  assert.equal(modals[2].closes, 1)
+  useConfirmation(connect(4), dialog)
+  unmount()
+  assert.equal(modals[3].closes, 1)
+  modals[3].props.onOK()
+  assert.deepEqual(events, [
+    { type: "CANCEL", confirmationId: 1 },
+    { type: "CANCEL", confirmationId: 2 },
+  ])
+})
+
+test("the Steam patch passes the selected app or current library route to sync", (t) => {
+  const { sync, params, platform, modules } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
+  const ids = []
+  sync.autoApplyIfEligible = async (id) => ids.push(id)
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({})
+  params.appid = "620"
+  ApplyLaunchOptions({})
+  ApplyLaunchOptions({})
+  assert.equal(ApplyLaunchOptions({ appid: 42, children: "menu" }), "menu")
+  assert.deepEqual(ids, ["620", "42"])
+})
+
+test("metadata recovery only triggers auto-apply for the still-mounted app", (t) => {
+  const { sync, platform, modules, unmount } = fixture(t)
+  const listeners = new Set()
+  platform.observeInfo = (notify) => {
+    listeners.add(notify)
+    return () => listeners.delete(notify)
+  }
+  const ids = []
+  sync.autoApplyIfEligible = async (id) => ids.push(id)
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ appid: 42 })
+  ApplyLaunchOptions({ appid: 620 })
+  assert.deepEqual(ids, [])
+  for (const notify of listeners) notify({})
+  assert.deepEqual(ids, ["620"])
+  unmount()
+  assert.equal(listeners.size, 0)
+})

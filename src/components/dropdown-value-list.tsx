@@ -1,8 +1,8 @@
 import { DialogButton, Field, Focusable, Toggle } from "@decky/ui"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useState } from "react"
 import { FaArrowDown, FaArrowUp } from "react-icons/fa"
-import { launchOptionFactory, LaunchOption } from "../shared"
-import { showDeleteLaunchOptionModal } from "./delete-launch-option-modal"
+import type { connectLaunchOptionEditor } from "../core/machines"
+import { valueLabel } from "../core/machines/launch-option-editor"
 import { LaunchOptionActionButton } from "./launch-option-action-button"
 import {
   LaunchOptionControl,
@@ -10,38 +10,14 @@ import {
   LaunchOptionFocusProvider,
   useLaunchOptionFocus,
 } from "./launch-option-focus"
-import { usePlugin } from "./plugin-provider"
 
 interface FocusTarget {
   id: string
   version: number
 }
 
-function getCopyValueName(
-  launchOption: LaunchOption,
-  siblings: LaunchOption[],
-) {
-  const baseLabel =
-    launchOption.valueName || launchOption.on || launchOption.name || "Unnamed"
-  const labels = new Set(
-    siblings.map((item) => item.valueName || item.on || item.name),
-  )
-  let nextLabel = `${baseLabel} (Copy)`
-  let index = 2
-
-  while (labels.has(nextLabel)) {
-    nextLabel = `${baseLabel} (Copy ${index})`
-    index++
-  }
-
-  return nextLabel
-}
-
 interface DropdownValueListProps {
-  launchOption: LaunchOption
-  siblingIds: string[]
-  onDuplicate: () => void
-  onDelete: (deletedId: string, siblings: LaunchOption[]) => void
+  api: ReturnType<typeof connectLaunchOptionEditor>
   onEdit: (id: string) => void
 }
 
@@ -53,21 +29,9 @@ export function DropdownValueList(props: DropdownValueListProps) {
   )
 }
 
-function DropdownValueRows({
-  launchOption,
-  siblingIds,
-  onDuplicate,
-  onDelete,
-  onEdit,
-}: DropdownValueListProps) {
+function DropdownValueRows({ api, onEdit }: DropdownValueListProps) {
   const { setControl } = useLaunchOptionFocus()
-  const {
-    settings,
-    updateLaunchOption,
-    createLaunchOption,
-    deleteLaunchOption,
-    swapLaunchOptions,
-  } = usePlugin().settings
+  const { siblings } = api
   const activeColor = "oklch(80.9% 0.105 251.813)"
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null)
   const focusTargetId = focusTarget?.id ?? null
@@ -77,14 +41,6 @@ function DropdownValueRows({
       version: (target?.version ?? 0) + 1,
     }))
   }, [])
-  const siblings = useMemo(() => {
-    const siblingIdSet = new Set(siblingIds)
-    return settings.launchOptions
-      .filter((item) => siblingIdSet.has(item.id))
-      .reverse()
-  }, [settings.launchOptions, siblingIds])
-
-  if (!launchOption.valueId || siblings.length === 0) return null
 
   return (
     <Focusable style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -92,8 +48,6 @@ function DropdownValueRows({
       <div key={focusTarget?.version ?? 0}>
         {siblings.map((sibling, index) => {
           const focusId = `dropdown-value:${sibling.id}`
-          const label =
-            sibling.valueName || sibling.on || sibling.name || "Unnamed"
           const description = (
             <span style={{ color: "oklch(55.4% 0.046 257.417)" }}>
               {sibling.on && (
@@ -112,7 +66,7 @@ function DropdownValueRows({
           return (
             <Field
               key={sibling.id}
-              label={label}
+              label={valueLabel(sibling)}
               description={description}
               childrenLayout={"inline"}
             >
@@ -124,7 +78,7 @@ function DropdownValueRows({
                     onChange={(value) => {
                       setControl("value")
                       setFocusTargetId(focusId)
-                      updateLaunchOption(sibling, "fallbackValue", value, false)
+                      api.setFallback(sibling.id, value)
                     }}
                   />
                 </LaunchOptionControl>
@@ -160,7 +114,7 @@ function DropdownValueRows({
                                 : "up",
                           )
                           setFocusTargetId(focusId)
-                          swapLaunchOptions(sibling.id, target.id)
+                          api.moveValue(sibling.id, direction)
                         }}
                       >
                         <Icon />
@@ -171,26 +125,8 @@ function DropdownValueRows({
                 <LaunchOptionControl control="actions">
                   <LaunchOptionActionButton
                     onEdit={() => onEdit(sibling.id)}
-                    onDuplicate={() => {
-                      createLaunchOption(
-                        launchOptionFactory({
-                          ...sibling,
-                          id: undefined,
-                          valueName: getCopyValueName(sibling, siblings),
-                        }),
-                      )
-                      onDuplicate()
-                    }}
-                    onDelete={() =>
-                      showDeleteLaunchOptionModal({
-                        launchOption: sibling,
-                        deleteGroup: false,
-                        onDelete: () => {
-                          deleteLaunchOption(sibling.id)
-                          onDelete(sibling.id, siblings)
-                        },
-                      })
-                    }
+                    onDuplicate={() => api.duplicateValue(sibling.id)}
+                    onDelete={() => api.requestDeleteValue(sibling.id)}
                   />
                 </LaunchOptionControl>
               </LaunchOptionControls>

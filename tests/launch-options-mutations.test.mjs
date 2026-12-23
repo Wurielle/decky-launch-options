@@ -4,12 +4,16 @@ import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import path from "node:path"
 import ts from "typescript"
+import { createSettingsService } from "../src/core/settings-service.ts"
+import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 import {
+  applyProfileLaunchOptions,
   launchOptionsLifecycle,
   restoreAppLaunchOptions,
-} from "../src/utils/app-launch-options.ts"
+} from "../src/adapters/decky/steam.ts"
 
 const info = {
+  DECKY_USER_HOME: "/home/deck",
   COMMAND: "~/.dlo/run %command%",
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",
   FULL_SH_COMMAND_PATH: "/home/deck/.dlo/run",
@@ -19,10 +23,10 @@ const dataURL = (source) =>
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 let fixture,
   actions,
+  dloApi,
   sequence = 0
 
-// Exercise the production mutations and settings-cache callbacks. Only React's
-// hook boundary and Steam/backend I/O are replaced; no browser is needed.
+// Load the Decky shell with in-memory Steam and backend I/O.
 async function sourceModule(name, imports) {
   let source = ts.transpileModule(await readFile(name, "utf8"), {
     compilerOptions: {
@@ -48,12 +52,12 @@ beforeEach(async () => {
     nonSteam: false,
     shortcutRead: "",
     prefs: {
-      autoManageLaunchOptions: true,
-      autoManageNonSteamLaunchOptions: true,
+      autoManageByScope: { steam: true, "steam-non-steam": true },
     },
     writes: [],
     events: [],
     saves: 0,
+    unknownApps: new Set(),
   }
   fixture.gate = new Promise((resolve) => {
     fixture.release = resolve
@@ -64,10 +68,12 @@ beforeEach(async () => {
   const listeners = new Set()
   globalThis.SteamClient = {
     Apps: {
-      RegisterForAppDetails(_appid, callback) {
+      RegisterForAppDetails(appid, callback) {
         listeners.add(callback)
         queueMicrotask(() => {
-          if (listeners.has(callback))
+          // Steam answers an unknown appid with empty details.
+          if (fixture.unknownApps.has(appid)) callback({})
+          else if (listeners.has(callback))
             callback(
               fixture.nonSteam
                 ? {
@@ -101,65 +107,95 @@ beforeEach(async () => {
       },
     },
   }
-  const hooks = dataURL(`
-    export function useSettings() { return {
-      getAppOriginalLaunchOptions: id => globalThis.__dloMutationFixture.client.getQueryData(['settings'])?.profiles[id]?.originalLaunchOptions ?? '',
-      getAppDisableAutoManageLaunchOptions: id => globalThis.__dloMutationFixture.settings.profiles[id]?.disableAutoManageLaunchOptions === true,
-    } } // ${sequence}`)
-  const reactQuery = dataURL(`
-    export const queryOptions = x => x;
-    export const useQuery = () => ({});
-    export class QueryClient {
-      constructor() { this.cache = new Map(); globalThis.__dloMutationFixture.client = this; }
-      getQueryData(key) { return this.cache.get(JSON.stringify(key)); }
-      setQueryData(key, value) { globalThis.__dloMutationFixture.events.push('cache published'); this.cache.set(JSON.stringify(key), value); }
-      async ensureQueryData(options) { const cached=this.getQueryData(options.queryKey); if(cached !== undefined) return cached; const value=await options.queryFn(); this.setQueryData(options.queryKey,value); return value; }
-      refetchQueries() { return new Promise(() => {}); }
-    }
-    export function useMutation(options) {
-      const run = async value => { const result=await options.mutationFn(value); await options.onSuccess?.(result,value); return result; };
-      return { ...options, mutateAsync: run, mutate(value, callbacks) { run(value).catch(e => callbacks?.onError?.(e)); } };
-    } // ${sequence}`)
   const decky = dataURL(`
+    export const FileSelectionType = { FILE: "file" }
+    export const openFilePicker = async (...args) => globalThis.__dloMutationFixture.pick(...args)
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
+      if(method==='get_logs_directory')return '/logs';
+      if(method==='read_log_file')return {path:args[0],content:'log text',truncated:false};
       if(method==='has_shell_script')return f.hasScript;
+      if(method==='get_info' && f.infoRequest)return f.infoRequest();
+      if(method==='get_info' && f.infoError)throw f.infoError;
+      if(method==='get_info')return ${JSON.stringify(info)};
       if(method==='get_settings')return structuredClone(f.settings);
       if(method==='get_shortcut_launch_options')return f.shortcutRead;
       if(method==='set_settings') { f.saves++; f.events.push('save started'); await f.gate; if(f.error)throw f.error; f.settings=structuredClone(args[0]); f.events.push('save completed'); }
     }; // ${sequence}`)
   const api = await sourceModule("src/api.ts", { "@decky/api": decky })
-  const shared = fileURL("src/shared.ts")
-  const normalization = await sourceModule("src/utils/settings.ts", {
-    "../shared": shared,
-    uuid: import.meta.resolve("uuid"),
+  const platform = await sourceModule("src/adapters/decky/platform.ts", {
+    "@decky/api": decky,
+    "../../api": api,
+    "../../utils/clipboard": fileURL("src/utils/clipboard.ts"),
+    "./preferences": fileURL("src/adapters/decky/preferences.ts"),
   })
-  const utils = dataURL(
-    `export * from '${fileURL("src/utils/app-launch-options.ts")}'; export * from '${normalization}'; // ${sequence}`,
-  )
-  const settings = await sourceModule("src/queries/settings.ts", {
-    "./preset-persistence": dataURL(`export const createPresetPersistence=()=>({});`),
-    "@tanstack/react-query": reactQuery,
-    "../api": api,
-    "../utils/settings": normalization,
+  const adapters = await sourceModule("src/adapters/decky/index.ts", {
+    "../../api": api,
+    "./platform": platform,
+    "./steam": fileURL("src/adapters/decky/steam.ts"),
   })
-  const store = dataURL(
-    `export const settingsStore={state:globalThis.__dloMutationFixture.prefs}; // ${sequence}`,
+  const { platformAdapter, storeAdapter } = await import(adapters)
+  fixture.platform = platformAdapter
+  fixture.store = storeAdapter
+  const settingsService = createSettingsService(platformAdapter)
+  fixture.client = settingsService.queryClient
+  actions = createLaunchOptionsSyncService(
+    storeAdapter,
+    settingsService,
+    { state: fixture.prefs },
+    () => launchOptionsLifecycle.active,
   )
-  const reactStore = dataURL(
-    `export const useStore=(store,select)=>select(store.state); // ${sequence}`,
+  fixture.services = { settingsService, launchOptionsSyncService: actions }
+  const stores = dataURL(
+    `export const {settingsService, launchOptionsSyncService} = globalThis.__dloMutationFixture.services; // ${sequence}`,
   )
-  actions = await import(
-    await sourceModule("src/queries/app-launch-options.ts", {
-      "@tanstack/react-query": reactQuery,
-      "@tanstack/react-store": reactStore,
-      "../api": api,
-      "../hooks": hooks,
-      "../stores": store,
-      "../utils": utils,
-      "../shared": shared,
-      "./settings": settings,
+  dloApi = await import(
+    await sourceModule("src/app-launch-options-api.ts", {
+      "./core/shared": fileURL("src/core/shared.ts"),
+      "./core/utils": fileURL("src/core/utils/index.ts"),
+      "./adapters/decky": adapters,
+      "./core/settings/profile-actions": fileURL(
+        "src/core/settings/profile-actions.ts",
+      ),
+      "./stores": stores,
     })
+  )
+})
+
+test("Decky picks real paths, quotes POSIX arguments and handles cancellation", async () => {
+  const { platform } = fixture
+  fixture.pick = (type, folder) => {
+    assert.equal(type, "file")
+    assert.equal(folder, info.DECKY_USER_HOME)
+    return { realpath: "/games/Deck's Game", path: "link" }
+  }
+  assert.equal(
+    platform.formatExecutablePath(await platform.pickFile()),
+    "'/games/Deck'\"'\"'s Game'",
+  )
+  assert.equal(platform.formatExecutablePath("/games/a&b"), "'/games/a&b'")
+  assert.equal(platform.formatExecutablePath("/bin/game"), "/bin/game")
+  fixture.pick = () => Promise.reject(new Error("cancelled"))
+  assert.equal(await platform.pickFile(), null)
+})
+
+test("auto-apply keeps a full-path wrapper and its legacy profile intact", async () => {
+  fixture.live = info.FULL_SH_COMMAND_PATH + " /bin/wrapper %command%"
+  const original = "--original"
+  fixture.settings.profiles[413150] = {
+    state: {},
+    originalLaunchOptions: original,
+  }
+  fixture.release()
+  await actions.autoApplyIfEligible("413150")
+  assert.equal(
+    fixture.live,
+    info.FULL_SH_COMMAND_PATH + " /bin/wrapper %command%",
+  )
+  assert.equal(fixture.saves, 0)
+  assert.equal(
+    fixture.settings.profiles[413150].originalLaunchOptions,
+    original,
   )
 })
 
@@ -168,12 +204,17 @@ async function waitForSave() {
     await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fixture.saves, 1)
 }
-const applyManual = () =>
-  actions.useSetDloLaunchOptionsMutation().mutateAsync({
-    appid: 1,
-    currentLaunchOptions: fixture.live,
-    command: info.COMMAND,
+async function applyManual() {
+  fixture.shortcutRead = fixture.live
+  const snapshot = await new Promise((resolve) => {
+    const stop = fixture.store.subscribeApp("1", (value) => {
+      if (value.status === "loading") return
+      stop()
+      resolve(value)
+    })
   })
+  return actions.applyManagedCommand(snapshot)
+}
 
 test("empty originals are persisted and cached before DLO replaces Steam's field", async () => {
   const applying = applyManual()
@@ -226,7 +267,7 @@ test("a failed save cannot install DLO or publish an unsaved original", async ()
 test("manual Apply with auto-management off preserves existing profile and global settings", async () => {
   fixture.live = "--original"
   fixture.nonSteam = true
-  fixture.prefs.autoManageNonSteamLaunchOptions = false
+  fixture.prefs.autoManageByScope["steam-non-steam"] = false
   fixture.settings = {
     profiles: {
       1: {
@@ -263,22 +304,930 @@ test("a failed shortcut read neither saves a profile nor changes Steam", async (
   fixture.nonSteam = true
   fixture.shortcutRead = null
   fixture.live = "--moondeck"
-  await actions
-    .useApplyLaunchOptionsMutation()
-    .mutateAsync({ appid: 1, command: info.COMMAND })
+  await actions.autoApplyIfEligible("1")
   assert.equal(fixture.saves, 0)
   assert.deepEqual(fixture.writes, [])
   assert.equal(fixture.live, "--moondeck")
 })
 
+test("VDF-only shortcuts skip saves and writes until Steam provides live arguments", async () => {
+  fixture.nonSteam = true
+  fixture.live = undefined
+  fixture.shortcutRead = "--file"
+  fixture.settings.profiles[1] = { originalLaunchOptions: "--saved", state: {} }
+  fixture.release()
+
+  const snapshot = await new Promise((resolve) => {
+    const stop = fixture.store.subscribeApp("1", (value) => {
+      if (value.status === "loading") return
+      stop()
+      resolve(value)
+    })
+  })
+  assert.equal(snapshot.currentCommand, "--file")
+  assert.equal(snapshot.isAuthoritative, false)
+  await assert.rejects(actions.applyManagedCommand(snapshot), /Cannot apply/)
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--saved")
+
+  fixture.live = "--newer"
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--newer")
+  assert.deepEqual(fixture.writes, [info.COMMAND])
+})
+
 test("a missing launcher leaves unwrapped arguments intact", async () => {
   fixture.live = "--original"
   fixture.hasScript = false
-  const applying = actions
-    .useApplyLaunchOptionsMutation()
-    .mutateAsync({ appid: 1, command: info.COMMAND })
+  const applying = actions.autoApplyIfEligible("1")
   await waitForSave()
   fixture.release()
   await applying
   assert.equal(fixture.live, "--original")
+})
+
+test("options another tool wrapped behind DLO's command are not saved as the original", async () => {
+  const wrapped = "~/.dlo/run /usr/libexec/armada/armada-game-launch %command%"
+  fixture.live = wrapped
+  fixture.settings.profiles[1] = {
+    state: {},
+    originalLaunchOptions: "/usr/libexec/armada/armada-game-launch %command%",
+  }
+  fixture.release()
+  await applyManual()
+  assert.equal(fixture.saves, 0)
+  assert.equal(
+    fixture.settings.profiles[1].originalLaunchOptions,
+    "/usr/libexec/armada/armada-game-launch %command%",
+  )
+  assert.equal(fixture.live, wrapped)
+})
+
+const getAllEvent = "dlo-get-launch-options"
+const setEvent = "dlo-set-app-launch-options"
+const getEvent = "dlo-get-app-launch-options"
+const request = (type, detail = {}) =>
+  new Promise((resolve) =>
+    window.dispatchEvent(
+      new CustomEvent(type, { detail: { ...detail, onResult: resolve } }),
+    ),
+  )
+const ids = (result) => result.launchOptions.map((item) => item.id)
+
+function withApiOptions() {
+  fixture.release()
+  fixture.settings = {
+    profiles: {},
+    launchOptions: [
+      { id: "fsr", name: "FSR", on: "PROTON_FSR4_UPGRADE=1" },
+      { id: "hud", name: "HUD", on: "mangohud", enableGlobally: true },
+      // The first option of a value group is its fallback (on by default).
+      { id: "low", name: "Preset", valueId: "preset", valueName: "Low" },
+      { id: "high", name: "Preset", valueId: "preset", valueName: "High" },
+    ],
+    environmentVariableMerges: [],
+  }
+  return dloApi.registerAppLaunchOptionsApi()
+}
+
+test("get-launch-options returns all configured launch options without writing", async () => {
+  withApiOptions()
+  const result = await request(getAllEvent)
+  assert.equal(result.ok, true)
+  assert.deepEqual(ids(result), ["fsr", "hud", "low", "high"])
+  assert.deepEqual(result.launchOptions[0], {
+    id: "fsr",
+    name: "FSR",
+    on: "PROTON_FSR4_UPGRADE=1",
+    off: "",
+    enableGlobally: false,
+    group: "",
+    valueId: "",
+    valueName: "",
+    fallbackValue: false,
+    priority: 0,
+  })
+  assert.equal(result.launchOptions[1].enableGlobally, true)
+  assert.equal(result.launchOptions[2].valueId, "preset")
+  assert.equal(result.launchOptions[2].valueName, "Low")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("set enables an accepted option and puts DLO in front of the game", async () => {
+  withApiOptions()
+  fixture.live = "-novid"
+  assert.equal(window.deckyLaunchOptionsApiVersion, 1)
+  const result = await request(setEvent, { appid: "620", state: { fsr: true } })
+  assert.equal(result.ok, true)
+  assert.equal(result.appid, 620)
+  assert.equal(result.managed, true)
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
+  assert.deepEqual(
+    result.launchOptions.find((item) => item.id === "fsr"),
+    {
+      id: "fsr",
+      name: "FSR",
+      on: "PROTON_FSR4_UPGRADE=1",
+      off: "",
+      enableGlobally: false,
+      group: "",
+      valueId: "",
+      valueName: "",
+      fallbackValue: false,
+      priority: 0,
+    },
+  )
+  assert.equal(fixture.settings.profiles[620].state.fsr, true)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "-novid")
+  assert.equal(fixture.live, info.COMMAND)
+  assert(
+    fixture.events.lastIndexOf("save completed") <
+      fixture.events.indexOf("steam write"),
+  )
+})
+
+test("set uses the app page rules for global options and value groups", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  let result = await request(setEvent, {
+    appid: 620,
+    state: { hud: false, high: true },
+  })
+  assert.deepEqual(ids(result), ["high"])
+  result = await request(setEvent, {
+    appid: 620,
+    state: { hud: true, low: true },
+  })
+  assert.deepEqual(ids(result), ["hud", "low"])
+  // A global option switched back on leaves no per-app override behind.
+  assert.deepEqual(fixture.settings.profiles[620].state, { low: true })
+  // Turning off a value group option disables the whole group for the app.
+  result = await request(setEvent, {
+    appid: 620,
+    state: { low: false },
+  })
+  assert.deepEqual(ids(result), ["hud"])
+  // Like a visit to the app page, an already wrapped game keeps its command.
+  assert(fixture.writes.every((value) => value === info.COMMAND))
+  assert.equal(fixture.live, info.COMMAND)
+})
+
+test("set refuses unknown ids and bad input without touching anything", async () => {
+  withApiOptions()
+  fixture.live = "-novid"
+  const before = structuredClone(fixture.settings)
+  const refusals = [
+    [{ appid: 620, state: { fsr: true, injected: true } }, /injected/],
+    [{ appid: 620, state: { fsr: "yes" } }, /true or false/],
+    [{ appid: 620 }, /true or false/],
+    [{ appid: -1, state: {} }, /positive integer/],
+    [{ appid: "abc", state: {} }, /positive integer/],
+    [{ appid: "0x26c", state: {} }, /positive integer/],
+    [{ appid: true, state: {} }, /positive integer/],
+  ]
+  for (const [detail, error] of refusals) {
+    const result = await request(setEvent, detail)
+    assert.equal(result.ok, false)
+    assert.match(result.error, error)
+  }
+  assert.deepEqual(fixture.settings, before)
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(fixture.live, "-novid")
+})
+
+test("set keeps the app untouched when its auto-management is off", async () => {
+  withApiOptions()
+  fixture.live = "-novid"
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "",
+    disableAutoManageLaunchOptions: true,
+  }
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(fixture.settings.profiles[620].state.fsr, true)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("set refuses an app Steam does not know before saving anything", async () => {
+  withApiOptions()
+  fixture.unknownApps.add(123456789)
+  const result = await request(setEvent, {
+    appid: 123456789,
+    state: { fsr: true },
+  })
+  assert.match(result.error, /unknown app 123456789/)
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("set leaves Steam alone when auto-management is off for Steam apps", async () => {
+  withApiOptions()
+  fixture.live = "-novid"
+  fixture.prefs.autoManageByScope.steam = false
+  const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(fixture.settings.profiles[620].state.fsr, true)
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(fixture.live, "-novid")
+})
+
+test("get reports active options and wrapping without writing", async () => {
+  withApiOptions()
+  fixture.live = `FOO=1 ${info.COMMAND}`
+  fixture.settings.profiles[620] = {
+    state: { fsr: true },
+    originalLaunchOptions: "",
+  }
+  const result = await request(getEvent, { appid: 620 })
+  assert.equal(result.managed, true)
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
+  fixture.live = "-novid"
+  assert.equal((await request(getEvent, { appid: 620 })).managed, false)
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("concurrent sets are applied one after another", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const results = await Promise.all([
+    request(setEvent, { appid: 620, state: { fsr: true } }),
+    request(setEvent, { appid: 620, state: { hud: false } }),
+    request(setEvent, { appid: 400, state: { fsr: true } }),
+  ])
+  assert(results.every((result) => result.ok))
+  assert.deepEqual(fixture.settings.profiles[620].state, {
+    fsr: true,
+    hud: false,
+  })
+  assert.deepEqual(fixture.settings.profiles[400].state, { fsr: true })
+})
+
+test("unloading stops the API and refuses late requests", async () => {
+  const unregister = withApiOptions()
+  launchOptionsLifecycle.active = false
+  assert.match((await request(getEvent, { appid: 620 })).error, /unloading/)
+  assert.match((await request(getAllEvent)).error, /unloading/)
+  unregister()
+  assert.equal(window.deckyLaunchOptionsApiVersion, undefined)
+  let answered = false
+  window.dispatchEvent(
+    new CustomEvent(getEvent, {
+      detail: { appid: 620, onResult: () => (answered = true) },
+    }),
+  )
+  window.dispatchEvent(
+    new CustomEvent(getAllEvent, {
+      detail: { onResult: () => (answered = true) },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(answered, false)
+})
+
+test("applyLaunchOptions handles synchronous cached Steam details and unregisters", async () => {
+  withApiOptions()
+  let unregistrations = 0
+  let notify
+  SteamClient.Apps.RegisterForAppDetails = (_appid, callback) => {
+    notify = callback
+    callback({ strLaunchOptions: "-novid" })
+    return {
+      unregister() {
+        unregistrations++
+      },
+    }
+  }
+  const write = SteamClient.Apps.SetAppLaunchOptions
+  SteamClient.Apps.SetAppLaunchOptions = (id, command) => {
+    write(id, command)
+    notify({ strLaunchOptions: command })
+  }
+  const onResult = await request(setEvent, { appid: 620, state: { fsr: true } })
+  assert.equal(onResult.ok, true)
+  assert.equal(onResult.managed, true)
+  assert.equal(fixture.live, info.COMMAND)
+  await Promise.resolve()
+  // API read, auto-apply snapshot, and final compare before writing.
+  assert.equal(unregistrations, 3)
+
+  fixture.prefs.autoManageByScope.steam = false
+  const offResult = await request(setEvent, {
+    appid: 400,
+    state: { fsr: true },
+  })
+  assert.equal(offResult.ok, true)
+  assert.equal(offResult.managed, false)
+  await Promise.resolve()
+  assert.equal(unregistrations, 5)
+})
+
+test("a stalled Steam details callback in applyLaunchOptions times out without wedging the queue", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  withApiOptions()
+  let calls = 0
+  let unsubscribed = false
+  let secondSubscribeReady
+  const secondSubscribed = new Promise((resolve) => {
+    secondSubscribeReady = resolve
+  })
+  const originalRegister = SteamClient.Apps.RegisterForAppDetails
+  SteamClient.Apps.RegisterForAppDetails = (appid, callback) => {
+    calls++
+    if (calls === 1) return originalRegister(appid, callback)
+    secondSubscribeReady()
+    return {
+      unregister() {
+        unsubscribed = true
+      },
+    }
+  }
+  const setPromise = request(setEvent, { appid: 620, state: { fsr: true } })
+  const getAllPromise = request(getAllEvent)
+  await secondSubscribed
+  t.mock.timers.tick(5000)
+  const [setResult, getAllResult] = await Promise.all([
+    setPromise,
+    getAllPromise,
+  ])
+  assert.equal(setResult.ok, true)
+  assert.equal(setResult.managed, false)
+  assert.equal(unsubscribed, true)
+  assert.equal(getAllResult.ok, true)
+  assert.deepEqual(ids(getAllResult), ["fsr", "hud", "low", "high"])
+})
+
+test("mounted command and automatic apply observers recover together after metadata fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.infoError = new Error("backend starting")
+  fixture.release()
+  const commands = []
+  const applications = []
+  t.after(fixture.platform.observeInfo(({ COMMAND }) => commands.push(COMMAND)))
+  t.after(
+    fixture.platform.observeInfo(() =>
+      applications.push(actions.autoApplyIfEligible("620")),
+    ),
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(commands, [])
+  assert.equal(applications.length, 0)
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  await Promise.all(applications)
+  assert.deepEqual(commands, [info.COMMAND])
+  assert.equal(applications.length, 1)
+  assert.deepEqual(fixture.writes, [info.COMMAND])
+  const cached = []
+  t.after(fixture.platform.observeInfo((value) => cached.push(value)))
+  assert.deepEqual(cached, [info])
+})
+
+test("metadata observers stop retrying on unmount and still accept an external recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.infoError = new Error("backend starting")
+  const stop = fixture.platform.observeInfo(() => assert.fail("stale observer"))
+  await new Promise((resolve) => setImmediate(resolve))
+  stop()
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.cachedInfo, undefined)
+
+  fixture.infoError = new Error("backend still starting")
+  const commands = []
+  t.after(fixture.platform.observeInfo(({ COMMAND }) => commands.push(COMMAND)))
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.infoError = null
+  await fixture.platform.getInfo()
+  t.mock.timers.tick(1000)
+  assert.deepEqual(commands, [info.COMMAND])
+})
+
+test("a successful info retry reclassifies an open page without a new Steam event", async () => {
+  fixture.live = info.COMMAND
+  fixture.infoError = new Error("backend starting")
+  const snapshots = []
+  const stop = fixture.store.subscribeApp("1", (s) => snapshots.push(s))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "unknown")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, false)
+  assert.equal(fixture.platform.cachedInfo, undefined)
+  fixture.infoError = null
+  await fixture.platform.getInfo()
+  assert.deepEqual(fixture.platform.cachedInfo, info)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "managed")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+  stop()
+})
+
+test("an isolated Steam subscription retries metadata and enables Browse without an external read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.live = info.COMMAND
+  fixture.infoError = Error("backend starting")
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, false)
+  assert.equal(snapshots.at(-1).status, "unknown")
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, true)
+  assert.equal(snapshots.at(-1).status, "managed")
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+})
+
+test("a hung metadata request times out for Browse and cannot overwrite a successful retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const pending = Promise.withResolvers()
+  let reads = 0
+  fixture.infoRequest = () => (++reads === 1 ? pending.promise : info)
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  const browse = assert.rejects(
+    fixture.platform.pickFile(),
+    /metadata timed out/,
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.canPickFile, false)
+  assert.equal(reads, 1)
+  t.mock.timers.tick(5000)
+  await browse
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "unknown")
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(fixture.platform.canPickFile, true)
+  assert.equal(snapshots.at(-1).status, "unmanaged")
+  pending.resolve({ ...info, DECKY_USER_HOME: "/stale" })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.cachedInfo, info)
+  assert.equal(snapshots.length, 2)
+})
+
+test("a closed app page cancels its own metadata retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  fixture.infoError = Error("backend starting")
+  const stop = fixture.store.subscribeApp("1", () => {})
+  await new Promise((resolve) => setImmediate(resolve))
+  stop()
+  fixture.infoError = null
+  t.mock.timers.tick(1000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.platform.cachedInfo, undefined)
+})
+
+test("shortcut completion supersedes a loading snapshot waiting for metadata recovery", async (t) => {
+  fixture.nonSteam = true
+  fixture.live = info.COMMAND
+  fixture.infoError = new Error("backend starting")
+  let complete
+  fixture.shortcutRead = new Promise((resolve) => {
+    complete = resolve
+  })
+  const snapshots = []
+  t.after(fixture.store.subscribeApp("1", (s) => snapshots.push(s)))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(snapshots.at(-1).status, "loading")
+  fixture.infoError = null
+  complete(info.COMMAND)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    snapshots.map((s) => s.status),
+    ["loading", "managed"],
+  )
+  assert.equal(snapshots.at(-1).isAuthoritative, true)
+  assert.equal(snapshots.at(-1).isExactManagedCommand, true)
+})
+
+test("auto-apply ignores a local notification during an outstanding shortcut read", async () => {
+  fixture.nonSteam = true
+  fixture.live = "--before"
+  let complete
+  fixture.shortcutRead = new Promise((resolve) => {
+    complete = resolve
+  })
+  fixture.release()
+  const applying = actions.autoApplyIfEligible("1")
+  await new Promise((resolve) => setImmediate(resolve))
+  window.dispatchEvent(
+    new CustomEvent("dlo-app-launch-options-updated", {
+      detail: { appid: 1, launchOptions: "--pending" },
+    }),
+  )
+  complete("--before")
+  assert.equal(await applying, undefined)
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("an edit while a shortcut original is being saved survives automatic apply", async () => {
+  fixture.nonSteam = true
+  fixture.live = fixture.shortcutRead = "--before"
+  const applying = actions.autoApplyIfEligible("1")
+  await waitForSave()
+  fixture.live = "--newer"
+  fixture.release()
+  assert.equal(await applying, "unconfirmed")
+  assert.equal(fixture.live, "--newer")
+  assert.equal(fixture.settings.profiles[1], undefined)
+  assert.deepEqual(fixture.writes, [])
+})
+
+// Hold the final comparison after the Set API read and auto-apply snapshot.
+function delayComparison() {
+  const register = SteamClient.Apps.RegisterForAppDetails
+  let calls = 0
+  return new Promise((resolve) => {
+    SteamClient.Apps.RegisterForAppDetails = (id, callback) => {
+      if (++calls !== 3) return register(id, callback)
+      resolve(() => callback({ strLaunchOptions: fixture.live }))
+      return { unregister() {} }
+    }
+  })
+}
+
+test("disabling auto-management while Steam is delivering the final comparison prevents a write", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.prefs.autoManageByScope.steam = false
+  deliver()
+  const result = await setting
+  assert.deepEqual(fixture.writes, [])
+  assert.equal(result.managed, false)
+})
+
+test("a per-app opt-out also wins during the final comparison", async () => {
+  withApiOptions()
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  const settings = structuredClone(fixture.client.getQueryData(["settings"]))
+  settings.profiles[620].disableAutoManageLaunchOptions = true
+  fixture.settings = structuredClone(settings)
+  fixture.client.setQueryData(["settings"], settings)
+  deliver()
+  assert.equal((await setting).managed, false)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set reports the unmanaged edit that prevented a conditional write", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.live = "--external"
+  deliver()
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, false)
+  assert.equal(fixture.live, "--external")
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set fails if Steam cannot verify the command after a refused write", async () => {
+  withApiOptions()
+  fixture.live = info.COMMAND
+  const compared = delayComparison()
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  const deliver = await compared
+  fixture.live = "--external"
+  fixture.unknownApps.add(620)
+  deliver()
+  const result = await setting
+  assert.equal(result.ok, false)
+  assert.match(result.error, /could not verify launch options/)
+  assert.equal(result.settingsSaved, true)
+  assert.equal(result.managed, null)
+  assert.equal(result.appid, 620)
+  assert.ok(ids(result).includes("fsr"))
+  assert.equal(fixture.settings.profiles[620].state.fsr, true)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set checks the live command when Steam misses its write acknowledgement", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  withApiOptions()
+  fixture.live = "--before"
+  let wrote
+  const written = new Promise((resolve) => {
+    wrote = resolve
+  })
+  SteamClient.Apps.SetAppLaunchOptions = (_id, command) => {
+    fixture.live = command
+    wrote()
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await written
+  t.mock.timers.tick(5000)
+  const result = await setting
+  assert.equal(result.ok, true)
+  assert.equal(result.managed, true)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
+})
+
+test("auto-apply preserves DLO invocations in inline shell wrappers and the prior original", async () => {
+  withApiOptions()
+  fixture.settings.profiles[620] = {
+    state: {},
+    originalLaunchOptions: "--original",
+  }
+  for (const wrapper of [
+    `bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash --noprofile -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash --norc -e -o pipefail -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b' bash -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `env --split-string="WINEDLLOVERRIDES=foo=n,b;bar=n,b" ~/.dlo/run %command%`,
+    `bash -c 'exec ~/.dlo/run "\${@}"' -- %command%`,
+    `bash -c 'exec mangohud ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec /usr/bin/gamemoderun mangohud --dlsym /home/deck/.dlo/run "\${*}"' -- %command%`,
+    `sh -c 'exec gamescope -f -- env FOO=1 ~/.dlo/run "\${1}"' -- %command%`,
+    `bash -c 'env -S ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'env --split-string="/home/deck/.dlo/run --flag" "$@"' -- %command%`,
+    `bash -c 'env -S "-u LD_PRELOAD ~/.dlo/run" "$@"' -- %command%`,
+    `bash -c 'env -u LD_PRELOAD ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec /usr/bin/env -i --unset LD_PRELOAD -C /tmp -- ~/.dlo/run "$@"' -- %command%`,
+    `/bin/sh -c 'prepare && exec "/home/deck/.dlo/run" "$@"' -- %command%`,
+    `bash -lc 'echo ready; ~/.dlo/run /bin/wrapper "$@"' -- %command%`,
+    `sh -c 'echo "$1"; shift; exec ~/.dlo/run "$@"' -- ready %command%`,
+    `bash -c 'exec ~/.dlo/run %command%'`,
+    `prepare && ~/.dlo/run /bin/wrapper %command%`,
+    `env LABEL="a && b" ~/.dlo/run %command%`,
+  ]) {
+    fixture.live = wrapper
+    assert.equal(
+      (await request(getEvent, { appid: 620 })).managed,
+      true,
+      wrapper,
+    )
+    await actions.autoApplyIfEligible("620")
+    assert.equal(fixture.live, wrapper)
+    assert.equal(
+      fixture.settings.profiles[620].originalLaunchOptions,
+      "--original",
+    )
+  }
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("unknown inline wrappers and expansions cannot authorize capture, startup or dismount writes", async () => {
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  fixture.settings.profiles[1] = profile
+  fixture.release()
+  for (const wrapper of [
+    `bash -c 'exec /opt/custom-wrapper ~/.dlo/run "$@"' -- %command%`,
+    `bash -e -c 'exec "$@"' ~/.dlo/run %command%`,
+    `/opt/custom-wrapper ~/.dlo/run %command%`,
+    `/opt/custom-wrapper bash -e -c 'exec ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'exec ~/.dlo/run "\${@:1}"' -- %command%`,
+  ]) {
+    fixture.live = wrapper
+    await actions.autoApplyIfEligible("1")
+    await restoreAppLaunchOptions(1, profile, info)
+    await applyProfileLaunchOptions(
+      1,
+      { ...profile, originalLaunchOptions: wrapper },
+      info,
+      { steam: true },
+    )
+    assert.equal(fixture.live, wrapper)
+  }
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("path mentions and lookalike executables are not managed commands", async () => {
+  withApiOptions()
+  for (const command of [
+    "~/.dlo/run-other %command%",
+    "OTHER=~/.dlo/run %command%",
+    "example --path=/home/deck/.dlo/run %command%",
+    "%command% ~/.dlo/run",
+    'LABEL="use ~/.dlo/run for this" %command%',
+    'echo "/home/deck/.dlo/run" && %command%',
+    "env echo ~/.dlo/run %command%",
+    `env -S 'WINEDLLOVERRIDES=foo=n,b;bar=n,b echo' ~/.dlo/run %command%`,
+    `env -S 'X=a;b' bash --noprofile -e -c 'echo ~/.dlo/run; exec "$@"' -- %command%`,
+    `bash -e -c 'printf "%s" ~/.dlo/run "$@"; exec "$@"' -- %command%`,
+    "echo ~/.dlo/run&&wrapper %command%",
+    `bash -c 'echo ~/.dlo/run && exec "$@"' -- %command%`,
+    `bash -c 'echo ~/.dlo/run' && %command%`,
+    `bash -c 'env -S echo ~/.dlo/run "$@"; exec "$@"' -- %command%`,
+    `bash -c 'env --split-string echo ~/.dlo/run "$@"; exec "$@"' -- %command%`,
+    `bash -c 'env -u LD_PRELOAD echo ~/.dlo/run "$@"' -- %command%`,
+    `bash -c 'echo ~/.dlo/run "$1"; exec "$@"' -- %command%`,
+    `bash -c 'printf "%s" ~/.dlo/run "\${@}"; exec "$@"' -- %command%`,
+    `bash -c 'echo mangohud ~/.dlo/run "$@"; exec "$@"' -- %command%`,
+  ]) {
+    fixture.live = command
+    assert.equal(
+      (await request(getEvent, { appid: 620 })).managed,
+      false,
+      command,
+    )
+    const result = await request(setEvent, { appid: 620, state: { fsr: true } })
+    assert.equal(result.managed, true, command)
+    assert.equal(fixture.settings.profiles[620].originalLaunchOptions, command)
+    assert.equal(fixture.live, info.COMMAND)
+  }
+})
+
+test("Get and Get All exclude pending UI edits even if the save later fails", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  fixture.platform.saveSettings = () => gate.promise
+  const editing = settings.update((draft) => {
+    draft.launchOptions.push({ id: "pending", enableGlobally: true })
+  })
+  const failed = assert.rejects(editing, /rejected/)
+  const all = await request(getAllEvent)
+  const app = await request(getEvent, { appid: 620 })
+  gate.reject(Error("rejected"))
+  await failed
+  assert.deepEqual(ids(all), ["fsr", "hud", "low", "high"])
+  assert.deepEqual(ids(app), ["hud", "low"])
+})
+
+test("Set reports the confirmed selection while another UI edit is queued", async () => {
+  withApiOptions()
+  fixture.prefs.autoManageByScope.steam = false
+  const { settingsService: settings } = fixture.services
+  const save = fixture.platform.saveSettings
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  fixture.platform.saveSettings = async (data) => {
+    if (data.profiles[620].state.hud === false) await second.promise
+    started.resolve()
+    await release.promise
+    await save(data)
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await started.promise
+  settings.actions.setAppLaunchOptionState("620", "hud", false)
+  release.resolve()
+  const result = await setting
+  assert.deepEqual(ids(result), ["fsr", "hud", "low"])
+  second.resolve()
+  await settings.flush()
+  assert.deepEqual(ids(await request(getEvent, { appid: 620 })), ["fsr", "low"])
+})
+
+test("a stalled history backup does not block Set or the next unrelated Get", async () => {
+  withApiOptions()
+  fixture.live = "--before"
+  const backup = Promise.withResolvers()
+  fixture.platform.saveBackup = () => backup.promise
+  const [set, get] = await Promise.all([
+    request(setEvent, { appid: 620, state: { fsr: true } }),
+    request(getEvent, { appid: 400 }),
+  ])
+  assert.equal(set.managed, true)
+  assert.equal(get.ok, true)
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
+  backup.resolve()
+})
+
+test("Set rejects the whole request if an option has a pending UI deletion", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.deleteLaunchOption("fsr")
+  const setting = request(setEvent, {
+    appid: 620,
+    state: { hud: false, fsr: true },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  gate.resolve()
+  const result = await setting
+  await settings.flush()
+  assert.equal(result.ok, false)
+  assert.match(result.error, /fsr/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.equal(fixture.saves, 1)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("Set revalidates the full selection when a failed save removes an option on replay", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    if (data.launchOptions.some((item) => item.id === "fsr"))
+      throw Error("rejected recreation")
+    await save(data)
+  }
+  settings.actions.deleteLaunchOption("fsr")
+  settings.actions.createLaunchOption({ id: "fsr", name: "FSR" })
+  const rejected = assert.rejects(settings.flush(), /rejected recreation/)
+  const setting = request(setEvent, {
+    appid: 620,
+    state: { hud: false, fsr: true },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(settings.store.state.profiles[620].state.hud, false)
+  gate.resolve()
+  await rejected
+  const result = await setting
+  assert.equal(result.ok, false)
+  assert.match(result.error, /fsr/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("a stalled UI save and Set leave unrelated reads available and preserve same-app order", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions("400", "--pending")
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  let read = false
+  const same = request(getEvent, { appid: "620" }).then((result) => {
+    read = true
+    return result
+  })
+  const [all, other] = await Promise.all([
+    request(getAllEvent),
+    request(getEvent, { appid: 400 }),
+  ])
+  assert.equal(all.ok, true)
+  assert.equal(other.ok, true)
+  assert.equal(read, false)
+  assert.equal(fixture.saves, 0)
+  gate.resolve()
+  assert.equal((await setting).ok, true)
+  assert.ok(ids(await same).includes("fsr"))
+})
+
+test("Set cannot activate a new option before its creation is confirmed", async () => {
+  withApiOptions()
+  const { settingsService: settings } = fixture.services
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = fixture.platform.saveSettings
+  fixture.platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.createLaunchOption({ id: "new", name: "Pending" })
+  const setting = request(setEvent, { appid: 620, state: { new: true } })
+  await new Promise((resolve) => setImmediate(resolve))
+  gate.resolve()
+  const result = await setting
+  await settings.flush()
+  assert.equal(result.ok, false)
+  assert.match(result.error, /unknown launch option ids: new/)
+  assert.equal(fixture.settings.profiles[620], undefined)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("the Decky log browser opens the configured directory and reads the resolved log", async () => {
+  fixture.pick = (type, root, ...rest) => {
+    assert.equal(type, "file")
+    assert.equal(root, "/logs")
+    assert.deepEqual(rest[3], ["log"])
+    return { realpath: "/logs/real.log", path: "link" }
+  }
+  const path = await fixture.platform.pickLogFile()
+  assert.equal(path, "/logs/real.log")
+  assert.deepEqual(await fixture.platform.readLogFile(path), {
+    path,
+    content: "log text",
+    truncated: false,
+  })
 })

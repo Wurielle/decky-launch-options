@@ -1,7 +1,7 @@
 import { parsePresetDefinition, storeKey } from "./model"
 import type { PresetDefinition } from "./model"
 import type { SavedStore } from "../recipe-store/store"
-import type { QueryClient } from "@tanstack/react-query"
+import type { QueryClient } from "@tanstack/query-core"
 
 export type PresetFetcher = (
   url: string,

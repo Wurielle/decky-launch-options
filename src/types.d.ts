@@ -1,10 +1,9 @@
 interface Window {
   dloLaunchOptionsRestored?: Promise<
-    Record<
-      string,
-      import("./utils/app-launch-options").RestoredAppLaunchOptions
-    >
+    Record<string, import("./adapters/decky/steam").RestoredAppLaunchOptions>
   >
+  /** Set while DLO is loaded; see the README's third-party integration section. */
+  deckyLaunchOptionsApiVersion?: number
 }
 
 declare module "*.svg" {

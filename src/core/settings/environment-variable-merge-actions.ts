@@ -1,9 +1,9 @@
 import { set } from "es-toolkit/compat"
 import {
-  EnvironmentVariableMerge,
+  type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-} from "../shared"
-import { SetSettings } from "./types"
+} from "../shared.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createEnvironmentVariableMergeActions(
   setSettings: SetSettings,
@@ -13,9 +13,10 @@ export function createEnvironmentVariableMergeActions(
       environmentVariableMerge: EnvironmentVariableMerge,
     ) => {
       setSettings((draft) => {
-        draft.environmentVariableMerges.unshift(
-          environmentVariableMergeFactory(environmentVariableMerge),
-        )
+        const merge = environmentVariableMergeFactory(environmentVariableMerge)
+        if (draft.environmentVariableMerges.some(({ id }) => id === merge.id))
+          throw new Error("Environment variable merge already exists")
+        draft.environmentVariableMerges.unshift(merge)
       })
     },
     updateEnvironmentVariableMerge: (

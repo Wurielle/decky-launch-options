@@ -26,6 +26,7 @@ jobs:
           fetch-depth: 0
 
       - name: Create changelog for release
+        if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
         id: github_release
         uses: mikepenz/release-changelog-builder-action@v1
         with:
@@ -35,6 +36,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Resolve changelog ranges
+        if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
         id: store_range
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -60,6 +62,7 @@ jobs:
           PY
 
       - name: Create changelog for store branch
+        if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
         id: store_changelog
         uses: mikepenz/release-changelog-builder-action@v1
         with:
@@ -71,6 +74,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update release
+        if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
         uses: ncipollo/release-action@v1
         with:
           makeLatest: true
@@ -89,6 +93,50 @@ jobs:
             ## With store
 
             ${{ steps.store_changelog.outputs.changelog }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve compatibility changelog range
+        if: ${{ startsWith(github.ref_name, 'v1.9.') }}
+        id: compat_range
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_TAG^")"
+          echo "from=$previous_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create changelog for compatibility release
+        if: ${{ startsWith(github.ref_name, 'v1.9.') }}
+        id: compat_changelog
+        uses: mikepenz/release-changelog-builder-action@v1
+        with:
+          configuration: "changelog.config.json"
+          fromTag: ${{ steps.compat_range.outputs.from }}
+          toTag: ${{ github.ref_name }}
+          failOnError: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update Decky Plugin Store compatibility release
+        if: ${{ startsWith(github.ref_name, 'v1.9.') }}
+        uses: ncipollo/release-action@v1
+        with:
+          makeLatest: false
+          allowUpdates: true
+          body: |
+            > [!IMPORTANT]
+            > **This is a Decky Plugin Store compatibility release**
+            >
+            > It does not include the newer features and fixes from the main branch. See the [latest release](https://github.com/Wurielle/decky-launch-options/releases/latest) for an up-to-date version instead.
+
+            ## 🔗 Artifact link
+
+            ```
+            https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/decky-launch-options.zip
+            ```
+
+            ## Changes
+
+            ${{ steps.compat_changelog.outputs.changelog }}
           token: ${{ secrets.GITHUB_TOKEN }}
   #          prerelease: ${{ contains(github.ref, 'rc') || contains(github.ref, 'beta') || contains(github.ref, 'alpha')}}
 
@@ -159,7 +207,7 @@ jobs:
   release-with-store:
     name: Add store build to release
     needs: [release, deploy]
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !contains(github.ref_name, '-') && !startsWith(github.ref_name, 'v1.9.') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

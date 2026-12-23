@@ -1,4 +1,5 @@
-import { fetchNoCors, toaster } from "@decky/api"
+import { usePlugin } from "../../components/plugin-provider"
+import { fetchNoCors } from "@decky/api"
 import { DialogButton, Field, Focusable, TextField } from "@decky/ui"
 import { useEffect, useRef, useState } from "react"
 import { StateMessage } from "../../components/state-message"
@@ -12,6 +13,7 @@ export function AddStoreForm({
   onAdded: () => void
   hasDefaultStore: boolean
 }) {
+  const { onNotify } = usePlugin()
   const [url, setUrl] = useState("")
   const [busy, setBusy] = useState(false)
   const [pasting, setPasting] = useState(false)
@@ -56,7 +58,7 @@ export function AddStoreForm({
       const store = parseStore(await response.json())
       if (!active.current) return
       saveStore(source.href, store)
-      toaster.toast({ title: "Store added", body: store.name })
+      onNotify({ tone: "success", title: "Store added", body: store.name })
       onAdded()
     } catch (failure) {
       if (active.current)

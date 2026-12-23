@@ -1,24 +1,61 @@
+import { v4 as uuid } from "uuid"
+import { isEqual } from "es-toolkit"
 import { set } from "es-toolkit/compat"
 import {
-  EnvironmentVariableMerge,
+  type EnvironmentVariableMerge,
   environmentVariableMergeFactory,
-  LaunchOption,
+  type LaunchOption,
   launchOptionFactory,
-} from "../shared"
+} from "../shared.ts"
 import {
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
+  launchOptionTargets,
   normalizeFallbackValues,
-} from "../utils/settings"
-import { SetSettings } from "./types"
+} from "../utils/settings.ts"
+import type { SetSettings } from "./types.ts"
+
+// Preview and persistence must agree about inherited global defaults.
+export function resolveImportDefaults(
+  existing: LaunchOption[],
+  incoming: LaunchOption[],
+) {
+  const globalIds = new Set(
+    existing.filter((item) => item.enableGlobally).map((item) => item.id),
+  )
+  const preservedGlobalIdByValueId = new Map(
+    incoming
+      .filter((item) => item.valueId && globalIds.has(item.id))
+      .map((item) => [item.valueId, item.id]),
+  )
+  const options = incoming.map((item) => {
+    const preserved = preservedGlobalIdByValueId.get(item.valueId)
+    const enableGlobally = preserved
+      ? item.id === preserved
+      : item.enableGlobally || globalIds.has(item.id)
+    return enableGlobally === item.enableGlobally
+      ? item
+      : { ...item, enableGlobally }
+  })
+  return { options, preservedGlobalIdByValueId }
+}
 
 export function createLaunchOptionActions(setSettings: SetSettings) {
   return {
-    updateLaunchOptionsGroup: (group: string, nextGroup: string) => {
+    updateLaunchOptionsGroup: (
+      group: string,
+      nextGroup: string,
+      reviewed?: LaunchOption[],
+    ) => {
       setSettings((draft) => {
-        draft.launchOptions.forEach((item) => {
-          if (item.group === group) item.group = nextGroup
+        const targets = draft.launchOptions.filter(
+          (item) => item.group === group,
+        )
+        if (reviewed && !isEqual(targets, reviewed))
+          throw new Error("The group changed. Review it before renaming.")
+        targets.forEach((item) => {
+          item.group = nextGroup
         })
       })
     },
@@ -38,6 +75,9 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
     createLaunchOption: (launchOption: LaunchOption) => {
       setSettings((draft) => {
         const nextLaunchOption = launchOptionFactory(launchOption)
+        // A failed optimistic deletion can restore the ID before replay.
+        if (draft.launchOptions.some(({ id }) => id === nextLaunchOption.id))
+          throw new Error("Launch option already exists")
         draft.launchOptions.unshift(nextLaunchOption)
         normalizeFallbackValues(draft)
       })
@@ -47,31 +87,16 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       environmentVariableMerges: EnvironmentVariableMerge[] = [],
     ) => {
       setSettings((draft) => {
-        const nextLaunchOptions = launchOptions.map(launchOptionFactory)
-        const existingGlobalIds = new Set(
-          draft.launchOptions
-            .filter((item) => item.enableGlobally)
-            .map((item) => item.id),
-        )
         // Keep the current global valueId choice during reimport. Apps without
         // explicit profile state inherit enableGlobally, so replacing it would
         // reset their visible selection.
-        const preservedGlobalIdByValueId = new Map(
-          nextLaunchOptions
-            .filter((item) => item.valueId && existingGlobalIds.has(item.id))
-            .map((item) => [item.valueId, item.id]),
-        )
+        const { options: nextLaunchOptions, preservedGlobalIdByValueId } =
+          resolveImportDefaults(
+            draft.launchOptions,
+            launchOptions.map(launchOptionFactory),
+          )
 
         nextLaunchOptions.forEach((nextLaunchOption) => {
-          if (existingGlobalIds.has(nextLaunchOption.id)) {
-            nextLaunchOption.enableGlobally = true
-          } else if (
-            nextLaunchOption.valueId &&
-            preservedGlobalIdByValueId.has(nextLaunchOption.valueId)
-          ) {
-            nextLaunchOption.enableGlobally = false
-          }
-
           const existingLaunchOptionIndex = draft.launchOptions.findIndex(
             (item) => item.id === nextLaunchOption.id,
           )
@@ -120,16 +145,44 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       value: any,
       syncCommonFields = true,
       syncLaunchOptionIds?: string[],
+      reviewed?: LaunchOption[],
     ) => {
       const commonFields = ["name", "group", "valueId", "priority"]
       setSettings((draft) => {
         const index = draft.launchOptions.findIndex(
           (item) => item.id === launchOption.id,
         )
-        if (index === -1) return
         const syncLaunchOptionIdSet = syncLaunchOptionIds
           ? new Set(syncLaunchOptionIds)
           : null
+        if (
+          reviewed &&
+          !isEqual(
+            launchOptionTargets(draft.launchOptions, launchOption.id),
+            reviewed,
+          )
+        )
+          throw new Error("The dropdown changed. Review it before editing.")
+        // A replay can restore a different Value ID for part of the frozen
+        // selection. Validate the whole set before touching any profile.
+        if (
+          path === "enableGlobally" ||
+          path === "fallbackValue" ||
+          (syncCommonFields &&
+            syncLaunchOptionIdSet &&
+            commonFields.includes(path))
+        ) {
+          const ids = syncLaunchOptionIdSet ?? new Set([launchOption.id])
+          if (
+            index === -1 ||
+            draft.launchOptions.filter(
+              (item) =>
+                ids.has(item.id) && item.valueId === launchOption.valueId,
+            ).length !== ids.size
+          )
+            throw new Error("The dropdown changed. Review it before editing.")
+        }
+        if (index === -1) return
         set(draft, ["launchOptions", index, path], value)
 
         // Propagate common field changes to either a frozen caller-provided group
@@ -204,9 +257,21 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         normalizeFallbackValues(draft)
       })
     },
-    deleteLaunchOption: (id: LaunchOption["id"]) => {
+    deleteLaunchOption: (
+      id: LaunchOption["id"],
+      expectedValueId?: string,
+      reviewed?: LaunchOption,
+    ) => {
       setSettings((draft) => {
         const index = draft.launchOptions.findIndex((item) => item.id === id)
+        if (
+          (expectedValueId !== undefined &&
+            draft.launchOptions[index]?.valueId !== expectedValueId) ||
+          (reviewed && !isEqual(draft.launchOptions[index], reviewed))
+        )
+          throw new Error(
+            "The dropdown value changed. Review it before deleting.",
+          )
         if (index !== -1) draft.launchOptions.splice(index, 1)
         normalizeFallbackValues(draft)
       })
@@ -232,10 +297,33 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         normalizeFallbackValues(draft)
       })
     },
-    deleteLaunchOptionsByIds: (ids: string[]) => {
+    deleteLaunchOptionsByIds: (
+      ids: string[],
+      expected: { valueId: string } | { group: string },
+      reviewed?: LaunchOption[],
+    ) => {
       setSettings((draft) => {
         const idsToDelete = new Set(ids)
         if (idsToDelete.size === 0) return
+        // A failed optimistic move can change membership before replay.
+        // Reject the whole confirmation before removing options or profile state.
+        const targets = draft.launchOptions.filter((item) =>
+          idsToDelete.has(item.id),
+        )
+        if (
+          targets.length !== idsToDelete.size ||
+          targets.some((item) =>
+            "group" in expected
+              ? item.group !== expected.group
+              : item.valueId !== expected.valueId,
+          ) ||
+          (reviewed && !isEqual(targets, reviewed))
+        )
+          throw new Error(
+            "group" in expected
+              ? "The group changed. Review it before deleting."
+              : "The dropdown changed. Review it before deleting.",
+          )
         draft.launchOptions = draft.launchOptions.filter(
           (item) => !idsToDelete.has(item.id),
         )
@@ -249,10 +337,29 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         normalizeFallbackValues(draft)
       })
     },
-    duplicateLaunchOption: (id: LaunchOption["id"]) => {
+    duplicateLaunchOption: (
+      id: LaunchOption["id"],
+      reviewed?: LaunchOption[],
+    ) => {
+      // Later edits may already refer to the optimistic copies when this
+      // recipe is replayed. Keep identities per source, independent of order.
+      const copies = new Map<string, string>()
+      const copyId = (source: string) => {
+        const existing = copies.get(source)
+        if (existing) return existing
+        const generated = uuid()
+        copies.set(source, generated)
+        return generated
+      }
+      let valueId: string | undefined
       setSettings((draft) => {
-        const launchOption = draft.launchOptions.find((item) => item.id === id)
+        const siblings = launchOptionTargets(draft.launchOptions, id)
+        if (reviewed && !isEqual(siblings, reviewed))
+          throw new Error("The dropdown changed. Review it before duplicating.")
+        const launchOption = siblings.find((item) => item.id === id)
         if (!launchOption) return
+        // Keep plain snapshots, never revoked Immer drafts, for replay.
+        reviewed ??= siblings.map((item) => ({ ...item }))
 
         if (!launchOption.valueId) {
           const name = getCopyLabel(
@@ -262,7 +369,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           draft.launchOptions.unshift(
             launchOptionFactory({
               ...launchOption,
-              id: undefined,
+              id: copyId(launchOption.id),
               source: undefined,
               name,
             }),
@@ -271,10 +378,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           return
         }
 
-        const siblings = draft.launchOptions.filter(
-          (item) => item.valueId === launchOption.valueId,
-        )
-        const valueId = getCopyValueId(
+        valueId ??= getCopyValueId(
           launchOption.valueId,
           draft.launchOptions.map((item) => item.valueId).filter(Boolean),
         )
@@ -294,7 +398,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           draft.launchOptions.unshift(
             launchOptionFactory({
               ...sibling,
-              id: undefined,
+              id: copyId(sibling.id),
               source: undefined,
               name: namesByOriginalName.get(sibling.name) || sibling.name,
               valueId,

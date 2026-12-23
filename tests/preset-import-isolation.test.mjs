@@ -1,3 +1,5 @@
+import { setup } from "./core-fixture.mjs"
+import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
@@ -5,13 +7,10 @@ import { test } from "node:test"
 import { sourceModule } from "./source-module.mjs"
 
 const { launchOptionFactory } = await import(
-  await sourceModule("src/shared.ts")
-)
-const { createPresetActions } = await import(
-  await sourceModule("src/teams/app-presets/actions.ts")
+  await sourceModule("src/core/shared.ts")
 )
 const { createLaunchOptionActions } = await import(
-  await sourceModule("src/settings/launch-option-actions.ts")
+  await sourceModule("src/core/settings/launch-option-actions.ts")
 )
 const { prepareRecipeImport, parsePreset, isPresetSelected } = await import(
   await sourceModule("src/teams/app-presets/model.ts")
@@ -20,7 +19,7 @@ const {
   getLaunchOptionState,
   getSelectedValueIdLaunchOptionId,
   normalizeSettings,
-} = await import(await sourceModule("src/utils/settings.ts"))
+} = await import(await sourceModule("src/core/utils/settings.ts"))
 const store = {
   url: "https://example.test/store.json",
   store: {
@@ -61,7 +60,7 @@ const original = () => ({
 })
 function fixture(initial = original()) {
   let settings = initial
-  const actions = createPresetActions(
+  const actions = presetActions(
     () => settings,
     async (next) => {
       settings = normalizeSettings(JSON.parse(JSON.stringify(next)))
@@ -529,4 +528,56 @@ test("preset recovery preserves entire globally protected definitions and app st
   )
   assert.deepEqual(runtime(f.settings, "99999"), runtime(before, "99999"))
   assert.deepEqual(runtime(f.settings, "77"), runtime(before, "77"))
+})
+
+test("preset import rechecks global protection when a queued edit rolls back", async (t) => {
+  const { createPresetActions } = await import(
+    await sourceModule("src/teams/app-presets/actions.ts")
+  )
+  const { platform, settings, events, store } = setup(t)
+  platform.data = original()
+  await settings.load()
+  const save = platform.saveSettings
+  const gate = Promise.withResolvers()
+  platform.saveSettings = async () => {
+    platform.saveSettings = save
+    await gate.promise
+  }
+  const rejected = assert.rejects(
+    settings.update((draft) => {
+      draft.launchOptions[0].enableGlobally = false
+    }),
+    /failed/,
+  )
+  const queued = createPresetActions(settings.update, store).savePresetRecipe(
+    [
+      launchOptionFactory({ id: "unrelated", on: "--foreign" }),
+      launchOptionFactory({ id: "new", on: "--new" }),
+    ],
+    [],
+  )
+  assert.equal(
+    settings.store.state.launchOptions.find(
+      (option) => option.id === "unrelated",
+    ).on,
+    "--foreign",
+  )
+  gate.reject(new Error("failed"))
+  await Promise.all([rejected, queued])
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "unrelated").on,
+    "UNRELATED=kept",
+  )
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "unrelated")
+      .enableGlobally,
+    true,
+  )
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "new")
+      .requireExplicitSelection,
+    true,
+  )
+  assert.deepEqual(platform.data.profiles, original().profiles)
+  assert.deepEqual(events, ["save"])
 })

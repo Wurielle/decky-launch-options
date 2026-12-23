@@ -1,7 +1,7 @@
-import { launchOptionFactory, profileFactory } from "../../shared"
+import { launchOptionFactory, profileFactory } from "../../core/shared"
 import { parseRecipes } from "../recipe-store/recipes"
-import type { LaunchOption, Recipe, Settings } from "../../shared"
-import { getLaunchOptionState } from "../../utils/settings"
+import type { LaunchOption, Recipe, Settings } from "../../core/shared"
+import { getLaunchOptionState } from "../../core/utils/settings"
 import type { SavedStore } from "../recipe-store/store"
 
 export interface PresetReference {
@@ -231,12 +231,13 @@ export function resolvePreset(
 export function isPresetSelected(
   preset: AppPreset,
   settings: Settings,
+  profileKey = preset.appid,
 ): boolean {
   const { selected, missing } = resolvePreset(preset, settings)
   return (
     !missing.length &&
     selected.every((option) =>
-      getLaunchOptionState(settings, preset.appid, option.id),
+      getLaunchOptionState(settings, profileKey, option.id),
     )
   )
 }
@@ -257,6 +258,7 @@ export function applyPreset(
   settings: Settings,
   preset: AppPreset,
   previews: LaunchOption[] = [],
+  profileKey = preset.appid,
 ) {
   const { selected, missing, protectedOptions } = resolvePreset(
     preset,
@@ -267,15 +269,14 @@ export function applyPreset(
     ...missing,
     ...protectedOptions
       .filter(
-        ({ option }) =>
-          !getLaunchOptionState(settings, preset.appid, option.id),
+        ({ option }) => !getLaunchOptionState(settings, profileKey, option.id),
       )
       .map(({ reference }) => ({
         ...reference,
         reason: "global-preference" as const,
       })),
   ]
-  const profile = profileFactory(settings.profiles[preset.appid])
+  const profile = profileFactory(settings.profiles[profileKey])
   profile.state = { ...profile.state }
   let changed = false
   for (const option of selected) {
@@ -292,7 +293,7 @@ export function applyPreset(
     }
     profile.state[option.id] = true
   }
-  if (changed) settings.profiles[preset.appid] = profile
+  if (changed) settings.profiles[profileKey] = profile
   return {
     selected: selected.filter(
       (option) => !getGlobalPreference(settings, option),

@@ -1,29 +1,19 @@
-import {
-  callable,
-  FileSelectionType,
-  openFilePicker,
-  toaster,
-} from "@decky/api"
+import type { LogFile } from "../api"
+import { usePlugin } from "./plugin-provider"
 import { ButtonItem, ModalRoot, showModal } from "@decky/ui"
 import { useEffect, useState } from "react"
 import { ModalScrollContent } from "./modal-scroll-content"
 
-type LogFile = {
-  path: string
-  content: string
-  truncated: boolean
-}
-
-const getLogsDirectory = callable<[], string>("get_logs_directory")
-const readLogFile = callable<[path: string], LogFile>("read_log_file")
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error)
 
 function LogFileModal({
   path,
+  readLogFile,
   onClose,
 }: {
   path: string
+  readLogFile: (path: string) => Promise<LogFile>
   onClose: () => void
 }) {
   const [log, setLog] = useState<LogFile>()
@@ -42,7 +32,7 @@ function LogFileModal({
     return () => {
       active = false
     }
-  }, [path])
+  }, [path, readLogFile])
 
   return (
     <ModalRoot onCancel={onClose} bAllowFullSize>
@@ -83,31 +73,25 @@ function LogFileModal({
 }
 
 export function BrowseLogsButton() {
+  const { platform, onNotify } = usePlugin()
   const [isBrowsing, setIsBrowsing] = useState(false)
   const browseLogs = async () => {
     setIsBrowsing(true)
     try {
-      const directory = await getLogsDirectory()
-      const selected = await openFilePicker(
-        FileSelectionType.FILE,
-        directory,
-        true,
-        true,
-        undefined,
-        ["log"],
-        true,
-        false,
-      )
+      const path = await platform.pickLogFile()
+      if (!path) return
       const modal = showModal(
         <LogFileModal
-          path={selected.realpath || selected.path}
+          path={path}
+          readLogFile={platform.readLogFile}
           onClose={() => modal.Close()}
         />,
       )
     } catch (error) {
       // Decky's native picker rejects its promise when dismissed.
       if (errorMessage(error) !== "User canceled") {
-        toaster.toast({
+        onNotify({
+          tone: "error",
           title: "Could not browse logs",
           body: errorMessage(error),
         })

@@ -4,7 +4,7 @@ import {
   persistQueryClientSave,
   type PersistedClient,
 } from "@tanstack/react-query-persist-client"
-import type { QueryClient } from "@tanstack/react-query"
+import type { QueryClient } from "@tanstack/query-core"
 import { parsePresetDefinition } from "../teams/app-presets/model"
 import type { PresetDiscovery } from "../teams/app-presets/discovery"
 

@@ -1,14 +1,10 @@
+import { useMachine } from "@zag-js/react"
+import { connectRecipeImport, recipeImportMachine } from "../core/machines"
+import { StateMessage } from "./state-message"
+import type { RecipeImportSave } from "../core/machines/recipe-import"
+import type { LaunchOption, Recipe } from "../core/shared"
+import { useRef } from "react"
 import {
-  environmentVariableMergeFactory,
-  LaunchOption,
-  launchOptionFactory,
-  Recipe,
-} from "../shared"
-import { useSettings } from "../hooks"
-import { sortBy } from "es-toolkit"
-import { useRef, useState } from "react"
-import {
-  ConfirmModal,
   DialogBody,
   DialogButton,
   DialogButtonPrimary,
@@ -19,124 +15,72 @@ import {
   showModal,
 } from "@decky/ui"
 import { FaGlobe } from "react-icons/fa"
-import { QueryClientProvider } from "@tanstack/react-query"
-import { queryClient } from "../query"
+import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
-import { StateMessage } from "./state-message"
 
 export function BatchAddLaunchOptions({
   data,
-  environmentVariableMerges: mergeData = [],
+  environmentVariableMerges: mergeData,
   onSubmit,
   onCancel,
   save,
   signal,
 }: {
+  save?: RecipeImportSave
+  signal?: AbortSignal
   data: Partial<LaunchOption>[]
   environmentVariableMerges?: Recipe["environmentVariableMerges"]
   onSubmit: () => void
   onCancel: () => void
-  signal?: AbortSignal
-  save?: (
-    options: LaunchOption[],
-    merges: ReturnType<typeof environmentVariableMergeFactory>[],
-  ) => Promise<void>
 }) {
-  const [launchOptions] = useState(() =>
-    sortBy(data.map(launchOptionFactory), ["name"]),
+  const { settings, onNotify } = usePlugin()
+  const api = connectRecipeImport(
+    useMachine(recipeImportMachine, {
+      settings,
+      onNotify: save ? undefined : onNotify,
+      save,
+      isActive: () => !signal?.aborted,
+      initialRecipe: {
+        launchOptions: data,
+        environmentVariableMerges: mergeData,
+      },
+      onSubmit,
+      onCancel,
+    }),
   )
-  const [environmentVariableMerges] = useState(() =>
-    sortBy(mergeData.map(environmentVariableMergeFactory), ["name"]),
+  const { launchOptions, environmentVariableMerges, importItems } = api
+  useConfirmation(
+    api,
+    api.pendingConfirmation
+      ? {
+          title: api.pendingConfirmation.title,
+          description: api.pendingConfirmation.description,
+          okText: "Add all",
+          cancelText: "Cancel",
+        }
+      : null,
+    signal,
   )
-  const { batchCreateLaunchOptions, loading } = useSettings()
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState("")
-  const savingRef = useRef(false)
-  const importItems =
-    launchOptions.length && environmentVariableMerges.length
-      ? "launch options and environment variable merges"
-      : environmentVariableMerges.length
-        ? "environment variable merges"
-        : "launch options"
   const addButtonRef = useRef<HTMLDivElement>(null)
   const addWithoutReviewButtonRef = useRef<HTMLDivElement>(null)
 
-  const addAll = () => {
-    if (signal?.aborted || savingRef.current) return
-    if (!save) {
-      batchCreateLaunchOptions(launchOptions, environmentVariableMerges)
-      onSubmit()
-      return
-    }
-    savingRef.current = true
-    setSaving(true)
-    setError("")
-    void save(launchOptions, environmentVariableMerges)
-      .then(onSubmit)
-      .catch((error) => {
-        setError(error instanceof Error ? error.message : String(error))
-      })
-      .finally(() => {
-        savingRef.current = false
-        setSaving(false)
-      })
-  }
-
-  const confirmAddAll = () => {
-    if (signal?.aborted || savingRef.current) return
-    let finished = false
-    const close = () => {
-      if (finished) return
-      finished = true
-      signal?.removeEventListener("abort", close)
-      confirmation.Close()
-    }
-    const confirmation = showModal(
-      <ConfirmModal
-        strTitle={
-          launchOptions.length && environmentVariableMerges.length
-            ? "Add entire recipe?"
-            : `Add all ${importItems}?`
-        }
-        strDescription={
-          (launchOptions.length
-            ? "Malicious launch options can execute unwanted commands or modify files when an application starts. "
-            : "") +
-          (launchOptions.some((option) => option.enableGlobally)
-            ? "Globally enabled launch options run for all applications. "
-            : "") +
-          (environmentVariableMerges.length
-            ? "Environment variable merges affect how environment variables combine across active launch options. "
-            : "") +
-          `Only continue without reviewing the ${importItems} if you trust the source.`
-        }
-        strOKButtonText="Add all"
-        strCancelButtonText="Cancel"
-        onOK={() => {
-          if (finished || signal?.aborted) return
-          close()
-          addAll()
-        }}
-        onCancel={close}
-      />,
-    )
-    signal?.addEventListener("abort", close, { once: true })
-  }
-
   return (
-    <ModalRoot onCancel={onCancel} bAllowFullSize>
+    <ModalRoot
+      onCancel={api.pendingConfirmation ? onCancel : api.cancel}
+      bAllowFullSize
+    >
       <Focusable flow-children="column">
         <DialogHeader>Decky Launch Options</DialogHeader>
         <p style={{ margin: "0 0 12px", fontSize: 16 }}>
           An application would like to add the following {importItems}. Please
-          review them carefully before accepting.
+          review them carefully before accepting. {api.defaultWarning}
         </p>
         <DialogButton
           ref={addWithoutReviewButtonRef}
           preferredFocus
-          disabled={loading || saving}
+          disabled={!api.canSubmit}
           style={{ marginBottom: 12 }}
-          onClick={confirmAddAll}
+          onClick={api.requestAddAllWithoutReview}
         >
           Add all without review
         </DialogButton>
@@ -169,7 +113,7 @@ export function BatchAddLaunchOptions({
                       borderTop: "1px solid #3d4450",
                     }}
                   />
-                  {launchOptions.some((option) => option.enableGlobally) && (
+                  {api.hasGlobalOptions && (
                     <div
                       style={{
                         display: "flex",
@@ -341,7 +285,9 @@ export function BatchAddLaunchOptions({
           </DialogBody>
         </ModalScrollContent>
         <DialogFooter>
-          {error && <StateMessage role="alert">{error}</StateMessage>}
+          {save && api.error && (
+            <StateMessage role="alert">{api.error}</StateMessage>
+          )}
           <Focusable
             flow-children="column"
             style={{ display: "flex", flexDirection: "column", gap: 10 }}
@@ -349,15 +295,15 @@ export function BatchAddLaunchOptions({
             <DialogButtonPrimary
               ref={addButtonRef}
               style={{ flex: 1 }}
-              disabled={loading || saving}
-              onClick={addAll}
+              disabled={!api.canSubmit}
+              onClick={api.submit}
             >
               Add to Decky Launch Options
             </DialogButtonPrimary>
             <DialogButton
               style={{ flex: 1 }}
-              disabled={saving}
-              onClick={onCancel}
+              disabled={api.state !== "reviewing"}
+              onClick={api.cancel}
             >
               Cancel
             </DialogButton>
@@ -414,11 +360,6 @@ export function batchCreateLaunchOptions(
   showImportDialog({ data: launchOptions })
 }
 
-type RecipeImportSave = (
-  options: LaunchOption[],
-  merges: ReturnType<typeof environmentVariableMergeFactory>[],
-) => Promise<void>
-
 export function importRecipe(
   recipe: Recipe,
   options: { save?: RecipeImportSave; signal?: AbortSignal } = {},
@@ -460,7 +401,7 @@ function showImportDialog(
     }
     const abort = () => finish(false)
     const modalResult = showModal(
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <BatchAddLaunchOptions
           {...data}
           signal={lifecycle.signal}
@@ -476,7 +417,9 @@ function showImportDialog(
           onSubmit={() => finish(true)}
           onCancel={() => finish(false)}
         />
-      </QueryClientProvider>,
+      </PluginProvider>,
+      undefined,
+      { fnOnClose: abort },
     )
     signal?.addEventListener("abort", abort, { once: true })
   })

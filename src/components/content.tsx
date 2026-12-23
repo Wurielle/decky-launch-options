@@ -4,11 +4,10 @@ import {
   PanelSection,
   PanelSectionRow,
 } from "@decky/ui"
-import { toaster } from "@decky/api"
-import { useLayoutEffect, useRef } from "react"
-import { useGetInfoQuery } from "../query"
-import { routes } from "../shared"
-import { copyTextToClipboard } from "../utils"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { routes } from "../core/shared"
+import { copyCommand } from "../core/clipboard"
+import { usePlugin } from "./plugin-provider"
 import { DeveloperOptions } from "./developer-options"
 import { PluginSettings } from "./plugin-settings"
 
@@ -29,7 +28,13 @@ function resetAncestorScrollPositions(element: HTMLElement | null) {
 
 export function Content() {
   const contentRef = useRef<HTMLDivElement>(null)
-  const getInfoQuery = useGetInfoQuery()
+  const { store, platform, onNotify } = usePlugin()
+  const [command, setCommand] = useState<string | null>(null)
+
+  useEffect(
+    () => platform.observeInfo(({ COMMAND }) => setCommand(COMMAND)),
+    [platform],
+  )
 
   useLayoutEffect(() => {
     const resetScroll = () => resetAncestorScrollPositions(contentRef.current)
@@ -84,27 +89,16 @@ export function Content() {
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            disabled={!getInfoQuery.data?.COMMAND}
+            disabled={
+              !command ||
+              !store.capabilities.copyCommand ||
+              !platform.copyToClipboard
+            }
             onClick={() => {
-              const command = getInfoQuery.data?.COMMAND
-              if (!command) return
-
-              copyTextToClipboard(command).then(
-                () => {
-                  toaster.toast({
-                    title: "Copied to clipboard",
-                    body: command,
-                    duration: 5000,
-                  })
-                },
-                () => {
-                  toaster.toast({
-                    title: "Copy failed",
-                    body: "Clipboard unavailable.",
-                    duration: 5000,
-                  })
-                },
-              )
+              if (command)
+                void copyCommand(platform, store.capabilities, command).then(
+                  onNotify,
+                )
             }}
           >
             Copy DLO command

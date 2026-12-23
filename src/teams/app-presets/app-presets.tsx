@@ -1,4 +1,4 @@
-import { fetchNoCors, toaster } from "@decky/api"
+import { fetchNoCors } from "@decky/api"
 import {
   DialogBody,
   DialogButton,
@@ -12,11 +12,7 @@ import {
   showModal,
   SteamSpinner,
 } from "@decky/ui"
-import {
-  QueryClientProvider,
-  useQueries,
-  useQuery,
-} from "@tanstack/react-query"
+import { useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { FaCheckCircle } from "react-icons/fa"
 import { ActionMenuButton } from "../../components/action-menu-button"
@@ -30,10 +26,11 @@ import {
 import { ModalScrollContent } from "../../components/modal-scroll-content"
 import { StateMessage } from "../../components/state-message"
 import { TabLoading } from "../../components/tab-loading"
-import { useSettings } from "../../hooks"
-import { presetPersistence, queryClient } from "../../queries/settings"
+import { usePresetSettings } from "./use-preset-settings"
+import { PluginProvider } from "../../components/plugin-provider"
+import { presetPersistence } from "../../stores"
 import { presetRestorationKey } from "../../queries/preset-persistence"
-import { launchOptionFactory, routes, type Recipe } from "../../shared"
+import { launchOptionFactory, routes, type Recipe } from "../../core/shared"
 import { getRecipesUrl, readRecipeCatalog } from "../recipe-store/recipes"
 import { getStores } from "../recipe-store/store"
 import {
@@ -101,17 +98,26 @@ function readStores() {
   }
 }
 
-export function AppPresets({ appid }: { appid: string }) {
-  const restoring = useQuery({
-    queryKey: presetRestorationKey,
-    queryFn: () => presetPersistence.ready.then(() => true),
-    staleTime: Infinity,
-    gcTime: Infinity,
-    // Restoring local data must also run when the network is offline.
-    networkMode: "always",
-  }).isPending
+export function AppPresets({
+  appid,
+  onReset,
+}: {
+  appid: string
+  onReset: () => void
+}) {
+  const { settings, loading, queryClient, toProfileKey } = usePresetSettings()
+  const restoring = useQuery(
+    {
+      queryKey: presetRestorationKey,
+      queryFn: () => presetPersistence.ready.then(() => true),
+      staleTime: Infinity,
+      gcTime: Infinity,
+      // Restoring local data must also run when the network is offline.
+      networkMode: "always",
+    },
+    queryClient,
+  ).isPending
   const [configuration, setConfiguration] = useState(readStores)
-  const { settings, loading, resetAppLaunchOptionSelection } = useSettings()
   const dialog = useRef<{ Close: () => void } | null>(null)
   const operation = useRef<AbortController | null>(null)
   useEffect(
@@ -121,14 +127,17 @@ export function AppPresets({ appid }: { appid: string }) {
     },
     [appid],
   )
-  const queries = useQueries({
-    queries: configuration.stores
-      .flatMap((store) => [
-        presetQueryOptions(store, appid, fetchNoCors),
-        presetQueryOptions(store, "*", fetchNoCors),
-      ])
-      .map((options) => ({ ...options, enabled: !restoring })),
-  })
+  const queries = useQueries(
+    {
+      queries: configuration.stores
+        .flatMap((store) => [
+          presetQueryOptions(store, appid, fetchNoCors),
+          presetQueryOptions(store, "*", fetchNoCors),
+        ])
+        .map((options) => ({ ...options, enabled: !restoring })),
+    },
+    queryClient,
+  )
   const fetching = queries.some((query) => query.isFetching)
   const stores = configuration.stores.map((source, index) => {
     const game = queries[index * 2]
@@ -194,7 +203,7 @@ export function AppPresets({ appid }: { appid: string }) {
                 },
                 {
                   label: "Reset launch options selection",
-                  onSelected: () => resetAppLaunchOptionSelection(appid),
+                  onSelected: onReset,
                 },
               ]}
             />
@@ -249,7 +258,11 @@ export function AppPresets({ appid }: { appid: string }) {
                     {section.presets.map((preset) => {
                       let selected = false
                       try {
-                        selected = isPresetSelected(preset, settings)
+                        selected = isPresetSelected(
+                          preset,
+                          settings,
+                          toProfileKey(preset.appid),
+                        )
                       } catch {
                         /* Invalid presets are not marked selected. */
                       }
@@ -297,13 +310,13 @@ export function AppPresets({ appid }: { appid: string }) {
                               operation.current?.abort()
                               operation.current = new AbortController()
                               const modal = showModal(
-                                <QueryClientProvider client={queryClient}>
+                                <PluginProvider>
                                   <PresetDialog
                                     preset={preset}
                                     signal={operation.current.signal}
                                     onClose={() => modal.Close()}
                                   />
-                                </QueryClientProvider>,
+                                </PluginProvider>,
                               )
                               dialog.current = modal
                             }}
@@ -333,7 +346,14 @@ export function PresetDialog({
   signal: AbortSignal
   onClose: () => void
 }) {
-  const { settings, loading, savePresetRecipe, applyAppPreset } = useSettings()
+  const {
+    settings,
+    loading,
+    savePresetRecipe,
+    applyAppPreset,
+    queryClient,
+    onNotify,
+  } = usePresetSettings()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const applyButtonRef = useRef<HTMLDivElement>(null)
@@ -361,17 +381,20 @@ export function PresetDialog({
     invalidPreset = true
   }
   const url = getRecipesUrl(preset.store.store)
-  const catalog = useQuery({
-    queryKey: ["store-recipes", url],
-    staleTime: 60_000,
-    retry: false,
-    enabled: resolution.missing.length > 0,
-    queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const response = await fetchPresetResource(url, fetchNoCors, signal)
-      if (!response.ok) throw downloadHttpError(response.status, "recipes")
-      return readRecipeCatalog(response)
+  const catalog = useQuery(
+    {
+      queryKey: ["store-recipes", url],
+      staleTime: 60_000,
+      retry: false,
+      enabled: resolution.missing.length > 0,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const response = await fetchPresetResource(url, fetchNoCors, signal)
+        if (!response.ok) throw downloadHttpError(response.status, "recipes")
+        return readRecipeCatalog(response)
+      },
     },
-  })
+    queryClient,
+  )
   const recipes: Recipe[] = catalog.data ?? []
   const previews = recipes
     .filter((recipe) =>
@@ -598,7 +621,8 @@ export function PresetDialog({
                   const outcome = await applyAppPreset(preset, previewOptions)
                   if (controller.current.signal.aborted) return
                   onClose()
-                  toaster.toast({
+                  onNotify({
+                    tone: "success",
                     title: `Applied ${preset.name} preset`,
                     body: `${outcome.selected} launch option${outcome.selected === 1 ? "" : "s"} applied`,
                   })

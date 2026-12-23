@@ -7,110 +7,134 @@ import {
   LaunchOption,
   Recipe,
   routes,
-} from "./shared"
+} from "./core/shared"
 import { LaunchOptionsPage } from "./teams/launch-options/views"
 import { AppLaunchOptionsPage } from "./teams/launch-options/views/[_appid]"
 import { EnvironmentVariableMergesPage } from "./teams/environment-variable-merges/views"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { PluginProvider } from "./components/plugin-provider"
 import contextMenuPatch from "./patches/context-menu"
-import {
-  getInfoQueryOptions,
-  getSettingsQueryOptions,
-  queryClient,
-  presetPersistence,
-} from "./query"
 import { libraryAppPatch } from "./patches/library-app"
+import { RecipeStorePage } from "./teams/recipe-store/views"
 import { Content } from "./components/content"
 import {
   batchCreateLaunchOptions,
   importRecipe,
 } from "./components/batch-add-launch-options"
+import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
+  platformAdapter,
   restoreAppLaunchOptions,
-} from "./utils"
-import { has_shell_script } from "./api"
-import { settingsStore } from "./stores"
-import { RecipeStorePage } from "./teams/recipe-store/views"
+} from "./adapters/decky"
+import {
+  launchOptionsSyncService,
+  preferencesStore,
+  presetPersistence,
+  settingsService,
+} from "./stores"
 
 export default definePlugin(() => {
+  settingsService.queryClient.mount()
   void presetPersistence.start()
   routerHook.addRoute(routes.recipeStores(), () => (
-    <QueryClientProvider client={queryClient}>
+    <PluginProvider>
       <RecipeStorePage initialTab="stores" />
-    </QueryClientProvider>
+    </PluginProvider>
   ))
   routerHook.addRoute(routes.recipeStore(), () => (
-    <QueryClientProvider client={queryClient}>
+    <PluginProvider>
       <RecipeStorePage />
-    </QueryClientProvider>
+    </PluginProvider>
   ))
   routerHook.addRoute(routes.appLaunchOptions(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <AppLaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.launchOptionsManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <LaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.environmentVariableMergesManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <EnvironmentVariableMergesPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   const menuPatches = contextMenuPatch()
   const libraryAppPatchResult = libraryAppPatch()
   const previousRestoration = window.dloLaunchOptionsRestored
-  let pendingRestoration = previousRestoration
-  let startupWrites: Promise<unknown> = Promise.resolve()
+  const recovered = new Set<string>()
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
   })
-  void Promise.race([
+  // Recovery also needs the bounded metadata retries when no view is open.
+  let stopMetadata: () => void
+  const metadata = new Promise<
+    Awaited<ReturnType<typeof platformAdapter.getInfo>>
+  >((resolve) => {
+    stopMetadata = platformAdapter.observeInfo(resolve)
+  })
+  const scheduled = Promise.race([
     Promise.all([
       previousRestoration,
-      queryClient.fetchQuery(getSettingsQueryOptions),
-      queryClient.fetchQuery(getInfoQueryOptions),
-      has_shell_script(),
+      settingsService.load(),
+      metadata,
+      launchOptionsSyncService.isLauncherReady(stopped),
     ]),
     stopped,
   ])
-    .then(async (ready) => {
+    .finally(() => stopMetadata())
+    .then((ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [restored, settings, info, hasShellScript] = ready
       if (!settings || !hasShellScript) return
-      // Only Steam writes belong in the unload barrier. Backend requests can
-      // remain pending forever if Decky restarts their plugin process.
-      startupWrites = Promise.allSettled(
-        Object.entries(settings.profiles).map(([appid, profile]) =>
-          applyProfileLaunchOptions(
-            Number(appid),
-            profile,
-            info,
-            {
-              steam: settingsStore.state.autoManageLaunchOptions,
-              nonSteam: settingsStore.state.autoManageNonSteamLaunchOptions,
-            },
-            restored?.[appid],
-          ),
+      // Queue recovery before any page or API Apply can replace a wrapper
+      // left in the reload handoff with the bare launcher.
+      void Promise.allSettled(
+        Object.keys(settings.profiles).map((appid) =>
+          launchOptionsSyncService.runForProfile(appid, async () => {
+            if (!launchOptionsLifecycle.active) return
+            await applyProfileLaunchOptions(
+              Number(appid),
+              () => {
+                // Recheck the confirmed original and pending user edits
+                // inside the Steam callback, not when it was registered.
+                const profile = settingsService.persisted()?.profiles[appid]
+                const visible = settingsService.store.state.profiles[appid]
+                if (
+                  profile?.originalLaunchOptions !==
+                    visible?.originalLaunchOptions ||
+                  profile?.disableAutoManageLaunchOptions !==
+                    visible?.disableAutoManageLaunchOptions
+                )
+                  return
+                return profile
+              },
+              info,
+              () => preferencesStore.state.autoManageByScope,
+              restored?.[appid],
+            )
+            // A later Reset must retire this handoff even if a different
+            // profile is still waiting for its turn in the queue.
+            if (launchOptionsLifecycle.active && restored?.[appid])
+              recovered.add(appid)
+          }),
         ),
       )
-      await startupWrites
-      if (launchOptionsLifecycle.active) pendingRestoration = undefined
     })
     .catch((error) => {
       console.error("DLO startup recovery failed", error)
     })
+  launchOptionsSyncService.deferApplyUntil(scheduled)
 
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
@@ -127,19 +151,18 @@ export default definePlugin(() => {
     onBatchCreateLaunchOptions,
   )
   window.addEventListener(importRecipeEventType as any, onImportRecipe)
+  const unregisterAppLaunchOptionsApi = registerAppLaunchOptionsApi()
   ;(window as any).hasDeckyLaunchOptions = true
   return {
     name: "Launch Options",
     titleView: <div className={staticClasses.Title}>Launch Options</div>,
     content: (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <Content />
-      </QueryClientProvider>
+      </PluginProvider>
     ),
     icon: <FaTerminal />,
     onDismount() {
-      void presetPersistence.save()
-      presetPersistence.stop()
       launchOptionsLifecycle.active = false
       stopStartup()
       Object.values(routes).forEach((route) => {
@@ -147,17 +170,20 @@ export default definePlugin(() => {
       })
       menuPatches?.unpatch()
       routerHook.removePatch(...libraryAppPatchResult)
-      const settings = queryClient.getQueryData(
-        getSettingsQueryOptions.queryKey,
-      )
-      const info = queryClient.getQueryData(getInfoQueryOptions.queryKey)
+      const settings = settingsService.persisted()
+      void presetPersistence.save()
+      presetPersistence.stop()
+      settingsService.dispose()
+      settingsService.queryClient.unmount()
+      const info = platformAdapter.cachedInfo
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
       window.dloLaunchOptionsRestored = Promise.all([
-        pendingRestoration,
-        startupWrites,
+        previousRestoration,
+        Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
         const restored = { ...pending }
+        for (const appid of recovered) delete restored[appid]
         await Promise.allSettled(
           Object.entries(settings?.profiles ?? {}).map(
             async ([appid, profile]) => {
@@ -177,6 +203,7 @@ export default definePlugin(() => {
         onBatchCreateLaunchOptions,
       )
       window.removeEventListener(importRecipeEventType as any, onImportRecipe)
+      unregisterAppLaunchOptionsApi()
       delete (window as any).hasDeckyLaunchOptions
     },
   }

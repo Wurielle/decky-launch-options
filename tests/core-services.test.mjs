@@ -1,0 +1,710 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { onlineManager } from "@tanstack/query-core"
+import { createSettingsService } from "../src/core/settings-service.ts"
+import { setup, appId, profileKey } from "./core-fixture.mjs"
+
+test("offline settings, profile writes and backup reads use local I/O", async (t) => {
+  const { settings, platform } = setup(t)
+  const previous = onlineManager.isOnline()
+  onlineManager.setOnline(false)
+  t.after(() => onlineManager.setOnline(previous))
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--offline")
+  await settings.flush()
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--offline",
+  )
+  assert.deepEqual(
+    await settings.queryClient.fetchQuery(settings.backupsQuery(profileKey)),
+    [],
+  )
+})
+
+test("refreshing unchanged legacy settings retains generated merge IDs", async (t) => {
+  const { platform, settings } = setup(t)
+  platform.data = { envVariableMerges: [{ name: "FLAGS", delimiter: ":" }] }
+  const first = await settings.load()
+  const next = await settings.load()
+  assert.ok(first.environmentVariableMerges[0].id)
+  assert.deepEqual(
+    next.environmentVariableMerges,
+    first.environmentVariableMerges,
+  )
+})
+
+test("a restore after startup survives reopening and an unrelated save", async (t) => {
+  const { platform } = setup(t)
+  delete platform.subscribeExternalChanges
+  const service = createSettingsService(platform)
+  t.after(() => service.dispose())
+  platform.data = null
+  await service.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    profiles: { other: { state: { restored: true } } },
+  }
+  await service.load()
+  assert.equal(service.store.state.launchOptions[0].id, "restored")
+  service.actions.setAppOriginalLaunchOptions(profileKey, "--other")
+  await service.flush()
+  assert.equal(platform.data.profiles.other.state.restored, true)
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+})
+
+test("an external restore while editing rejects stale queued saves and permits a fresh edit", async (t) => {
+  const { platform, events } = setup(t)
+  delete platform.subscribeExternalChanges
+  const service = createSettingsService(platform)
+  t.after(() => service.dispose())
+  await service.load()
+  platform.data = { launchOptions: [{ id: "restored" }] }
+  service.actions.setAppOriginalLaunchOptions(profileKey, "old")
+  const first = assert.rejects(service.flush(), /changed externally/)
+  service.actions.setAppOriginalLaunchOptions(profileKey, "queued")
+  await Promise.all([
+    first,
+    assert.rejects(service.flush(), /changed externally/),
+  ])
+  assert.deepEqual(events, [])
+  assert.equal(service.store.state.launchOptions[0].id, "restored")
+  service.actions.setAppOriginalLaunchOptions(profileKey, "fresh")
+  await service.flush()
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "fresh",
+  )
+})
+
+test("all action families edit one live settings snapshot and serialize whole-file saves", async (t) => {
+  const { platform, settings } = setup(t)
+  const { actions } = settings
+  await settings.load()
+  assert.deepEqual(settings.store.state.environmentVariableMerges, [])
+  const save = platform.saveSettings.bind(platform)
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const writes = []
+  platform.saveSettings = async (data) => {
+    writes.push(data)
+    await gate
+    await save(data)
+  }
+  actions.createLaunchOption({ id: "opt", on: "--opt" })
+  actions.setAppLaunchOptionState(profileKey, "opt", true)
+  actions.createEnvironmentVariableMerge({ name: "PATH", delimiter: ":" })
+  assert.equal(actions.getAppLaunchOptionState(profileKey, "opt"), true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(writes.length, 1)
+  assert.deepEqual(settings.persisted().launchOptions, [])
+  release()
+  await settings.flush()
+  assert.equal(writes.length, 3)
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.equal(platform.data.environmentVariableMerges[0].name, "PATH")
+  assert.equal(platform.data.profiles[profileKey].state.opt, true)
+})
+
+test("external changes refresh normalized settings without a view or a write-back", async (t) => {
+  const { platform, settings, events } = setup(t)
+  await settings.load()
+  platform.data = { launchOptions: [{ id: "external" }] }
+  platform.changed()
+  await settings.load()
+  assert.equal(settings.store.state.launchOptions[0].priority, 0)
+  assert.deepEqual(events, [])
+  settings.dispose()
+  assert.equal(platform.changed, undefined)
+})
+
+test("failed live edits roll back to the confirmed cache and the next edit can save", async (t) => {
+  const { platform, settings } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    throw Error("offline")
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--failed")
+  await assert.rejects(settings.flush(), /offline/)
+  assert.equal(settings.actions.getAppOriginalLaunchOptions(profileKey), "")
+  platform.saveSettings = save
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--ok")
+  await settings.flush()
+  assert.equal(platform.data.profiles[profileKey].originalLaunchOptions, "--ok")
+})
+
+test("preferences merge scope defaults with saved choices and persist edits", (t) => {
+  const { preferences, platform } = setup(t)
+  assert.equal(preferences.state.showCommands, true)
+  assert.deepEqual(preferences.state.autoManageByScope, {
+    games: true,
+    other: false,
+  })
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  assert.deepEqual(platform.preferences.saved, preferences.state)
+})
+
+test("automatic apply uses opaque keys, backs up before writing, and honors opt-outs", async (t) => {
+  const { sync, platform, store, settings, events } = setup(t)
+  await sync.autoApplyIfEligible(appId)
+  assert.deepEqual(events, ["backup", "save", "write"])
+  assert.equal(store.subscriptions, 0)
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  assert.equal(store.command, "launcher")
+  const query = settings.backupsQuery(profileKey)
+  const backups = await settings.queryClient.fetchQuery(query)
+  assert.equal(backups[0].command, "--custom")
+  await settings.deleteBackup(profileKey, backups[0].id)
+  assert.equal(
+    settings.queryClient.getQueryState(query.queryKey).isInvalidated,
+    true,
+  )
+  assert.deepEqual(await settings.queryClient.fetchQuery(query), [])
+  settings.actions.setAppDisableAutoManageLaunchOptions(profileKey, true)
+  await settings.flush()
+  store.command = "edited"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "edited")
+})
+
+test("manual apply and revert work with auto-management disabled and keep the original on write failure", async (t) => {
+  const { sync, preferences, store, settings } = setup(t)
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "--custom")
+  await sync.applyManagedCommand(store.snapshot())
+  const write = store.writeAppCommand
+  store.writeAppCommand = async () => {
+    throw Error("refused")
+  }
+  await assert.rejects(sync.revertToOriginal(store.snapshot()), /refused/)
+  assert.equal(
+    settings.actions.getAppOriginalLaunchOptions(profileKey),
+    "--custom",
+  )
+  store.writeAppCommand = write
+  await sync.revertToOriginal(store.snapshot())
+  assert.equal(store.command, "--custom")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "",
+  )
+})
+
+test("reset requires an exact authoritative managed command and an empty original", async (t) => {
+  const { sync, preferences, store, events } = setup(t)
+  preferences.setState((state) => {
+    state.autoManageByScope.games = false
+  })
+  store.command = "launcher wrapper"
+  await assert.rejects(sync.resetToEmpty(store.snapshot()))
+  store.command = "launcher"
+  await assert.rejects(
+    sync.resetToEmpty({ ...store.snapshot(), isAuthoritative: false }),
+  )
+  assert.deepEqual(events, [])
+  await sync.resetToEmpty(store.snapshot())
+  assert.equal(store.command, "")
+})
+
+test("an unavailable managed command leaves both managed and unmanaged apps untouched", async (t) => {
+  const { sync, store, events } = setup(t)
+  store.getManagedCommand = async () => null
+  const result = await sync.applyManagedCommand(store.snapshot())
+  assert.equal(result.launcherReady, false)
+  store.command = "launcher wrapper"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "launcher wrapper")
+  assert.deepEqual(events, [])
+})
+
+test("a missing launcher restores the saved command only for a managed app", async (t) => {
+  const { sync, store, platform, events } = setup(t)
+  store.isLauncherReady = async () => false
+  await sync.autoApplyIfEligible(appId)
+  assert.deepEqual(events, ["backup", "save"])
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  store.command = "launcher"
+  await sync.autoApplyIfEligible(appId)
+  assert.equal(store.command, "--custom")
+})
+
+test("a rejected edit is removed before queued independent changes are saved", async (t) => {
+  const { platform, settings } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const writes = []
+  platform.saveSettings = async (data) => {
+    writes.push(data)
+    if (writes.length === 1) throw Error("rejected")
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "rejected command")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  settings.actions.setAppOverrideCommand(profileKey, "keep")
+  settings.actions.setAppDisableAutoManageLaunchOptions(profileKey, true)
+  assert.equal(settings.actions.getAppOverrideCommand(profileKey), "keep")
+  await Promise.all([failed, settings.flush()])
+  assert.equal(writes.length, 3)
+  for (const snapshot of writes.slice(1))
+    assert.equal(snapshot.profiles[profileKey].originalLaunchOptions, "")
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "keep")
+  assert.equal(
+    platform.data.profiles[profileKey].disableAutoManageLaunchOptions,
+    true,
+  )
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.match(settings.saveError.state.message, /rejected/)
+})
+
+test("dismount retires queued saves even when the previous RPC resolves after a reload", async (t) => {
+  const { settings, platform } = setup(t)
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  platform.saveSettings = async (data) => {
+    await save(data)
+    started.resolve()
+    await finish.promise
+  }
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "first")
+  await started.promise
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "queued")
+  const retired = assert.rejects(settings.flush(), /disposed/)
+  settings.dispose()
+  platform.saveSettings = save
+  const replacement = createSettingsService(platform)
+  t.after(() => replacement.dispose())
+  await replacement.load()
+  replacement.actions.setAppOverrideCommand(profileKey, "new owner")
+  await replacement.flush()
+  finish.resolve()
+  await retired
+  await assert.rejects(
+    settings.update(() => {}),
+    /disposed/,
+  )
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "first",
+  )
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "new owner")
+})
+
+test("Revert cannot report success before an overlapping Apply finishes", async (t) => {
+  const { settings, platform, store, sync, preferences, events } = setup(t)
+  preferences.setState((s) => {
+    s.autoManageByScope.games = false
+  })
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    started.resolve()
+    await finish.promise
+    await save(data)
+  }
+  store.writeAppCommandIfCurrent = async (id, expected, next, allowed) => {
+    if (store.command !== expected || !allowed()) return false
+    await store.writeAppCommand(id, next)
+    return true
+  }
+  const snapshot = store.snapshot()
+  const applying = sync.applyManagedCommand(snapshot)
+  await started.promise
+  const reverting = assert.rejects(sync.revertToOriginal(snapshot), /changed/)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(events, ["backup"])
+  finish.resolve()
+  await Promise.all([applying, reverting])
+  assert.equal(store.command, "launcher")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "--custom",
+  )
+  await sync.revertToOriginal(store.snapshot())
+  assert.equal(store.command, "--custom")
+})
+
+test("an older Apply snapshot cannot replace the original of a newer installation", async (t) => {
+  const { sync, store, platform } = setup(t)
+  const stale = store.snapshot()
+  store.command = "--updated"
+  const current = sync.applyManagedCommand(store.snapshot())
+  const outdated = assert.rejects(sync.applyManagedCommand(stale), /changed/)
+  await Promise.all([current, outdated])
+  assert.equal(store.command, "launcher")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--updated",
+  )
+  assert.deepEqual(
+    platform.backups.map((b) => b.command),
+    ["--updated"],
+  )
+})
+
+test("a refused Apply restores the previous original while retaining intervening edits", async (t) => {
+  const { sync, store, settings, platform } = setup(t)
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--before")
+  await settings.flush()
+  store.writeAppCommandIfCurrent = async () => {
+    settings.actions.setAppOverrideCommand(profileKey, "keep me")
+    return false
+  }
+  assert.equal(await sync.autoApplyIfEligible(appId), "unconfirmed")
+  assert.equal(
+    platform.data.profiles[profileKey].originalLaunchOptions,
+    "--before",
+  )
+  assert.equal(platform.data.profiles[profileKey].overrideCommand, "keep me")
+})
+
+test("replaying single and grouped copies preserves IDs and edits targeting those copies", async (t) => {
+  const { platform, settings } = setup(t)
+  platform.data.launchOptions = [
+    { id: "one", name: "One" },
+    { id: "low", name: "Preset", valueId: "preset", valueName: "Low" },
+    { id: "high", name: "Preset", valueId: "preset", valueName: "High" },
+  ]
+  await settings.load()
+  const save = platform.saveSettings.bind(platform)
+  const gate = Promise.withResolvers()
+  platform.saveSettings = async (data) => {
+    platform.saveSettings = save
+    await gate.promise
+  }
+  const actions = settings.actions
+  actions.setAppOriginalLaunchOptions(profileKey, "rejected")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  actions.duplicateLaunchOption("one")
+  const single = settings.store.state.launchOptions[0]
+  actions.updateLaunchOption(single, "name", "Edited copy")
+  actions.duplicateLaunchOption("low")
+  const [low, high] = settings.store.state.launchOptions
+  assert.notEqual(high.valueId, "preset")
+  actions.setAppValueIdState(profileKey, high.valueId, high.id)
+  gate.reject(Error("rejected"))
+  await Promise.all([failed, settings.flush()])
+  const copies = platform.data.launchOptions.slice(0, 3)
+  assert.deepEqual(
+    copies.map((item) => item.id),
+    [low.id, high.id, single.id],
+  )
+  assert.equal(copies[2].name, "Edited copy")
+  assert.equal(copies[0].valueId, low.valueId)
+  assert.equal(copies[1].valueId, high.valueId)
+  assert.equal(platform.data.profiles[profileKey].state[high.id], true)
+})
+
+test("startup recovery and Apply share the same per-profile operation queue", async (t) => {
+  const { platform, sync, store, settings } = setup(t)
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    started.resolve()
+    await gate.promise
+    await save(data)
+  }
+  const applying = sync.autoApplyIfEligible(appId)
+  await started.promise
+  const recovery = sync.runForProfile(profileKey, async () => {
+    assert.equal(store.command, "launcher")
+    assert.equal(
+      settings.persisted().profiles[profileKey].originalLaunchOptions,
+      "--custom",
+    )
+  })
+  await sync.runForProfile("another", async () => {})
+  gate.resolve()
+  await Promise.all([applying, recovery])
+})
+
+test("missing-launcher recovery uses only a confirmed original and checks it again at write time", async (t) => {
+  const { settings, platform, store, sync } = setup(t)
+  store.isLauncherReady = async () => false
+  store.command = "launcher"
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+  await settings.flush()
+  const gate = Promise.withResolvers()
+  platform.saveSettings = () => gate.promise
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--unsaved")
+  const failed = assert.rejects(settings.flush(), /rejected/)
+  await sync.autoApplyIfEligible(appId)
+  gate.reject(Error("rejected"))
+  await failed
+  assert.equal(store.command, "--saved")
+
+  store.command = "launcher"
+  store.writeAppCommandIfCurrent = async (_id, _expected, command, allowed) => {
+    const updated = structuredClone(settings.persisted())
+    updated.profiles[profileKey].originalLaunchOptions = "--newer"
+    settings.queryClient.setQueryData(settings.settingsQuery.queryKey, updated)
+    if (!allowed()) return false
+    store.command = command
+    return true
+  }
+  assert.equal(await sync.autoApplyIfEligible(appId), "unconfirmed")
+  assert.equal(store.command, "launcher")
+})
+
+test("Revert can use authoritative Steam details without launcher metadata, while Reset still requires classification", async (t) => {
+  const { settings, preferences, store, sync } = setup(t)
+  preferences.setState((p) => {
+    p.autoManageByScope.games = false
+  })
+  store.command = "launcher"
+  await settings.load()
+  const unknown = { ...store.snapshot(), status: "unknown" }
+  await assert.rejects(sync.resetToEmpty(unknown))
+  settings.actions.setAppOriginalLaunchOptions(profileKey, "--saved")
+  await settings.flush()
+  await assert.rejects(
+    sync.revertToOriginal({ ...unknown, isAuthoritative: false }),
+  )
+  assert.equal(await sync.revertToOriginal(unknown), "--saved")
+  assert.equal(store.command, "--saved")
+  assert.equal(
+    settings.persisted().profiles[profileKey].originalLaunchOptions,
+    "",
+  )
+})
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+function withoutWatcher(t) {
+  const { platform, events } = setup(t)
+  delete platform.subscribeExternalChanges
+  const settings = createSettingsService(platform)
+  t.after(() => settings.dispose())
+  return { settings, platform, events }
+}
+
+function pauseNextRead(platform) {
+  const gate = Promise.withResolvers()
+  const load = platform.loadSettings
+  platform.loadSettings = () => {
+    platform.loadSettings = load
+    return gate.promise
+  }
+  return gate
+}
+
+test("a same-turn edit cannot overwrite a refresh resolving to another library", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { launchOptions: [{ id: "original" }] }
+  await settings.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    profiles: { 9: { state: { restored: true } } },
+  }
+  const gate = pauseNextRead(platform)
+  const refresh = settings.load()
+  gate.resolve(structuredClone(platform.data))
+  await Promise.resolve()
+  settings.actions.setAppLaunchOptionState("1", "original", true)
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  assert.equal((await refresh).launchOptions[0].id, "restored")
+  await failed
+  assert.deepEqual(events, [])
+  assert.equal(settings.store.state.launchOptions[0].id, "restored")
+  settings.actions.setAppLaunchOptionState("1", "restored", true)
+  await settings.flush()
+  assert.equal(platform.data.profiles["9"].state.restored, true)
+  assert.equal(platform.data.profiles["1"].state.restored, true)
+})
+
+test("a malformed restore cannot pass refresh retries or authorize preflight", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { launchOptions: [{ id: "old" }] }
+  await settings.load()
+  platform.data = {
+    launchOptions: [{ id: "restored" }],
+    environmentVariableMerges: {},
+  }
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(settings.load())
+    settings.actions.setAppOverrideCommand(profileKey, "edit")
+    await assert.rejects(settings.flush())
+  }
+  assert.deepEqual(events, [])
+  platform.data.environmentVariableMerges = []
+  assert.equal((await settings.load()).launchOptions[0].id, "restored")
+})
+
+test("the shared query cache cannot substitute a different library for an unchanged file", async (t) => {
+  const { settings, platform, events } = withoutWatcher(t)
+  platform.data = { envVariableMerges: [{ name: "OLD", delimiter: ":" }] }
+  const loaded = await settings.load()
+  const inject = () =>
+    settings.queryClient.setQueryData(["settings"], {
+      ...loaded,
+      launchOptions: [{ id: "injected" }],
+    })
+  inject()
+  assert.deepEqual(await settings.load(), loaded)
+  inject()
+  settings.actions.setAppOriginalLaunchOptions("1", "stale")
+  await assert.rejects(settings.flush(), /changed externally/)
+  assert.deepEqual(settings.store.state, loaded)
+  assert.deepEqual(events, [])
+})
+
+test("a watcher event during the initial read forces a second read before use", async (t) => {
+  const { settings, platform, events } = setup(t)
+  const gate = pauseNextRead(platform)
+  const first = settings.load()
+  platform.data = { launchOptions: [{ id: "new" }] }
+  platform.changed()
+  gate.resolve({ launchOptions: [{ id: "old" }] })
+  assert.equal((await first).launchOptions[0].id, "new")
+  assert.equal(settings.store.state.launchOptions[0].id, "new")
+  assert.deepEqual(events, [])
+})
+
+test("a restore observed during a write survives it and invalidates queued edits", async (t) => {
+  const { settings, platform } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+    platform.changed()
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "old")
+  const old = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "restored" }] }
+  platform.changed()
+  settings.actions.setAppOverrideCommand("1", "queued")
+  const queued = assert.rejects(settings.flush(), /changed externally/)
+  gate.resolve()
+  await Promise.all([old, queued])
+  assert.equal(platform.data.launchOptions[0].id, "restored")
+  assert.deepEqual(platform.data.profiles, {})
+  assert.deepEqual(settings.store.state, platform.data)
+  settings.actions.setAppOverrideCommand("1", "fresh")
+  await settings.flush()
+  assert.equal(platform.data.profiles["1"].overrideCommand, "fresh")
+})
+
+test("late initial and preflight reads cannot publish or write after timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { settings, platform, events } = withoutWatcher(t)
+  const initial = pauseNextRead(platform)
+  const timedOut = assert.rejects(settings.load(), /timed out/)
+  t.mock.timers.tick(5000)
+  await timedOut
+  platform.data = { launchOptions: [{ id: "new" }] }
+  await settings.load()
+  const preflight = pauseNextRead(platform)
+  settings.actions.setAppOriginalLaunchOptions("1", "stale")
+  const rejected = assert.rejects(settings.flush(), /timed out/)
+  await settle()
+  t.mock.timers.tick(5000)
+  await rejected
+  settings.actions.setAppOriginalLaunchOptions("1", "fresh")
+  await settings.flush()
+  initial.resolve(null)
+  preflight.resolve(null)
+  await settle()
+  assert.deepEqual(events, ["save"])
+  assert.deepEqual(settings.store.state, platform.data)
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "fresh")
+  assert.equal(platform.data.launchOptions[0].id, "new")
+})
+
+test("post-replace errors preserve confirmed settings and independent queued edits", async (t) => {
+  const { settings, platform } = withoutWatcher(t)
+  await settings.load()
+  const save = platform.saveSettings
+  platform.saveSettings = async (data) => {
+    await save.call(platform, data)
+    platform.saveSettings = save
+    throw Error("fsync failed")
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "--landed")
+  const failed = assert.rejects(settings.flush(), (error) => {
+    assert.match(error.message, /fsync failed/)
+    assert.equal(
+      settings.committedSettings(error).profiles["1"].originalLaunchOptions,
+      "--landed",
+    )
+    return true
+  })
+  settings.actions.setAppOverrideCommand("1", "later")
+  await Promise.all([failed, settings.flush()])
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "--landed")
+  assert.equal(platform.data.profiles["1"].overrideCommand, "later")
+  assert.deepEqual(settings.store.state, platform.data)
+})
+
+test("a timed-out write cannot race another save and a late reply reconciles the file", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { settings, platform, events } = withoutWatcher(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "late")
+  const timedOut = assert.rejects(settings.flush(), /timed out/)
+  await settle()
+  t.mock.timers.tick(5000)
+  await timedOut
+  settings.actions.setAppOverrideCommand("1", "must not race")
+  await assert.rejects(settings.flush(), /still pending/)
+  assert.deepEqual(events, [])
+  gate.resolve()
+  await settle()
+  assert.equal(settings.persisted().profiles["1"].originalLaunchOptions, "late")
+  settings.actions.setAppOverrideCommand("1", "fresh")
+  await settings.flush()
+  assert.deepEqual(events, ["save", "save"])
+  assert.equal(platform.data.profiles["1"].originalLaunchOptions, "late")
+  assert.equal(platform.data.profiles["1"].overrideCommand, "fresh")
+})
+
+test("a later external restore wins over both the local write and the first watcher event", async (t) => {
+  const { settings, platform, events } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+    platform.data = { launchOptions: [{ id: "latest" }] }
+    platform.changed()
+  }
+  settings.actions.setAppOriginalLaunchOptions("1", "old")
+  const failed = assert.rejects(settings.flush(), /changed externally/)
+  await settle()
+  platform.data = { launchOptions: [{ id: "first" }] }
+  platform.changed()
+  gate.resolve()
+  await failed
+  assert.deepEqual(events, ["save"])
+  assert.equal(platform.data.launchOptions[0].id, "latest")
+  assert.equal(settings.store.state.launchOptions[0].id, "latest")
+})

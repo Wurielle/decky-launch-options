@@ -1,9 +1,10 @@
+import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { parseRecipes } from "../src/teams/recipe-store/recipes.ts"
 import { sourceModule } from "./source-module.mjs"
-import { launchOptionFactory } from "../src/shared.ts"
+import { launchOptionFactory } from "../src/core/shared.ts"
 
 const store = {
   url: "https://example.test/store.json",
@@ -27,7 +28,10 @@ const model = () =>
 test("preset author and optional notes survive parsing while malformed metadata is rejected", async () => {
   const { parsePreset } = await model()
   const fixture = JSON.parse(
-    await readFile(new URL("./fixtures/app-presets/fsr4.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("./fixtures/app-presets/fsr4.json", import.meta.url),
+      "utf8",
+    ),
   )
   const published = parsePreset(fixture, "fsr4.json", store, "42", "*")
   assert.equal(published.author, "Wurielle")
@@ -464,9 +468,6 @@ test("discovery bounds requests across stores, preserves good files, and disting
 })
 
 test("reviewed preset imports persist recipe options before one atomic per-app save, without changing global choices", async () => {
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await model()
   let settings = {
     profiles: {
@@ -476,7 +477,7 @@ test("reviewed preset imports persist recipe options before one atomic per-app s
     environmentVariableMerges: [],
   }
   const writes = []
-  const actions = createPresetActions(
+  const actions = presetActions(
     () => settings,
     async (next) => {
       settings = next
@@ -513,7 +514,7 @@ test("reviewed preset imports persist recipe options before one atomic per-app s
     state: { untouched: true },
     originalLaunchOptions: "other",
   })
-  const failing = createPresetActions(
+  const failing = presetActions(
     () => settings,
     async () => {
       throw new Error("Disk full")
@@ -612,7 +613,7 @@ test("real query caching avoids repeated requests, refreshes explicitly, and iso
 test("user copies of imported controls do not impersonate their recipe provenance", async () => {
   const { produce } = await import("immer")
   const { createLaunchOptionActions } = await import(
-    await sourceModule("src/settings/launch-option-actions.ts")
+    await sourceModule("src/core/settings/launch-option-actions.ts")
   )
   const { prepareRecipeImport, parsePreset, resolvePreset } = await model()
   for (const valueId of ["", "quality"]) {
@@ -723,9 +724,6 @@ test("presets never override global dropdown preferences or remove existing manu
 
 test("matching inherited globals satisfy completion without writes while explicit user overrides remain protected", async () => {
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await model()
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const options = prepareRecipeImport(
     {
       id: "renderer",
@@ -765,7 +763,7 @@ test("matching inherited globals satisfy completion without writes while explici
     }
     const before = structuredClone(settings)
     let writes = 0
-    const actions = createPresetActions(
+    const actions = presetActions(
       () => settings,
       async (next) => {
         settings = next

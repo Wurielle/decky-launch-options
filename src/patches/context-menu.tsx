@@ -7,7 +7,7 @@ import {
   MenuItem,
   Navigation,
 } from "@decky/ui"
-import { routes } from "../shared"
+import { routes } from "../core/shared"
 import { ApplyLaunchOptions } from "../components/apply-launch-options"
 
 const isLibraryContextMenu = (value: any) =>

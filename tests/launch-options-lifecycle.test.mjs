@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import vm from "node:vm"
 import { beforeEach, test } from "node:test"
 import ts from "typescript"
+import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
 
 const compile = (file) =>
   ts.transpileModule(readFileSync(file, "utf8"), {
@@ -14,7 +15,7 @@ const compile = (file) =>
   }).outputText
 const entrySource = compile(new URL("../src/index.tsx", import.meta.url))
 const utilitySource = compile(
-  new URL("../src/utils/app-launch-options.ts", import.meta.url),
+  new URL("../src/adapters/decky/steam.ts", import.meta.url),
 )
 const info = {
   COMMAND: "~/.dlo/run %command%",
@@ -40,18 +41,25 @@ function mount({
   settingsReady = Promise.resolve(settings),
   infoReady = Promise.resolve(info),
   shellReady = Promise.resolve(true),
+  persisted,
+  runForProfile,
+  preferences = {
+    state: { autoManageByScope: { steam: false, "steam-non-steam": false } },
+  },
+  deferDetails,
+  events = [],
+  routes = [],
 } = {}) {
-  const cache = new Map()
-  const queryClient = {
-    fetchQuery(options) {
-      const ready = options.queryKey === "settings" ? settingsReady : infoReady
-      return ready.then((value) => {
-        cache.set(options.queryKey, value)
-        return value
+  let saved
+  const platformAdapter = {
+    observeInfo(notify) {
+      let active = true
+      infoReady.then((value) => {
+        if (active) notify((platformAdapter.cachedInfo = value))
       })
-    },
-    getQueryData(key) {
-      return cache.get(key)
+      return () => {
+        active = false
+      }
     },
   }
   const context = vm.createContext({
@@ -66,7 +74,7 @@ function mount({
       Apps: {
         RegisterForAppDetails(_appid, callback) {
           listeners.add(callback)
-          queueMicrotask(() => {
+          ;(deferDetails ?? queueMicrotask)(() => {
             if (listeners.has(callback))
               callback({
                 strShortcutExe: "/bin/game",
@@ -102,38 +110,88 @@ function mount({
     `(function(exports){${utilitySource}\n})`,
     context,
   )(utilityExports)
+  const storeAdapter = new utilityExports.SteamDeckyStoreAdapter({
+    isLauncherReady: () => shellReady,
+    getInfo: () => infoReady,
+    readShortcut: async () => current,
+  })
+  const settingsService = {
+    queryClient: {
+      mount: () => events.push("mount"),
+      unmount: () => events.push("unmount"),
+    },
+    load: () =>
+      settingsReady.then((value) => (saved ??= structuredClone(value))),
+    persisted: persisted ?? (() => saved),
+    store: {
+      get state() {
+        return settingsService.persisted()
+      },
+    },
+    actions: {
+      getAppDisableAutoManageLaunchOptions: (id) =>
+        !!saved.profiles[id]?.disableAutoManageLaunchOptions,
+      getAppOriginalLaunchOptions: (id) =>
+        saved.profiles[id]?.originalLaunchOptions ?? "",
+    },
+    update: async (edit) => edit(saved),
+    saveBackup: async () => {},
+    dispose() {},
+  }
+  const sync = createLaunchOptionsSyncService(
+    storeAdapter,
+    settingsService,
+    preferences,
+    () => utilityExports.launchOptionsLifecycle.active,
+  )
+  if (runForProfile) sync.runForProfile = runForProfile
   const modules = {
     "react/jsx-runtime": { jsx: (...args) => args },
     "@decky/ui": { staticClasses: {} },
     "@decky/api": {
       definePlugin: (fn) => fn,
-      routerHook: { addRoute() {}, removeRoute() {}, removePatch() {} },
+      routerHook: {
+        addRoute(_path, render) {
+          routes.push(render)
+        },
+        removeRoute() {},
+        removePatch() {},
+      },
     },
     "react-icons/fa": {},
-    "./shared": {
+    "./core/shared": {
+      batchCreateLaunchOptionsEventType: "batch",
+      importRecipeEventType: "import",
       routes: {
+        recipeStore() {},
+        recipeStores() {},
         appLaunchOptions() {},
         launchOptionsManagerItem() {},
         environmentVariableMergesManagerItem() {},
       },
     },
-    "@tanstack/react-query": {},
+    "./components/plugin-provider": { PluginProvider: "PluginProvider" },
+    "./components/batch-add-launch-options": {
+      batchCreateLaunchOptions: (data) => events.push(["batch", data]),
+      importRecipe: (data) => events.push(["import", data]),
+    },
     "./patches/context-menu": { default: () => ({ unpatch() {} }) },
     "./patches/library-app": { libraryAppPatch: () => [] },
-    "./query": {
-      queryClient,
-      getSettingsQueryOptions: { queryKey: "settings" },
-      getInfoQueryOptions: { queryKey: "info" },
+    "./adapters/decky": {
+      ...utilityExports,
+      platformAdapter,
+      storeAdapter,
     },
-    "./utils": utilityExports,
-    "./api": { has_shell_script: () => shellReady },
+    "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
-      settingsStore: {
-        state: {
-          autoManageLaunchOptions: false,
-          autoManageNonSteamLaunchOptions: false,
-        },
+      presetPersistence: {
+        start: () => events.push("restore presets"),
+        save: () => events.push("save presets"),
+        stop: () => events.push("stop presets"),
       },
+      launchOptionsSyncService: sync,
+      settingsService,
+      preferencesStore: preferences,
     },
   }
   const exports = {}
@@ -141,8 +199,43 @@ function mount({
     exports,
     (name) => modules[name] ?? {},
   )
-  return exports.default()
+  return {
+    ...exports.default(),
+    sync,
+    storeAdapter,
+    platformAdapter,
+    settingsService,
+  }
 }
+
+test("plugin roots share the provider and recipe listeners follow the plugin lifetime", async () => {
+  const routes = []
+  const events = []
+  const plugin = mount({ routes, events })
+  assert.equal(routes.length, 5)
+  for (const root of [plugin.content, ...routes.map((render) => render())])
+    assert.equal(root[0], "PluginProvider")
+
+  const options = [{ name: "Example" }]
+  const recipe = { launchOptions: options }
+  const dispatch = () => {
+    window.dispatchEvent(new CustomEvent("batch", { detail: options }))
+    window.dispatchEvent(new CustomEvent("import", { detail: recipe }))
+  }
+  dispatch()
+  plugin.onDismount()
+  await restoredWithinTurn()
+  dispatch()
+  assert.deepEqual(events, [
+    "mount",
+    "restore presets",
+    ["batch", options],
+    ["import", recipe],
+    "save presets",
+    "stop presets",
+    "unmount",
+  ])
+})
 
 function manualHandoff() {
   window.dloLaunchOptionsRestored = Promise.resolve({
@@ -246,5 +339,165 @@ for (const dependency of ["settingsReady", "infoReady", "shellReady"]) {
     await flush()
     assert.equal(current, info.COMMAND)
     assert.equal(listeners.size, 0)
+  })
+}
+
+test("dismount does not wait on recovery queued behind an unfinished settings save", async () => {
+  manualHandoff()
+  const gate = Promise.withResolvers()
+  let queued
+  const first = mount({
+    runForProfile: (key, operation) => {
+      queued = key
+      return gate.promise.then(operation)
+    },
+  })
+  await flush()
+  assert.equal(queued, "1")
+  first.onDismount()
+  await restoredWithinTurn()
+  gate.resolve()
+  await flush()
+  assert.deepEqual(writes, [])
+  assert.equal(listeners.size, 0)
+})
+
+test("queued startup recovery rechecks the confirmed original after Apply", async () => {
+  manualHandoff()
+  const gate = Promise.withResolvers()
+  let latest = settings
+  const first = mount({
+    runForProfile: (_, operation) => gate.promise.then(operation),
+    persisted: () => latest,
+  })
+  await flush()
+  latest = { profiles: { 1: { state: {}, originalLaunchOptions: "--newer" } } }
+  gate.resolve()
+  await flush()
+  assert.deepEqual(writes, [])
+  first.onDismount()
+  await restoredWithinTurn()
+})
+
+const enabled = () => ({
+  state: { autoManageByScope: { "steam-non-steam": true } },
+})
+
+async function snapshot(plugin) {
+  const result = Promise.withResolvers()
+  const stop = plugin.storeAdapter.subscribeApp("1", (value) => {
+    if (value.status !== "loading") result.resolve(value)
+  })
+  return result.promise.finally(stop)
+}
+
+test("page auto-apply cannot strip a wrapper while startup is waiting for metadata", async () => {
+  const wrapper = "mangohud ~/.dlo/run %command%"
+  current = wrapper
+  const first = mount()
+  await flush()
+  first.onDismount()
+  await restoredWithinTurn()
+  assert.equal(current, "")
+  const metadata = Promise.withResolvers()
+  const second = mount({ infoReady: metadata.promise, preferences: enabled() })
+  const applied = Promise.withResolvers()
+  second.platformAdapter.observeInfo(() =>
+    applied.resolve(second.sync.autoApplyIfEligible("1")),
+  )
+  metadata.resolve(info)
+  await applied.promise
+  await flush()
+  assert.equal(current, wrapper)
+  assert.deepEqual(
+    writes.map(({ value }) => value),
+    ["", wrapper],
+  )
+})
+
+test("a completed Reset retires its own handoff while another profile is blocked", async () => {
+  manualHandoff()
+  const gate = Promise.withResolvers()
+  const both = {
+    profiles: { 1: settings.profiles[1], 2: settings.profiles[1] },
+  }
+  const first = mount({
+    settingsReady: Promise.resolve(both),
+    runForProfile: (id, operation) =>
+      id === "2" ? gate.promise.then(operation) : operation(),
+  })
+  await flush()
+  assert.equal(current, info.COMMAND)
+  await first.sync.resetToEmpty(await snapshot(first))
+  assert.equal(current, "")
+  first.onDismount()
+  assert.deepEqual(Object.keys(await restoredWithinTurn()), [])
+  gate.resolve()
+  mount()
+  await flush()
+  assert.equal(current, "")
+  assert.deepEqual(
+    writes.map(({ value }) => value),
+    [info.COMMAND, ""],
+  )
+})
+
+test("dismount waits for an issued manual Apply, restores it, and resumes it on reload", async () => {
+  current = "--custom"
+  const first = mount()
+  await flush()
+  heldWrites = []
+  const applying = first.sync.applyManagedCommand(await snapshot(first))
+  await flush()
+  assert.equal(heldWrites.length, 1)
+  first.onDismount()
+  let finished = false
+  window.dloLaunchOptionsRestored.then(() => {
+    finished = true
+  })
+  await flush()
+  assert.equal(finished, false)
+  const [publish] = heldWrites
+  heldWrites = undefined
+  publish()
+  await applying
+  const restored = await restoredWithinTurn()
+  assert.equal(restored[1].originalLaunchOptions, "--custom")
+  assert.equal(current, "--custom")
+  mount({ settingsReady: Promise.resolve(first.settingsService.persisted()) })
+  await flush()
+  assert.equal(current, info.COMMAND)
+  assert.deepEqual(
+    writes.map(({ value }) => value),
+    [info.COMMAND, "--custom", info.COMMAND],
+  )
+})
+
+for (const change of ["scope", "profile", "original"]) {
+  test(`startup rechecks a changed ${change} when Steam delivers delayed details`, async () => {
+    current = ""
+    const preferences = enabled()
+    const callbacks = []
+    const plugin = mount({
+      preferences,
+      deferDetails: (callback) => callbacks.push(callback),
+    })
+    await flush()
+    assert.equal(callbacks.length, 1)
+    if (change === "scope")
+      preferences.state = { autoManageByScope: { "steam-non-steam": false } }
+    else {
+      const profiles = plugin.settingsService.persisted().profiles
+      profiles[1] = {
+        ...profiles[1],
+        ...(change === "profile"
+          ? { disableAutoManageLaunchOptions: true }
+          : { originalLaunchOptions: "--changed" }),
+      }
+    }
+    callbacks[0]()
+    await flush()
+    assert.deepEqual(writes, [])
+    assert.equal(current, "")
   })
 }

@@ -1,5 +1,5 @@
-import { LaunchOption } from "../shared"
-import { type LaunchOptionSort } from "../stores"
+import type { LaunchOption } from "../shared.ts"
+import type { LaunchOptionSort } from "../adapters/index.ts"
 
 export type LaunchOptionScope = "local" | "global"
 
@@ -38,7 +38,8 @@ function isLaunchOptionActive(
   getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
 ): boolean {
   const isActive = getAppLaunchOptionState(appid, item.id)
-  return isActive ? !!item.on : !!item.off
+  // The launcher ignores Off commands for unselected dropdown values.
+  return isActive ? !!item.on : !item.valueId && !!item.off
 }
 
 function sortLaunchOptions(

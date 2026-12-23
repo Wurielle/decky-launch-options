@@ -1,9 +1,10 @@
-import { profileFactory, Settings } from "../shared"
-import { clearProfileState, getLaunchOptionState } from "../utils"
-import { SetSettings } from "./types"
+import { isEqual } from "es-toolkit"
+import { type LaunchOption, profileFactory, type Settings } from "../shared.ts"
+import { clearProfileState, getLaunchOptionState } from "../utils/settings.ts"
+import type { SetSettings } from "./types.ts"
 
 export function createProfileActions(
-  settings: Settings,
+  getSettings: () => Settings,
   setSettings: SetSettings,
 ) {
   return {
@@ -17,11 +18,19 @@ export function createProfileActions(
       appid: string,
       launchOptionId: string,
       value: boolean,
+      renderedToggle?: LaunchOption,
     ) => {
       setSettings((draft) => {
         const launchOption = draft.launchOptions.find(
           (item) => item.id === launchOptionId,
         )
+        // The public API can directly enable a dropdown value. A rendered
+        // toggle must never gain that meaning when an earlier detach fails.
+        if (
+          renderedToggle &&
+          (launchOption?.valueId || !isEqual(launchOption, renderedToggle))
+        )
+          throw new Error("The launch option changed. Toggle it again.")
         if (!launchOption) return
 
         if (launchOption.valueId) {
@@ -57,19 +66,30 @@ export function createProfileActions(
       })
     },
     getAppLaunchOptionState: (appid: string, launchOptionId: string) => {
-      return getLaunchOptionState(settings, appid, launchOptionId)
+      return getLaunchOptionState(getSettings(), appid, launchOptionId)
     },
     setAppValueIdState: (
       appid: string,
       valueId: string,
       selectedLaunchOptionId: string,
       setAsDefault = false,
+      expectedIds?: string[],
     ) => {
       setSettings((draft) => {
         const siblings = draft.launchOptions.filter(
           (item) => item.valueId === valueId,
         )
-        if (siblings.length === 0) return
+        // A preceding save can fail after selection, removing the selected
+        // copy or changing the scope before this mutation is replayed.
+        if (
+          !valueId ||
+          !siblings.some((item) => item.id === selectedLaunchOptionId) ||
+          (expectedIds &&
+            (expectedIds.length !== siblings.length ||
+              siblings.some((item) => !expectedIds.includes(item.id)))) ||
+          siblings.some((item) => item.enableGlobally) !== setAsDefault
+        )
+          throw new Error("The dropdown changed. Select a value again.")
 
         if (setAsDefault) {
           siblings.forEach((item) => {
@@ -96,6 +116,7 @@ export function createProfileActions(
       })
     },
     getAppActiveLocalLaunchOptions: (appid: string) => {
+      const settings = getSettings()
       const appProfile = settings.profiles[appid]
       return settings.launchOptions.filter((item) => {
         if (item.enableGlobally) return false
@@ -108,6 +129,7 @@ export function createProfileActions(
       })
     },
     getAppActiveGlobalLaunchOptions: (appid: string) => {
+      const settings = getSettings()
       const appProfile = settings.profiles[appid]
       return settings.launchOptions.filter((item) => {
         if (!item.enableGlobally) return false
@@ -120,7 +142,7 @@ export function createProfileActions(
       })
     },
     getAppOriginalLaunchOptions: (appid: string) =>
-      settings.profiles[appid]?.originalLaunchOptions || "",
+      getSettings().profiles[appid]?.originalLaunchOptions || "",
     setAppOriginalLaunchOptions: (appid: string, command: string) => {
       setSettings((draft) => {
         draft.profiles[appid] = profileFactory({
@@ -130,7 +152,7 @@ export function createProfileActions(
       })
     },
     getAppDisableAutoManageLaunchOptions: (appid: string) =>
-      settings.profiles[appid]?.disableAutoManageLaunchOptions === true,
+      getSettings().profiles[appid]?.disableAutoManageLaunchOptions === true,
     setAppDisableAutoManageLaunchOptions: (appid: string, value: boolean) => {
       setSettings((draft) => {
         if (!value) {
@@ -146,7 +168,7 @@ export function createProfileActions(
       })
     },
     getAppOverrideCommandEnabled: (appid: string) =>
-      settings.profiles[appid]?.overrideCommandEnabled === true,
+      getSettings().profiles[appid]?.overrideCommandEnabled === true,
     setAppOverrideCommandEnabled: (appid: string, value: boolean) => {
       setSettings((draft) => {
         if (!value) {
@@ -162,7 +184,7 @@ export function createProfileActions(
       })
     },
     getAppOverrideCommand: (appid: string) =>
-      settings.profiles[appid]?.overrideCommand || "",
+      getSettings().profiles[appid]?.overrideCommand || "",
     setAppOverrideCommand: (appid: string, command: string) => {
       setSettings((draft) => {
         draft.profiles[appid] = profileFactory({

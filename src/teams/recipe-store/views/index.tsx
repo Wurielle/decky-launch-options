@@ -1,4 +1,5 @@
-import { fetchNoCors, toaster } from "@decky/api"
+import { usePlugin } from "../../../components/plugin-provider"
+import { fetchNoCors } from "@decky/api"
 import {
   ButtonItem,
   Focusable,
@@ -23,6 +24,7 @@ import { StoreRecipes } from "../store-recipes"
 import { StoreList } from "../store-list"
 
 export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
+  const { onNotify } = usePlugin()
   const [tab, setTab] = useState("stores")
   const [readyToShow, setReadyToShow] = useState(true)
   const [stores, setStores] = useState<SavedStore[]>([])
@@ -67,7 +69,11 @@ export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
         throw new Error(`Could not download store (HTTP ${response.status}).`)
       const store = parseStore(await response.json())
       setStores(updateStore(url, store))
-      toaster.toast({ title: "Store metadata updated", body: store.name })
+      onNotify({
+        tone: "success",
+        title: "Store metadata updated",
+        body: store.name,
+      })
     } catch (error) {
       setStoreError(error instanceof Error ? error.message : String(error))
     } finally {

@@ -1,3 +1,6 @@
+import { VanillaMachine } from "@zag-js/vanilla"
+import { createSettingsService } from "../src/core/settings-service.ts"
+import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
@@ -19,17 +22,33 @@ const boundaries = {
   "@decky/api": dataURL(
     `export const fetchNoCors=(url)=>globalThis.__presetUI.fetcher(url); export const toaster={toast:data=>globalThis.__presetUI.notifications.push(data)};`,
   ),
-  "../../hooks": dataURL(
-    `export const useSettings=()=>globalThis.__presetUI.actions;`,
+  "./use-preset-settings": dataURL(
+    `export const usePresetSettings=()=>({...globalThis.__presetUI.actions,toProfileKey:id=>id,onNotify:(n)=>globalThis.__presetUI.notifications.push(n)});`,
   ),
-  "../hooks": dataURL(
-    `export const useSettings=()=>globalThis.__presetUI.actions;`,
+  "../../components/plugin-provider": dataURL(
+    `export const PluginProvider='PluginProvider';`,
+  ),
+  "./plugin-provider": dataURL(`
+    export const PluginProvider="PluginProvider";
+    export const usePlugin=()=>({settings:{
+      persisted:()=>globalThis.__presetUI.settings,
+      store:{get state(){return globalThis.__presetUI.settings},subscribe:()=>()=>{}}
+    }});
+    export const useConfirmation=()=>{};
+  `),
+  "../core/machines": import.meta.resolve("../src/core/machines/index.ts"),
+  "@zag-js/react": dataURL(
+    `export const useMachine=(machine,props)=>globalThis.__presetUI.useMachine(machine,props);`,
   ),
   "@tanstack/react-query": dataURL(
-    `export const QueryClientProvider='QueryClientProvider'; export const useQueries=({queries})=>queries.map(options=>globalThis.__presetUI.query(options)); export const useQuery=options=>globalThis.__presetUI.query(options);`,
+    `export const useQueries=({queries})=>queries.map(options=>globalThis.__presetUI.query(options)); export const useQuery=options=>globalThis.__presetUI.query(options);`,
   ),
-  "../query": dataURL(`export const queryClient={};`),
-  "../../queries/settings": dataURL(`export const queryClient={}; export const presetPersistence={ready:Promise.resolve()};`),
+  "../../stores": dataURL(
+    `export const presetPersistence={ready:Promise.resolve()};`,
+  ),
+  "../../queries/preset-persistence": dataURL(
+    `export const presetRestorationKey=["preset-persistence-ready"];`,
+  ),
   "./modal-scroll-content": dataURL(
     `export const ModalScrollContent='ModalScrollContent';`,
   ),
@@ -74,9 +93,22 @@ function harness(settings, catalogs = new Map()) {
       const i = cursor++
       if (!current[i]) current[i] = { cleanup: fn(), deps }
     },
+    useMachine(machine, props) {
+      const i = cursor++
+      if (!current[i]) {
+        const actor = new VanillaMachine(machine, props)
+        actor.start()
+        current[i] = { actor, cleanup: () => actor.stop() }
+      }
+      return current[i].actor.service
+    },
     query(options) {
       if (options.queryKey[0] === "preset-persistence-ready")
-        return { data: true, isPending: fixture.restoring ?? false, isFetching: false }
+        return {
+          data: true,
+          isPending: fixture.restoring ?? false,
+          isFetching: false,
+        }
       const result = fixture.queryResult?.(options) ?? {
         data: catalogs.get(JSON.stringify(options.queryKey)),
         isPending: false,
@@ -198,7 +230,7 @@ test("preset authors appear in both views, only Wurielle has a verified badge, a
       })
       assert.ok(tree.includes(preset.author))
       assert.equal(badges(tree).length, preset === official ? 1 : 0)
-      const header = tree.find(node => node?.type === "DialogHeader")
+      const header = tree.find((node) => node?.type === "DialogHeader")
       const title = f.render(header)
       assert.ok(title.includes(preset.author))
       assert.ok(title.indexOf(preset.name) < title.indexOf(preset.author))
@@ -227,10 +259,19 @@ test("preset authors appear in both views, only Wurielle has a verified badge, a
     }
     const empty = f.render({
       type: PresetDialog,
-      props: { preset: { ...community, launchOptions: [] }, signal: new AbortController().signal, onClose() {} },
+      props: {
+        preset: { ...community, launchOptions: [] },
+        signal: new AbortController().signal,
+        onClose() {},
+      },
     })
     assert.equal(empty.includes("Launch options:"), false)
-    assert.equal(empty.some(node => node?.props?.["aria-label"] === "Preset launch options"), false)
+    assert.equal(
+      empty.some(
+        (node) => node?.props?.["aria-label"] === "Preset launch options",
+      ),
+      false,
+    )
   } finally {
     globalThis.localStorage = previousStorage
   }
@@ -327,7 +368,11 @@ test("preset dividers separate game and global presets without changing store or
     )
 
     loading = true
-    assert.equal(sections(render()).length, 1, "cached groups remain visible during refresh")
+    assert.equal(
+      sections(render()).length,
+      1,
+      "cached groups remain visible during refresh",
+    )
   } finally {
     globalThis.localStorage = previousStorage
   }
@@ -416,13 +461,13 @@ test("the preset page rebinds shared global definitions to the current game and 
 })
 
 test("the real settings hook exposes awaited preset actions backed by the current query cache", async () => {
-  const { useSettings } = await import(
-    await sourceModule("src/hooks.ts", {
-      react,
-      "./utils": await sourceModule("src/utils/settings.ts"),
-      "../utils": await sourceModule("src/utils/settings.ts"),
-      "./queries/settings": dataURL(
-        `export const keys={settings:()=>['settings']}; export const queryClient={getQueryData:()=>globalThis.__presetUI.settings}; export const useGetSettingsQuery=()=>({data:globalThis.__presetUI.settings,isFetched:true,isLoading:false}); export const useSetSettingsMutation=()=>({mutate:()=>{throw new Error('Expected awaited preset persistence')},mutateAsync:async settings=>{globalThis.__presetUI.settings=settings;globalThis.__presetUI.writes.push(settings)}});`,
+  const { usePresetSettings } = await import(
+    await sourceModule("src/teams/app-presets/use-preset-settings.ts", {
+      "../../components/plugin-provider": dataURL(
+        `export const usePlugin=()=>({settings:globalThis.__presetUI.service,store:{toProfileKey:id=>"library:"+id},loading:false});`,
+      ),
+      "@tanstack/react-store": dataURL(
+        `export const useStore=store=>store.state;`,
       ),
     })
   )
@@ -434,10 +479,18 @@ test("the real settings hook exposes awaited preset actions backed by the curren
     launchOptions: [],
     environmentVariableMerges: [],
   })
+  f.service = createSettingsService({
+    loadSettings: async () => structuredClone(f.settings),
+    saveSettings: async (settings) => {
+      f.writes.push(settings)
+      f.settings = settings
+    },
+  })
+  await f.service.load()
   let actions
   const element = {
     type: () => {
-      actions = useSettings()
+      actions = usePresetSettings()
       return null
     },
     props: {},
@@ -462,7 +515,7 @@ test("the real settings hook exposes awaited preset actions backed by the curren
     },
     store,
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   await actions.savePresetRecipe(
     prepared.launchOptions.map(launchOptionFactory),
     [],
@@ -481,7 +534,13 @@ test("the real settings hook exposes awaited preset actions backed by the curren
   )
   await actions.applyAppPreset(preset)
   assert.equal(f.writes.length, 2)
-  assert.equal(isPresetSelected(preset, f.settings), true)
+  assert.equal(
+    isPresetSelected(preset, f.settings, actions.toProfileKey(preset.appid)),
+    true,
+  )
+  assert.equal(f.settings.profiles["42"], undefined)
+  assert.deepEqual(f.settings.profiles["library:42"].state, { install: true })
+  f.service.dispose()
 })
 
 test("the per-app launch options page wires Presets and the Advanced selection reset to its exact app", async () => {
@@ -495,34 +554,19 @@ test("the per-app launch options page wires Presets and the Advanced selection r
     "@decky/ui": dataURL(
       `export * from '${ui}'; export const NavEntryPositionPreferences={},Tabs='Tabs',TextField='TextField',ToggleField='ToggleField'; export const useParams=()=>({appid:'1903340'});export const findModule=()=>({TabCount:'count'});`,
     ),
-    "@tanstack/react-store": dataURL(
-      `export const useStore=(_,selector)=>selector({useHierarchy:false,autoManageLaunchOptions:true,autoManageNonSteamLaunchOptions:true,showCommands:false,launchOptionSort:'local'});`,
+    "../../../../components/plugin-provider": dataURL(
+      `export const usePlugin=()=>globalThis.__presetUI.actions;export const useConfirmation=()=>{};`,
     ),
-    "../../../../stores": dataURL(`export const settingsStore={};`),
-    "../../../../hooks": dataURL(
-      `export const useSettings=()=>globalThis.__presetUI.actions;`,
-    ),
-    "../../../../query": dataURL(
-      `export const useGetInfoQuery=()=>({data:null}),useSetDloLaunchOptionsMutation=()=>({}),useDeleteOriginalLaunchOptionsBackupsMutation=()=>({});`,
-    ),
-    "../../../../utils": dataURL(
-      `export const appLaunchOptionsIncludesSupportedDloCommand=()=>true,appLaunchOptionsIsDloCommand=()=>false,countActiveLaunchOptions=()=>0,setAppLaunchOptions=()=>{},toHierarchicalLaunchOptions=()=>[];`,
-    ),
-    "../../hooks/use-app-launch-options-state": dataURL(
-      `export const useAppLaunchOptionsState=()=>({currentLaunchOptions:'',loadedLaunchOptionsAppid:'1903340',isNonSteamApp:false});`,
-    ),
-    "../../components/launch-option-list": dataURL(
-      `export const renderLaunchOptionItems=()=>null;`,
-    ),
+    "../../../../core/machines": import.meta
+      .resolve("../src/core/machines/index.ts"),
+    "../../components/launch-option-list": stub(["LaunchOptionList"]),
   }
   for (const [module, names] of Object.entries({
     "../../../../components/action-menu-button": ["ActionMenuButton"],
     "../../../../components/create-launch-option-form": [
       "CreateLaunchOptionForm",
     ],
-    "../../../../components/delete-launch-option-modal": [
-      "showDeleteLaunchOptionModal",
-    ],
+
     "../../../../components/launch-option-focus": ["LaunchOptionFocusList"],
     "../../../../components/update-launch-option-form": [
       "UpdateLaunchOptionForm",
@@ -551,20 +595,27 @@ test("the per-app launch options page wires Presets and the Advanced selection r
     launchOptions: [],
     environmentVariableMerges: [],
   })
-  let resetAppid
-  f.actions = new Proxy(
-    {
-      settings: f.settings,
-      loading: false,
-      getAppOriginalLaunchOptions: () => "",
-      resetAppLaunchOptionSelection: (appid) => {
-        resetAppid = appid
-      },
+  const { setup } = await import("./core-fixture.mjs")
+  const ctx = setup({ after() {} })
+  ctx.store.subscribeApp = () => () => {}
+  ctx.store.toProfileKey = (id) => id
+  ctx.platform.data.profiles = {
+    1903340: { state: { x: true }, originalLaunchOptions: "--kept" },
+  }
+  await ctx.settings.load()
+  f.actions = ctx
+  globalThis.window = {
+    setTimeout: (fn) => {
+      queueMicrotask(fn)
+      return 1
     },
-    { get: (target, key) => target[key] ?? (() => false) },
-  )
-  globalThis.window = { setTimeout: () => 1, clearTimeout: () => {} }
-  const tree = f.render({ type: AppLaunchOptionsPage, props: {} })
+    clearTimeout: () => {},
+  }
+  // Keep the keyed page mounted through the machine's async startup.
+  const page = AppLaunchOptionsPage()
+  f.render(page)
+  await tick()
+  const tree = f.render(page)
   const tabs = tree.find((node) => node?.type === "Tabs").props.tabs
   const presets = tabs.find((tab) => tab.title === "Presets")
   assert.ok(presets, "Presets is an actual app-page tab")
@@ -577,12 +628,22 @@ test("the per-app launch options page wires Presets and the Advanced selection r
       node?.type === "ButtonItem" &&
       node.props.label === "Reset launch options selection",
   )
-  assert.equal(advancedContent.props.children.at(-1), reset)
+  assert.equal(
+    advanced.find((node) => node?.type === "Focusable").props.children.at(-1),
+    reset,
+  )
   assert.equal(reset.props.children, "Reset")
   assert.equal(reset.props.layout, undefined)
   assert.equal(reset.props.disabled, false)
   reset.props.onClick()
-  assert.equal(resetAppid, "1903340")
+  await tick()
+  assert.deepEqual(ctx.platform.data.profiles["1903340"], {
+    state: {},
+    originalLaunchOptions: "--kept",
+  })
+  assert.equal(typeof presets.content.props.onReset, "function")
+  f.unmount(page)
+  ctx.settings.dispose()
 })
 
 test("the preset menu opens the store first and keeps selection reset available while presets load", async () => {
@@ -606,7 +667,13 @@ test("the preset menu opens the store first and keeps selection reset available 
   globalThis.localStorage = { getItem: () => null }
   f.queryResult = () => ({ isFetching: true, isPending: true })
   try {
-    const tree = f.render({ type: AppPresets, props: { appid: "42" } })
+    const tree = f.render({
+      type: AppPresets,
+      props: {
+        appid: "42",
+        onReset: () => f.actions.resetAppLaunchOptionSelection("42"),
+      },
+    })
     const refresh = tree.find(
       (node) => node?.props?.children === "Refresh presets",
     )
@@ -652,7 +719,7 @@ test("missing options in an imported recipe offer reviewed re-import even when n
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -726,13 +793,10 @@ test("conflicting choices discovered in an unimported recipe cannot partially ap
   const { PresetDialog } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -774,7 +838,7 @@ test("conflicting choices discovered in an unimported recipe cannot partially ap
   f.actions = {
     settings: f.settings,
     loading: false,
-    ...createPresetActions(
+    ...presetActions(
       () => f.settings,
       async (settings) => {
         f.writes.push(settings)
@@ -801,13 +865,10 @@ test("declining reviewed import applies only the explicitly confirmed subset and
   const { PresetDialog } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -853,7 +914,7 @@ test("declining reviewed import applies only the explicitly confirmed subset and
       return f.settings
     },
     loading: false,
-    ...createPresetActions(
+    ...presetActions(
       () => f.settings,
       async (settings) => {
         f.settings = settings
@@ -1172,13 +1233,10 @@ test("a reviewed re-import that still lacks a reference reports it as skipped, n
   const { PresetDialog } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -1217,7 +1275,7 @@ test("a reviewed re-import that still lacks a reference reports it as skipped, n
       return f.settings
     },
     loading: false,
-    ...createPresetActions(
+    ...presetActions(
       () => f.settings,
       async (settings) => {
         f.settings = settings
@@ -1262,9 +1320,6 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 test("published app fixture flows through the preset dialog, existing recipe review, and real selection persistence", async () => {
   const { AppPresets } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
-  )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
   )
   const { parsePreset, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
@@ -1317,7 +1372,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
       return f.settings
     },
     loading: false,
-    ...createPresetActions(
+    ...presetActions(
       () => f.settings,
       async (settings) => {
         f.settings = settings
@@ -1336,8 +1391,8 @@ test("published app fixture flows through the preset dialog, existing recipe rev
   const modal = f.modals[0]
   assert.equal(
     modal.element.type,
-    "QueryClientProvider",
-    "Decky modal roots need their own settings/query provider",
+    "PluginProvider",
+    "Decky modal roots need the shared plugin services",
   )
   let review = f.render(modal.element)
   assert.ok(
@@ -1376,11 +1431,18 @@ test("published app fixture flows through the preset dialog, existing recipe rev
   assert.equal(f.writes.length, 1)
   assert.equal(importModal.closed, true)
   review = f.render(modal.element)
-  const optionList = review.find((node) => node?.props?.["aria-label"] === "Preset launch options")
-  assert.equal(f.render(optionList).filter((node) => node?.type === "li").length, 10)
+  const optionList = review.find(
+    (node) => node?.props?.["aria-label"] === "Preset launch options",
+  )
+  assert.equal(
+    f.render(optionList).filter((node) => node?.type === "li").length,
+    10,
+  )
   assert.equal(review.includes("On command"), false)
   const applyPreset = f.actions.applyAppPreset
-  f.actions.applyAppPreset = async () => { throw new Error("Could not save preset") }
+  f.actions.applyAppPreset = async () => {
+    throw new Error("Could not save preset")
+  }
   review = f.render(modal.element)
   button(review, "Apply preset").props.onClick()
   await tick()
@@ -1390,7 +1452,9 @@ test("published app fixture flows through the preset dialog, existing recipe rev
   assert.ok(review.includes("Could not save preset"))
   let finishSave
   f.actions.applyAppPreset = async (...args) => {
-    await new Promise((resolve) => { finishSave = resolve })
+    await new Promise((resolve) => {
+      finishSave = resolve
+    })
     return applyPreset(...args)
   }
   review = f.render(modal.element)
@@ -1430,13 +1494,10 @@ test("global-protected preset choices explain skips without reimport and only ef
   const { AppPresets } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://global.test/store.json",
     store: {
@@ -1498,7 +1559,7 @@ test("global-protected preset choices explain skips without reimport and only ef
         return f.settings
       },
       loading: false,
-      ...createPresetActions(
+      ...presetActions(
         () => f.settings,
         async (next) => {
           f.settings = next
@@ -1562,9 +1623,10 @@ test("global-protected preset choices explain skips without reimport and only ef
       launchOptions: [{ recipeId: "renderer", launchOptionId: "low" }],
     }
     f.queryResult = (options) => ({
-      data: options.queryKey[0] === "app-presets"
-        ? { presets: [matching], errors: [] }
-        : [recipe],
+      data:
+        options.queryKey[0] === "app-presets"
+          ? { presets: [matching], errors: [] }
+          : [recipe],
       isFetching: false,
     })
     assert.equal(
@@ -1586,13 +1648,10 @@ test("reviewed recovery imports available options while preserving globally prot
   const { PresetDialog } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/shared.ts")
+  const { launchOptionFactory } = await import("../src/core/shared.ts")
   const store = {
     url: "https://global.test/store.json",
     store: {
@@ -1659,7 +1718,7 @@ test("reviewed recovery imports available options while preserving globally prot
       return f.settings
     },
     loading: false,
-    ...createPresetActions(
+    ...presetActions(
       () => f.settings,
       async (next) => {
         f.settings = next

@@ -3,12 +3,15 @@ import { test } from "node:test"
 import { produce } from "immer"
 import { sourceModule } from "./source-module.mjs"
 
-const utils = await sourceModule("src/utils/settings.ts")
+const utils = await sourceModule("src/core/utils/settings.ts")
 const { createProfileActions } = await import(
-  await sourceModule("src/settings/profile-actions.ts", { "../utils": utils })
+  await sourceModule("src/core/settings/profile-actions.ts", {
+    "../utils": utils,
+  })
 )
 const { getLaunchOptionState } = await import(utils)
-const { launchOptionFactory, profileFactory } = await import("../src/shared.ts")
+const { launchOptionFactory, profileFactory } =
+  await import("../src/core/shared.ts")
 
 test("resetting an app restores inherited selections without changing its settings or another app", () => {
   const settings = {
@@ -40,9 +43,12 @@ test("resetting an app restores inherited selections without changing its settin
     environmentVariableMerges: [],
   }
   let saved
-  createProfileActions(settings, (update) => {
-    saved = produce(settings, update)
-  }).resetAppLaunchOptionSelection("42")
+  createProfileActions(
+    () => settings,
+    (update) => {
+      saved = produce(settings, update)
+    },
+  ).resetAppLaunchOptionSelection("42")
 
   assert.deepEqual(saved.profiles["42"].state, {})
   for (const [id, active] of Object.entries({
@@ -65,8 +71,11 @@ test("resetting an app restores inherited selections without changing its settin
   )
   assert.equal(getLaunchOptionState(settings, "42", "local"), true)
 
-  createProfileActions(saved, (update) => {
-    saved = produce(saved, update)
-  }).resetAppLaunchOptionSelection("unknown")
+  createProfileActions(
+    () => saved,
+    (update) => {
+      saved = produce(saved, update)
+    },
+  ).resetAppLaunchOptionSelection("unknown")
   assert.equal(saved.profiles.unknown, undefined)
 })

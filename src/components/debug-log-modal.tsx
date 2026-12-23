@@ -1,23 +1,22 @@
 import { ModalRoot } from "@decky/ui"
 import { useEffect, useState } from "react"
 import { ModalScrollContent } from "./modal-scroll-content"
-import { get_debug_log } from "../query"
+import { usePlugin } from "./plugin-provider"
 
 export function DebugLogModal({ onClose }: { onClose: () => void }) {
-  const [log, setLog] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { platform } = usePlugin()
+  const [log, setLog] = useState<string | null>()
 
   useEffect(() => {
-    get_debug_log().then((result) => {
-      setLog(result)
-      setLoading(false)
-    })
-  }, [])
+    void platform
+      .getDebugLog()
+      .then(setLog, () => setLog("Failed to load run log."))
+  }, [platform])
 
   return (
     <ModalRoot onCancel={onClose} bAllowFullSize>
       <ModalScrollContent>
-        {loading ? (
+        {log === undefined ? (
           <div>Loading...</div>
         ) : log ? (
           <pre

@@ -1,0 +1,406 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { backupsMachine, connect } from "../src/core/machines/backups.ts"
+import { setup, profileKey } from "./core-fixture.mjs"
+import { startMachine, settle } from "./machine-fixture.mjs"
+
+const first = {
+  key: profileKey,
+  id: "1",
+  date: "2026-03-01T10:00:00Z",
+  command: "--custom",
+}
+const empty = { key: profileKey, id: "2", date: "unknown", command: "" }
+const unrelated = { ...first, key: "library:other", command: "--other" }
+
+test("reopening a failed list does not announce a cached error", async (t) => {
+  const { store, settings, platform } = setup(t)
+  const notices = []
+  const open = () =>
+    startMachine(t, backupsMachine, connect, {
+      settings,
+      platform,
+      profileKey,
+      capabilities: store.capabilities,
+      onNotify: (n) => notices.push(n),
+    })
+  platform.listBackups = async () => {
+    throw Error("once")
+  }
+  const a = open()
+  await settle()
+  a.actor.stop()
+  platform.listBackups = async () => [first]
+  const b = open()
+  await settle()
+  assert.deepEqual(b.api().backups, [first])
+  assert.equal(notices.length, 1)
+})
+
+test("delete-all during the initial read never republishes a deleted row", async (t) => {
+  const { store, settings, platform } = setup(t)
+  const gate = Promise.withResolvers()
+  let reads = 0
+  platform.listBackups = async () => (++reads === 1 ? gate.promise : [])
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  await settings.deleteAllBackups(profileKey)
+  gate.resolve([first])
+  await settle()
+  assert.equal(reads, 2)
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [])
+})
+
+test("headless actions enforce unsupported backup capabilities", async (t) => {
+  const { store, settings, platform, events } = setup(t)
+  await settings.load()
+  platform.backups = [first]
+  platform.copyToClipboard = async () => events.push("copy")
+  const capabilities = {
+    ...store.capabilities,
+    originalLaunchOptions: false,
+    copyCommand: false,
+  }
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities,
+  })
+  await settle()
+  api().copy(first.id)
+  api().restore(first.id)
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "ready")
+})
+
+async function start(t, backups = [first, empty, unrelated]) {
+  const fixture = setup(t)
+  const { platform, settings } = fixture
+  await settings.load()
+  platform.backups = backups
+  const notifications = []
+  const restored = []
+  const machine = startMachine(t, backupsMachine, connect, {
+    capabilities: fixture.store.capabilities,
+    settings,
+    platform,
+    profileKey,
+    onNotify: (notification) => notifications.push(notification),
+    onRestored: () =>
+      restored.push(
+        settings.persisted().profiles[profileKey].originalLaunchOptions,
+      ),
+  })
+  assert.equal(machine.api().state, "loading")
+  await settle()
+  assert.equal(machine.api().state, "ready")
+  return { ...fixture, ...machine, notifications, restored }
+}
+
+test("a removed backup's dialog cannot delete the next backup", async (t) => {
+  const { api, settings, platform } = await start(t)
+  api().requestDelete(first.id)
+  await settle()
+  const stale = api()
+  await settings.deleteBackup(profileKey, first.id)
+  await settle()
+  api().requestDelete(empty.id)
+  await settle()
+  stale.confirm()
+  stale.cancel()
+  await settle()
+  assert.deepEqual(platform.backups, [empty, unrelated])
+  assert.equal(api().pendingConfirmation.backupId, empty.id)
+  api().confirm()
+  await settle()
+  assert.deepEqual(platform.backups, [unrelated])
+})
+
+test("the observer tracks only this profile, updates an empty list and releases the query on stop", async (t) => {
+  const { api, actor, settings } = await start(t, [unrelated])
+  const query = settings.queryClient
+    .getQueryCache()
+    .find(settings.backupsQuery(profileKey))
+  assert.equal(query.getObserversCount(), 1)
+  assert.deepEqual(api().backups, [])
+  await settings.saveBackup(profileKey, "--saved")
+  await settle()
+  assert.deepEqual(
+    api().backups.map((item) => item.command),
+    ["--saved"],
+  )
+  actor.stop()
+  assert.equal(query.getObserversCount(), 0)
+  settings.queryClient.setQueryData(query.queryKey, [])
+  await settle()
+  assert.equal(api().backups.length, 1)
+})
+
+test("restore saves the original command, including an empty one, without writing to the store", async (t) => {
+  const { api, store, events, platform, notifications, restored } =
+    await start(t)
+  assert.deepEqual(api().backups, [first, empty])
+  for (const backup of [first, empty]) {
+    api().restore(backup.id)
+    await settle()
+    assert.equal(
+      platform.data.profiles[profileKey].originalLaunchOptions,
+      backup.command,
+    )
+    assert.deepEqual(notifications.at(-1), {
+      tone: "success",
+      title: "Backup restored",
+      body: backup.command || "(empty)",
+    })
+  }
+  assert.equal(store.command, "--custom")
+  assert.deepEqual(restored, [first.command, ""])
+  assert.deepEqual(events, ["save", "save"])
+})
+
+test("restore waits for persistence and ignores repeated actions across a backup refresh", async (t) => {
+  const { api, settings, platform, restored, events } = await start(t)
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async (data) => {
+    await gate.promise
+    await save(data)
+  }
+  api().restore(first.id)
+  api().restore(first.id)
+  await settle()
+  settings.queryClient.setQueryData(
+    settings.backupsQuery(profileKey).queryKey,
+    [empty],
+  )
+  await settle()
+  assert.equal(api().state, "restoring")
+  assert.deepEqual(restored, [])
+  api().restore(empty.id)
+  gate.resolve()
+  await settle()
+  assert.deepEqual(restored, [first.command])
+  assert.deepEqual(events, ["save"])
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [empty])
+})
+
+test("copy sends the raw command and handles a missing or rejecting clipboard", async (t) => {
+  const { api, platform, notifications, events } = await start(t)
+  const copied = []
+  api().copy(first.id)
+  await settle()
+  platform.copyToClipboard = async () => {
+    throw Error("denied")
+  }
+  api().copy(first.id)
+  await settle()
+  const failure = {
+    tone: "error",
+    title: "Copy failed",
+    body: "Clipboard unavailable.",
+  }
+  assert.deepEqual(notifications, [failure, failure])
+  platform.copyToClipboard = async (command) => copied.push(command)
+  for (const backup of [first, empty]) {
+    api().copy(backup.id)
+    await settle()
+    assert.deepEqual(notifications.at(-1), {
+      tone: "success",
+      title: "Copied to clipboard",
+      body: backup.command || "(empty)",
+    })
+  }
+  assert.deepEqual(copied, ["--custom", ""])
+  assert.deepEqual(events, [])
+})
+
+test("only confirmation deletes the selected backup and refreshes the list", async (t) => {
+  const { api, platform, events } = await start(t)
+  api().requestDelete(first.id)
+  await settle()
+  const date = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(first.date))
+  assert.equal(api().state, "confirmingDelete")
+  assert.deepEqual(api().pendingConfirmation, {
+    type: "deleteBackup",
+    backupId: first.id,
+    title: "Delete original launch options backup",
+    description: `Do you want to delete the backup from ${date}?`,
+  })
+  api().restore(empty.id)
+  api().cancel()
+  api().confirm()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().state, "ready")
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(platform.backups, [first, empty, unrelated])
+  api().requestDelete(empty.id)
+  await settle()
+  assert.equal(
+    api().pendingConfirmation.description,
+    "Do you want to delete the backup from unknown?",
+  )
+  api().cancel()
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(platform.backups, [empty, unrelated])
+  assert.deepEqual(api().backups, [empty])
+})
+
+test("cache changes retain a valid confirmation and dismiss a stale one", async (t) => {
+  const { api, settings, platform, events, notifications } = await start(t)
+  const { queryKey } = settings.backupsQuery(profileKey)
+  api().requestDelete(first.id)
+  await settle()
+  settings.queryClient.setQueryData(queryKey, [first])
+  await settle()
+  assert.equal(api().state, "confirmingDelete")
+  assert.deepEqual(api().backups, [first])
+  settings.queryClient.setQueryData(queryKey, [])
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.equal(api().pendingConfirmation, null)
+  api().confirm()
+  api().restore(first.id)
+  api().copy(first.id)
+  api().requestDelete(first.id)
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(events, [])
+  assert.deepEqual(notifications, [])
+  assert.equal(platform.backups.length, 3)
+})
+
+test("restore and delete failures preserve data and never notify success", async (t) => {
+  const { api, platform, settings, notifications, restored } = await start(t)
+  platform.saveSettings = async () => {
+    throw Error("offline")
+  }
+  platform.deleteBackup = async () => {
+    throw Error("read-only")
+  }
+  api().restore(first.id)
+  await settle()
+  assert.deepEqual(restored, [])
+  assert.equal(settings.actions.getAppOriginalLaunchOptions(profileKey), "")
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [first, empty])
+  assert.deepEqual(
+    notifications.map(({ tone, title }) => [tone, title]),
+    [
+      ["error", "Restore failed"],
+      ["error", "Delete failed"],
+    ],
+  )
+  assert.match(notifications[0].body, /offline/)
+  assert.match(notifications[1].body, /read-only/)
+})
+
+test("a query failure leaves loading, reports once and recovers after invalidation", async (t) => {
+  const { platform, settings, store } = setup(t)
+  await settings.load()
+  const notifications = []
+  const list = platform.listBackups
+  platform.listBackups = async () => {
+    throw Error("unavailable")
+  }
+  const { api } = startMachine(t, backupsMachine, connect, {
+    capabilities: store.capabilities,
+    settings,
+    platform,
+    profileKey,
+    onNotify: (notification) => notifications.push(notification),
+  })
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [])
+  assert.deepEqual(notifications, [
+    { tone: "error", title: "Failed to load backups", body: "unavailable" },
+  ])
+  platform.listBackups = list
+  await settings.saveBackup(profileKey, "--recovered")
+  await settle()
+  assert.equal(api().backups[0].command, "--recovered")
+  assert.equal(notifications.length, 1)
+})
+
+test("a resolved delete RPC that leaves the file in place reports failure", async (t) => {
+  const { api, settings, platform, notifications } = await start(t)
+  platform.deleteBackup = async () => {}
+  platform.deleteAllBackups = async () => {
+    platform.backups = [first, unrelated]
+  }
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(notifications.at(-1).title, "Delete failed")
+  assert.equal(notifications.at(-1).tone, "error")
+  assert.deepEqual(api().backups, [first, empty])
+  await assert.rejects(settings.deleteAllBackups(profileKey), /delete/)
+  await settle()
+  assert.deepEqual(api().backups, [first])
+})
+
+test("an inactive backup query cannot restore deleted items while reopening", async (t) => {
+  const { actor, settings, store, platform } = await start(t)
+  actor.stop()
+  await settings.deleteAllBackups(profileKey)
+  const gate = Promise.withResolvers()
+  platform.listBackups = () => gate.promise
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  assert.equal(api().state, "loading")
+  api().restore(first.id)
+  await settle()
+  assert.equal(settings.persisted().profiles[profileKey], undefined)
+  gate.resolve([])
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [])
+})
+
+test("reopening a cached list requires a fresh read even when the data is unchanged", async (t) => {
+  const { actor, settings, store, platform } = await start(t)
+  actor.stop()
+  const gate = Promise.withResolvers()
+  platform.listBackups = () => gate.promise
+  const { api } = startMachine(t, backupsMachine, connect, {
+    settings,
+    platform,
+    profileKey,
+    capabilities: store.capabilities,
+  })
+  await settle()
+  assert.equal(api().state, "loading")
+  assert.deepEqual(api().backups, [])
+  gate.resolve([first, empty])
+  await settle()
+  assert.equal(api().state, "ready")
+  assert.deepEqual(api().backups, [first, empty])
+})

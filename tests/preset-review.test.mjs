@@ -1,56 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { dataURL, sourceModule } from "./source-module.mjs"
-
-const jsx = dataURL(
-  `export const Fragment='Fragment'; export const jsx=(type,props,key)=>({type,props,key}); export const jsxs=jsx;`,
-)
-const react = dataURL(
-  `export const useState=init=>[typeof init==='function'?init():init,()=>{}]; export const useRef=()=>({current:null});`,
-)
-const ui = dataURL(
-  `export const ConfirmModal='ConfirmModal', DialogBody='DialogBody', DialogButton='DialogButton', DialogButtonPrimary='DialogButtonPrimary', DialogFooter='DialogFooter', DialogHeader='DialogHeader', Focusable='Focusable', ModalRoot='ModalRoot'; export function showModal(element){const modal={element,closed:false,Close(){this.closed=true}}; globalThis.__presetReview.modals.push(modal); return modal;}`,
-)
-const dialog = await import(
-  await sourceModule("src/components/batch-add-launch-options.tsx", {
-    react,
-    "react/jsx-runtime": jsx,
-    "@decky/ui": ui,
-    "../hooks": dataURL(
-      `export const useSettings=()=>globalThis.__presetReview.actions;`,
-    ),
-    "react-icons/fa": dataURL(`export const FaGlobe='FaGlobe';`),
-    "@tanstack/react-query": dataURL(
-      `export const QueryClientProvider='QueryClientProvider';`,
-    ),
-    "../query": dataURL(`export const queryClient={};`),
-    "./modal-scroll-content": dataURL(
-      `export const ModalScrollContent='ModalScrollContent';`,
-    ),
-  })
-)
-export function nodes(element) {
-  if (Array.isArray(element)) return element.flatMap(nodes)
-  if (!element || typeof element !== "object") return [element]
-  if (typeof element.type === "function")
-    return nodes(element.type(element.props))
-  return [element, ...nodes(element.props.children)]
-}
-const button = (tree, label) =>
-  tree.find((node) => node?.props?.children === label)
+import { settle } from "./machine-fixture.mjs"
+import {
+  fixture,
+  dialog,
+  nodes,
+  button,
+  click,
+} from "./recipe-review-fixture.mjs"
 
 test("preset recovery displays the existing recipe review and waits for its persisted import", async () => {
   let release
   let writes = 0
-  globalThis.__presetReview = {
-    modals: [],
-    actions: {
-      loading: false,
-      batchCreateLaunchOptions: () => {
-        throw new Error("Preset import must use awaited save")
-      },
-    },
-  }
   const operation = dialog.importRecipe(
     {
       name: "Renderer",
@@ -69,30 +30,22 @@ test("preset recovery displays the existing recipe review and waits for its pers
   Promise.resolve(operation).then((value) => {
     outcome = value
   })
-  const tree = nodes(globalThis.__presetReview.modals[0].element)
+  const tree = nodes(fixture.modals[0].element)
   assert.ok(tree.includes("setup && %command%"))
   assert.equal(writes, 0)
   button(tree, "Add to Decky Launch Options").props.onClick()
+  await settle()
   assert.equal(writes, 1)
   await Promise.resolve()
   assert.equal(outcome, "pending")
-  assert.equal(globalThis.__presetReview.modals[0].closed, false)
+  assert.equal(fixture.modals[0].closed, false)
   release()
   assert.equal(await operation, true)
-  assert.equal(globalThis.__presetReview.modals[0].closed, true)
+  assert.equal(fixture.modals[0].closed, true)
 })
 
 test("aborting preset review closes shortcut confirmations and captured stale callbacks cannot save", async () => {
   let writes = 0
-  globalThis.__presetReview = {
-    modals: [],
-    actions: {
-      loading: false,
-      batchCreateLaunchOptions: () => {
-        writes++
-      },
-    },
-  }
   const controller = new AbortController()
   const operation = dialog.importRecipe(
     {
@@ -106,18 +59,20 @@ test("aborting preset review closes shortcut confirmations and captured stale ca
       },
     },
   )
-  const tree = nodes(globalThis.__presetReview.modals[0].element)
+  const tree = nodes(fixture.modals[0].element)
   const shortcut = button(tree, "Add all without review").props.onClick
   const reviewed = button(tree, "Add to Decky Launch Options").props.onClick
-  const guardedSave =
-    globalThis.__presetReview.modals[0].element.props.children.props.save
+  const guardedSave = fixture.modals[0].element.props.children.props.save
   shortcut()
   shortcut()
-  const confirmations = globalThis.__presetReview.modals.slice(1)
+  await settle()
+  nodes(fixture.modals[0].element)
+  const confirmations = fixture.modals.slice(1)
+  assert.equal(confirmations.length, 1, "double click opens one confirmation")
   const staleOKs = confirmations.map((modal) => modal.element.props.onOK)
   controller.abort()
   assert.equal(await operation, false)
-  assert.equal(globalThis.__presetReview.modals[0].closed, true)
+  assert.equal(fixture.modals[0].closed, true)
   for (const confirmation of confirmations)
     assert.equal(
       confirmation.closed,
@@ -134,8 +89,8 @@ test("aborting preset review closes shortcut confirmations and captured stale ca
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(writes, 0, "no stale callback may reach the save boundary")
   assert.equal(
-    globalThis.__presetReview.modals.length,
-    3,
+    fixture.modals.length,
+    2,
     "stale shortcut must not open another modal",
   )
 })
@@ -143,7 +98,6 @@ test("aborting preset review closes shortcut confirmations and captured stale ca
 test("cancelled shortcut callbacks stay inert and completed reviews save exactly once", async () => {
   let writes = 0,
     release
-  globalThis.__presetReview = { modals: [], actions: { loading: false } }
   const operation = dialog.importRecipe(
     {
       name: "Recipe",
@@ -158,18 +112,19 @@ test("cancelled shortcut callbacks stay inert and completed reviews save exactly
       },
     },
   )
-  const tree = nodes(globalThis.__presetReview.modals[0].element)
-  const shortcut = button(tree, "Add all without review").props.onClick
-  shortcut()
-  const cancelled = globalThis.__presetReview.modals[1].element.props
+  const tree = nodes(fixture.modals[0].element)
+  await click(tree, "Add all without review")
+  const cancelled = fixture.modals[1].element.props
   cancelled.onCancel()
   cancelled.onOK()
   assert.equal(writes, 0)
-  shortcut()
-  const accepted = globalThis.__presetReview.modals[2].element.props
+  await settle()
+  await click(nodes(fixture.modals[0].element), "Add all without review")
+  const accepted = fixture.modals[2].element.props
   accepted.onOK()
   accepted.onOK()
   button(tree, "Add to Decky Launch Options").props.onClick()
+  await settle()
   assert.equal(writes, 1)
   release()
   assert.equal(await operation, true)
@@ -181,7 +136,6 @@ test("cancelled shortcut callbacks stay inert and completed reviews save exactly
 
 test("base review cancellation closes nested confirmation and late acceptance cannot import", async () => {
   let writes = 0
-  globalThis.__presetReview = { modals: [], actions: { loading: false } }
   const operation = dialog.importRecipe(
     { name: "Recipe", launchOptions: [{ id: "install" }] },
     {
@@ -190,13 +144,35 @@ test("base review cancellation closes nested confirmation and late acceptance ca
       },
     },
   )
-  const tree = nodes(globalThis.__presetReview.modals[0].element)
-  button(tree, "Add all without review").props.onClick()
-  const nested = globalThis.__presetReview.modals[1]
-  tree.find((node) => node?.type === "ModalRoot").props.onCancel()
+  const tree = nodes(fixture.modals[0].element)
+  const parent = await click(tree, "Add all without review")
+  const nested = fixture.modals[1]
+  parent.find((node) => node?.type === "ModalRoot").props.onCancel()
   assert.equal(await operation, false)
   assert.equal(nested.closed, true)
   nested.element.props.onOK()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(writes, 0)
+})
+
+test("preset review shows a persistence error and retries the scoped import", async () => {
+  let attempts = 0
+  const operation = dialog.importRecipe(
+    { name: "Recovery", launchOptions: [{ id: "renderer", on: "--renderer" }] },
+    {
+      save: async (options) => {
+        assert.equal(options[0].id, "renderer")
+        if (++attempts === 1) throw new Error("Cannot persist preset")
+      },
+    },
+  )
+  const modal = fixture.modals[0]
+  const retry = await click(nodes(modal.element), "Add to Decky Launch Options")
+  assert.equal(modal.closed, false)
+  assert.ok(retry.includes("Cannot persist preset"))
+  await click(retry, "Add to Decky Launch Options")
+  assert.equal(await operation, true)
+  assert.equal(attempts, 2)
+  assert.equal(modal.closed, true)
+  assert.deepEqual(fixture.writes, [])
 })

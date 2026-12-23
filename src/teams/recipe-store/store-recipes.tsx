@@ -7,12 +7,13 @@ import {
   PanelSectionRow,
   TextField,
 } from "@decky/ui"
+import { usePlugin } from "../../components/plugin-provider"
 import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 import { StateMessage } from "../../components/state-message"
 import { TabLoading } from "../../components/tab-loading"
 import { FaSyncAlt } from "react-icons/fa"
-import { importRecipeEventType } from "../../shared"
+import { importRecipeEventType } from "../../core/shared"
 import {
   LaunchOptionControl,
   LaunchOptionControls,
@@ -29,26 +30,32 @@ export function StoreRecipes({
   store: GithubStore
   storeUrl?: string
 }) {
+  const { settings } = usePlugin()
   const [search, setSearch] = useState("")
   const url = getRecipesUrl(store)
-  const recipes = useQuery({
-    queryKey: ["store-recipes", url],
-    staleTime: 60_000,
-    retry: false,
-    enabled: store.type === "github",
-    select: (data) =>
-      [...data].sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-      ),
-    queryFn: async () => {
-      const source = new URL(url)
-      source.searchParams.set("_", String(Date.now()))
-      const response = await fetchNoCors(source.href)
-      if (!response.ok)
-        throw new Error(`Could not download recipes (HTTP ${response.status}).`)
-      return readRecipeCatalog(response)
+  const recipes = useQuery(
+    {
+      queryKey: ["store-recipes", url],
+      staleTime: 60_000,
+      retry: false,
+      enabled: store.type === "github",
+      select: (data) =>
+        [...data].sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        ),
+      queryFn: async () => {
+        const source = new URL(url)
+        source.searchParams.set("_", String(Date.now()))
+        const response = await fetchNoCors(source.href)
+        if (!response.ok)
+          throw new Error(
+            `Could not download recipes (HTTP ${response.status}).`,
+          )
+        return readRecipeCatalog(response)
+      },
     },
-  })
+    settings.queryClient,
+  )
   const query = search.trim().toLocaleLowerCase()
   const filteredRecipes = recipes.data?.filter((recipe) =>
     recipe.name.toLocaleLowerCase().includes(query),

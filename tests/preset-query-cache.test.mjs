@@ -11,7 +11,7 @@ const { presetQueryOptions } = await import(
 const { bindPresetToApp, prepareRecipeImport, applyPreset } = await import(
   await sourceModule("src/teams/app-presets/model.ts")
 )
-const { launchOptionFactory } = await import("../src/shared.ts")
+const { launchOptionFactory } = await import("../src/core/shared.ts")
 const store = {
   url: "https://example.test/store.json",
   store: {
