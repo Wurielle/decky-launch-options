@@ -15,6 +15,10 @@ export const routes = {
     `/environment-variable-merges-manager/${page}`,
 }
 
+// Imported IDs may contain route separators or equal the Create page's "new".
+export const managerItemKey = (id: string) =>
+  `item-${encodeURIComponent(JSON.stringify(id).slice(1, -1))}`
+
 export const profileFactory = (profile: Partial<Profile> = {}): Profile => ({
   state: {},
   originalLaunchOptions: "",

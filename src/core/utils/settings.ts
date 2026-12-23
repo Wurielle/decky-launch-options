@@ -4,9 +4,33 @@ import {
   defaultEnvironmentVariableMerges,
   environmentVariableMergeFactory,
   type LaunchOption,
+  profileFactory,
   type Settings,
   type StoredSettings,
 } from "../shared.ts"
+
+// Adapter keys and imported IDs are opaque, including Object.prototype names.
+export function ownValue<T>(
+  record: Record<string, T> | undefined,
+  key: string,
+) {
+  return record && Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined
+}
+
+export function getOrCreateProfile(
+  draft: WritableDraft<Settings>,
+  key: string,
+) {
+  const existing = ownValue(draft.profiles, key)
+  if (existing) return existing
+  const profile = profileFactory()
+  // Computed properties define own data even for "__proto__". Assignment
+  // through an Immer draft would invoke the inherited setter for that key.
+  draft.profiles = { ...draft.profiles, [key]: profile }
+  return profile
+}
 
 export function normalizeSettings(
   nextSettings?: StoredSettings | null,
@@ -70,7 +94,7 @@ export function clearProfileState(
 ) {
   for (const profile of Object.values(draft.profiles)) {
     for (const id of ids) {
-      delete profile.state[id]
+      if (ownValue(profile.state, id) !== undefined) delete profile.state[id]
     }
   }
 }
@@ -145,17 +169,17 @@ export function getSelectedValueIdLaunchOptionId(
   )
   if (siblings.length === 0) return null
 
-  const appProfile = settings.profiles[appid]
+  const appProfile = ownValue(settings.profiles, appid)
 
   // Explicit user choice wins.
   const explicitlyEnabled = siblings.find(
-    (item) => appProfile?.state?.[item.id] === true,
+    (item) => ownValue(appProfile?.state, item.id) === true,
   )
   if (explicitlyEnabled) return explicitlyEnabled.id
 
   // Any explicit state on this group without a true means user selected Disabled.
   const hasExplicitState = siblings.some(
-    (item) => appProfile?.state && item.id in appProfile.state,
+    (item) => ownValue(appProfile?.state, item.id) !== undefined,
   )
   if (hasExplicitState) return null
 
@@ -188,9 +212,8 @@ export function getLaunchOptionState(
     )
   }
 
-  const appProfile = settings.profiles[appid]
-  if (appProfile && launchOptionId in appProfile.state) {
-    return appProfile.state[launchOptionId]
-  }
-  return !!launchOption.enableGlobally
+  const appProfile = ownValue(settings.profiles, appid)
+  return (
+    ownValue(appProfile?.state, launchOptionId) ?? !!launchOption.enableGlobally
+  )
 }

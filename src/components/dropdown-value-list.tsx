@@ -124,7 +124,9 @@ function DropdownValueRows({ api, onEdit }: DropdownValueListProps) {
                 })}
                 <LaunchOptionControl control="actions">
                   <LaunchOptionActionButton
-                    onEdit={() => onEdit(sibling.id)}
+                    onEdit={() => {
+                      if (api.canEditValue(sibling.id)) onEdit(sibling.id)
+                    }}
                     onDuplicate={() => api.duplicateValue(sibling.id)}
                     onDelete={() => api.requestDeleteValue(sibling.id)}
                   />

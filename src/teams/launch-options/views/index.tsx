@@ -11,7 +11,7 @@ import {
   useCreateLaunchOption,
 } from "../../../components/create-launch-option-form"
 import { UpdateLaunchOptionForm } from "../../../components/update-launch-option-form"
-import { routes } from "../../../core/shared"
+import { managerItemKey, routes } from "../../../core/shared"
 
 export function LaunchOptionsPage() {
   const { settings, loading } = usePlugin()
@@ -29,9 +29,12 @@ export function LaunchOptionsPage() {
       title={"Launch options"}
       showTitle={true}
       disableRouteReporting={true}
-      page={route(api.selectedId)}
+      page={route(api.isNew ? "new" : managerItemKey(api.selectedId))}
       onPageRequested={(page) =>
-        api.select(api.items.find(({ id }) => route(id) === page)?.id ?? "new")
+        api.select(
+          api.items.find(({ id }) => route(managerItemKey(id)) === page)?.id ??
+            null,
+        )
       }
       pages={[
         {
@@ -48,8 +51,8 @@ export function LaunchOptionsPage() {
         ...api.items.map(({ id, title }) => ({
           icon: <FaTerminal />,
           title,
-          identifier: id,
-          route: route(id),
+          identifier: managerItemKey(id),
+          route: route(managerItemKey(id)),
           content: (
             <DialogBody>
               <UpdateLaunchOptionForm

@@ -32,8 +32,9 @@ function confirmationDialog(pending: EditorApi["pendingConfirmation"]) {
   if (pending.type === "globalEnable") {
     return {
       title: "Enable globally",
-      description:
-        "This will clear all per-app selections for this launch option. Do you want to continue?",
+      description: pending.createValueId
+        ? `Creating this value will make it the global default for "${pending.createValueId}" and clear all per-app selections for that dropdown. Continue?`
+        : "This will clear all per-app selections for this launch option. Do you want to continue?",
       okText: "Confirm",
       cancelText: "Cancel",
     }

@@ -59,7 +59,7 @@ function Editor({
     onNotify,
   })
   const api = connectLaunchOptionEditor(service)
-  if (!api.data) return null
+  if (!api.data) return <div>This launch option is no longer available.</div>
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "22px" }}>
