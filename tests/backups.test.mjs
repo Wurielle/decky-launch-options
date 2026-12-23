@@ -287,6 +287,50 @@ test("cache changes retain a valid confirmation and dismiss a stale one", async 
   assert.equal(platform.backups.length, 3)
 })
 
+for (const change of [{ date: "2026-03-02" }, { command: "--replacement" }]) {
+  test(`an old confirmation cannot follow a changed ${Object.keys(change)[0]} under the same backup ID`, async (t) => {
+    const { api, settings, platform, restored } = await start(t)
+    const menu = api()
+    menu.requestDelete(first.id)
+    await settle()
+    const dialog = api()
+    const replacement = { ...first, ...change }
+    platform.backups = [replacement]
+    await settings.queryClient.fetchQuery(settings.backupsQuery(profileKey))
+    await settle()
+    assert.equal(api().pendingConfirmation, null)
+    dialog.confirm()
+    menu.restore(first.id)
+    await settle()
+    assert.deepEqual(restored, [])
+    assert.deepEqual(platform.backups, [replacement])
+    api().requestDelete(first.id)
+    await settle()
+    const valid = api()
+    await settings.queryClient.fetchQuery(settings.backupsQuery(profileKey))
+    await settle()
+    assert.equal(api().pendingConfirmation.backupId, first.id)
+    valid.confirm()
+    await settle()
+    assert.deepEqual(platform.backups, [])
+  })
+}
+
+test("confirm rechecks the current cache even before the replacement observer runs", async (t) => {
+  const { api, settings, platform } = await start(t)
+  api().requestDelete(first.id)
+  await settle()
+  api().confirm()
+  platform.backups = [{ ...first, command: "--replacement" }]
+  settings.queryClient.setQueryData(
+    settings.backupsQuery(profileKey).queryKey,
+    platform.backups,
+  )
+  await settle()
+  assert.equal(platform.backups[0].command, "--replacement")
+  assert.equal(api().pendingConfirmation, null)
+})
+
 test("restore and delete failures preserve data and never notify success", async (t) => {
   const { api, platform, settings, notifications, restored } = await start(t)
   platform.saveSettings = async () => {
@@ -385,6 +429,78 @@ test("overlapping deletions verify fresh rows without restoring or reporting a d
   assert.deepEqual(notifications, [])
   assert.deepEqual(restored, [])
 })
+
+for (const all of [false, true]) {
+  test(
+    `an earlier verification cannot re-enable a deletion awaiting its reply (all=${all})`,
+    { timeout: 2000 },
+    async (t) => {
+      const { api, settings, platform, restored, events } = await start(t)
+      const stale = Promise.withResolvers()
+      const reply = Promise.withResolvers()
+      const list = platform.listBackups
+      platform.listBackups = () => {
+        platform.listBackups = list
+        return stale.promise
+      }
+      platform.copyToClipboard = async () => events.push("copy")
+      const a = settings.deleteBackup(profileKey, first.id)
+      await settle()
+      const menu = api()
+      const method = all ? "deleteAllBackups" : "deleteBackup"
+      const remove = platform[method].bind(platform)
+      platform[method] = async (...args) => {
+        await remove(...args)
+        await reply.promise
+      }
+      const b = settings[method](profileKey, empty.id)
+      await settle()
+      assert.deepEqual(platform.backups, [unrelated])
+      assert.deepEqual(api().backups, [])
+      stale.resolve([empty])
+      await a
+      await settle()
+      assert.deepEqual(api().backups, [])
+      menu.restore(empty.id)
+      menu.copy(empty.id)
+      menu.requestDelete(empty.id)
+      await settle()
+      assert.deepEqual(restored, [])
+      assert.deepEqual(events, [])
+      assert.equal(api().pendingConfirmation, null)
+      reply.resolve()
+      await b
+      assert.deepEqual(api().backups, [])
+    },
+  )
+}
+
+test(
+  "Apply waits for history dispatch after a clear but not for the backup response",
+  { timeout: 2000 },
+  async (t) => {
+    const { settings, platform, sync, store, events } = await start(t)
+    const clear = Promise.withResolvers()
+    const history = Promise.withResolvers()
+    platform.deleteAllBackups = async () => {
+      platform.backups = []
+      await clear.promise
+    }
+    platform.saveBackup = () => {
+      events.push("backup")
+      return history.promise
+    }
+    const clearing = settings.deleteAllBackups(profileKey)
+    const applying = sync.autoApplyIfEligible(store.snapshot().appId)
+    await settle()
+    assert.deepEqual(events, [])
+    clear.resolve()
+    await Promise.all([clearing, applying])
+    assert.deepEqual(events, ["backup", "save", "write"])
+    history.resolve()
+    await settle()
+  },
+)
 
 test("cancelling the opening read cannot publish cached backups before verification", async (t) => {
   const { actor, settings, store, platform } = await start(t)

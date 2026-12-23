@@ -61,7 +61,7 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
     `export const toaster = {toast: notice => globalThis.__dloRecipeFixture.notifications.push(notice)};`,
   ),
   "@tanstack/react-store": dataURL(
-    `export const useStore = (_, select) => select();`,
+    `export const useStore = (store, select = state => state) => select(store.state);`,
   ),
   "../adapters/decky": dataURL(
     `export const platformAdapter = {}, storeAdapter = {};`,
@@ -70,6 +70,7 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
     export const launchOptionsSyncService = {}, preferencesStore = {};
     export const settingsService = {
       load: async () => globalThis.__dloRecipeFixture.settings,
+      readOnly: {get state(){return globalThis.__dloRecipeFixture.readOnly}},
       store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
       persisted: () => globalThis.__dloRecipeFixture.settings,
       committedSettings: () => undefined,
@@ -98,6 +99,7 @@ const dialog = await import(
 let fixture
 beforeEach((t) => {
   fixture = {
+    readOnly: false,
     settings: {
       profiles: {},
       launchOptions: [],
@@ -154,6 +156,20 @@ const recipe = {
     { id: "mangohud-config", name: "MANGOHUD_CONFIG", delimiter: "," },
   ],
 }
+
+test("the provider shows provisional settings without hiding the review", async () => {
+  fixture.readOnly = true
+  const tree = openRecipe(recipe)
+  assert.ok(
+    tree.some((node) => typeof node === "string" && node.includes("read-only")),
+  )
+  assert.ok(tree.includes("MANGOHUD_CONFIG"))
+  fixture.readOnly = false
+  const refreshed = await click(tree, "Refresh settings")
+  assert.ok(!button(refreshed, "Refresh settings"))
+  assert.ok(refreshed.includes("MANGOHUD_CONFIG"))
+  assert.equal(fixture.writes.length, 0)
+})
 
 test("recipe review shows commands and merge delimiters, then saves both in one write", async () => {
   const tree = openRecipe(recipe)
