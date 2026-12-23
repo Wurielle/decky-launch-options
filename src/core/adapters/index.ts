@@ -71,11 +71,13 @@ export interface StoreAdapter {
   writeAppCommand(appId: string, command: string): Promise<void>
 
   // False means no write was issued. An unconfirmed write may have landed.
+  // Compare both the live command and its scope before invoking the setter.
   writeAppCommandIfCurrent?(
     appId: string,
     expected: string,
     command: string,
     isEligible: () => boolean,
+    expectedScopeId: string,
   ): Promise<boolean | "unconfirmed">
 
   listApps?(): Promise<StoreAppSummary[]>

@@ -128,7 +128,44 @@ test("Set reports partial success when the file changed before fsync failed", as
   assert.equal(store.command, "--custom")
 })
 
+test("Get observes the command after a delayed settings read", async (t) => {
+  const { platform, store, get } = await start(t)
+  const gate = Promise.withResolvers()
+  platform.loadSettings = () => gate.promise
+  const result = get(1)
+  await settle()
+  store.command = "launcher"
+  gate.resolve(platform.data)
+  assert.equal((await result).managed, true)
+})
+
 for (const optOut of ["scope", "profile"]) {
+  for (const command of ["launcher", undefined]) {
+    test(`Set rechecks ${command ?? "missing data"} after a ${optOut} opt-out during readiness`, async (t) => {
+      const { store, preferences, settings, set } = await start(t)
+      const gate = Promise.withResolvers()
+      store.isLauncherReady = () => gate.promise
+      const setting = set()
+      await settle()
+      if (optOut === "scope") {
+        preferences.setState((p) => {
+          p.autoManageByScope.games = false
+        })
+      } else {
+        settings.actions.setAppDisableAutoManageLaunchOptions("1", true)
+        await settings.flush()
+      }
+      store.command = command
+      gate.resolve(true)
+      const result = await setting
+      assert.equal(result.ok, command !== undefined)
+      if (command === undefined) assert.equal(result.settingsSaved, true)
+      assert.equal(result.managed, command === undefined ? null : true)
+      assert.equal(result.launchOptions[0].id, "one")
+      assert.equal(store.command, command)
+    })
+  }
+
   test(`Set reports a Steam edit while saving with ${optOut} auto-management disabled`, async (t) => {
     const { platform, store, preferences, set, get } = await start(t)
     if (optOut === "scope") {

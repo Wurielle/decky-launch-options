@@ -41,11 +41,14 @@ export function appLaunchOptionsIsDloCommand(
 // command can supply its launcher.
 function shellClauses(command: string): string[][] {
   const tokens = command.match(
-    /[;&|\n]|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
+    /#[^\n]*|[;&|\n]|(?:[^\s"'\\;&|]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g,
   )
   const clauses: string[][] = []
   let words: string[] = []
   for (const token of tokens ?? []) {
+    // Only an unquoted # at the start of a word opens a comment. Keep
+    // the newline as a separator so a following command is still visible.
+    if (token.startsWith("#")) continue
     if (/^[;&|\n]$/.test(token)) {
       if (words.length) clauses.push(words)
       words = []
@@ -75,6 +78,29 @@ function inlineCommand(words: string[]) {
       const separator = words.indexOf("--", index + 1)
       if (separator < 0) break
       index = separator + 1
+      continue
+    }
+    if (/(?:^|\/)nice$/.test(word)) {
+      index++
+      const flag = words[index]
+      if (flag === "-n" || flag === "--adjustment") {
+        if (!/^[+-]?\d+$/.test(words[index + 1])) break
+        index += 2
+      } else if (/^(?:-n|--adjustment=|-)[+-]?\d+$/.test(flag)) index++
+      continue
+    }
+    if (/(?:^|\/)time$/.test(word)) {
+      index++
+      while (words[index]?.startsWith("-")) {
+        const flag = words[index]
+        if (
+          /^(?:-[apvq]+|--append|--portability|--quiet|--verbose)$/.test(flag)
+        )
+          index++
+        else if (/^(?:-[fo]|--format|--output)$/.test(flag)) index += 2
+        else if (/^(?:-[fo].+|--(?:format|output)=)/.test(flag)) index++
+        else break
+      }
       continue
     }
     if (!/(?:^|\/)env$/.test(word)) break
@@ -165,6 +191,22 @@ function classifyCommand(
         dataOnly = false
         if (command[0] === "shift" || command[0] === "set") changedArgs = true
         if (!changedArgs && /^(?:\$@|\$\{@\})$/.test(command[0])) {
+          // "$@" can supply only the wrapper prefix. Never discard an
+          // appended launcher and then save the script as its own original.
+          const tail = command.slice(1)
+          if (tail.some(mentionsLauncher)) {
+            const placeholder = tail.indexOf("%command%")
+            if (game < 0 && placeholder >= 0) {
+              const expanded = inlineCommand([
+                ...shell.args,
+                ...tail.slice(0, placeholder),
+              ])
+              if (isLauncher(expanded[0])) return true
+              if (isDataCommand(expanded[0])) continue
+            }
+            uncertain = true
+            continue
+          }
           forward = true
           continue
         }
@@ -281,18 +323,23 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     expected: string,
     command: string,
     isEligible: () => boolean,
+    expectedScopeId: string,
   ) {
     let attempted = false
-    const confirmed = await updateAppLaunchOptions(Number(appId), (current) => {
-      if (
-        !launchOptionsLifecycle.active ||
-        current !== expected ||
-        !isEligible()
-      )
-        return
-      attempted = true
-      return command
-    })
+    const confirmed = await updateAppLaunchOptions(
+      Number(appId),
+      (current, shortcut) => {
+        if (
+          !launchOptionsLifecycle.active ||
+          scopeId(shortcut) !== expectedScopeId ||
+          current !== expected ||
+          !isEligible()
+        )
+          return
+        attempted = true
+        return command
+      },
+    )
     if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(appId)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
@@ -416,6 +463,7 @@ function updateAppLaunchOptions(
     let registration: { unregister(): void } | undefined
     let finished = false
     let expected: string | undefined
+    let expectedShortcut: boolean | undefined
     let endWrite: (() => void) | undefined
     const finish = (confirmed = false) => {
       finished = true
@@ -439,7 +487,8 @@ function updateAppLaunchOptions(
             // The setter returns before Steam publishes the change. Keep the
             // subscription until it does, so startup cannot read the old value.
             if (expected !== undefined) {
-              if (current === expected) finish(true)
+              if (current === expected && isNonSteamApp === expectedShortcut)
+                finish(true)
               return
             }
             if (typeof current === "string") {
@@ -447,6 +496,7 @@ function updateAppLaunchOptions(
               if (next === current) return finish(true)
               if (next !== undefined) {
                 expected = next
+                expectedShortcut = isNonSteamApp
                 // Reading cached details and acknowledging the setter have
                 // independent deadlines, including during dismount.
                 clearTimeout(timeout)
