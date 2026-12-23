@@ -375,6 +375,259 @@ test("dropdown uses reverse display order, unique copies, fallback and bounded m
   )
 })
 
+function nestedEditor(t, settings, launchOptionId) {
+  return startMachine(t, launchOptionEditorMachine, connect, {
+    settings,
+    mode: "edit",
+    launchOptionId,
+    commonOnly: false,
+    syncCommonFields: false,
+  })
+}
+
+function holdNextSave(platform) {
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = async (data) => {
+    platform.saveSettings = save
+    await gate.promise
+    await save.call(platform, data)
+  }
+  return gate
+}
+
+for (const timing of ["dispatch", "replay"]) {
+  test(`reorder checks the reviewed dropdown on ${timing} after a failed move between groups`, async (t) => {
+    const { api, settings, platform } = await editor(t, {}, [
+      { id: "a", valueId: "version" },
+      { id: "b", valueId: "version" },
+      { id: "c", valueId: "channel" },
+      { id: "d", valueId: "version" },
+    ])
+    const nested = nestedEditor(t, settings, "b")
+    nested.api().setField("valueId", "channel")
+    await settle()
+    const before = settings.persisted()
+    const gate = holdNextSave(platform)
+    nested.api().setField("valueId", "version")
+    await settle()
+    const rendered = api()
+    assert.deepEqual(
+      rendered.siblings.map((item) => item.id),
+      ["d", "b", "a"],
+    )
+    if (timing === "replay") {
+      rendered.moveValue("b", -1)
+      await settle()
+      assert.deepEqual(
+        api().siblings.map((item) => item.id),
+        ["b", "d", "a"],
+      )
+    }
+    gate.reject(Error("move failed"))
+    await settle()
+    if (timing === "dispatch") {
+      rendered.moveValue("d", 1)
+      await settle()
+    } else await assert.rejects(settings.flush(), /dropdown changed/i)
+    assert.deepEqual(platform.data, before)
+    assert.deepEqual(settings.store.state, before)
+    assert.equal(
+      settings.actions.getAppLaunchOptionState("other-app", "b"),
+      true,
+    )
+  })
+
+  for (const action of [
+    "setFallback",
+    "setField",
+    "duplicateValue",
+    "requestDeleteValue",
+  ]) {
+    test(`${action} checks the reviewed command on ${timing} after a nested rollback`, async (t) => {
+      const { api, settings, platform, events } = await editor(t, {}, [
+        { id: "a", name: "Mode", valueId: "mode", fallbackValue: true },
+        { id: "b", name: "Mode", valueId: "mode", on: "--original" },
+      ])
+      const nested = nestedEditor(t, settings, "b")
+      const before = settings.persisted()
+      const gate = holdNextSave(platform)
+      nested.api().setField("on", "--optimistic")
+      await settle()
+      const menu = api()
+      const field = nested.api()
+      assert.equal(menu.siblings[0].on, "--optimistic")
+      const select = async () => {
+        if (action === "setField") field.setField("fallbackValue", true)
+        else if (action === "setFallback") menu.setFallback("b", true)
+        else menu[action]("b")
+        await settle()
+        if (action === "requestDeleteValue" && timing === "replay") {
+          assert.equal(api().pendingConfirmation.name, "--optimistic")
+          api().confirm()
+          await settle()
+        }
+      }
+      if (timing === "replay") {
+        await select()
+        const values = settings.store.state.launchOptions
+        if (action === "duplicateValue") assert.equal(values.length, 3)
+        else if (action === "requestDeleteValue") assert.equal(values.length, 1)
+        else
+          assert.equal(
+            values.find((item) => item.id === "b").fallbackValue,
+            true,
+          )
+      }
+      gate.reject(Error("edit failed"))
+      await settle()
+      if (timing === "dispatch") await select()
+      else await assert.rejects(settings.flush(), /dropdown.*changed/i)
+      assert.equal(api().pendingConfirmation, null)
+      assert.deepEqual(settings.store.state, before)
+      assert.deepEqual(platform.data.launchOptions, before.launchOptions)
+      assert.deepEqual(events, [])
+    })
+  }
+}
+
+test("an older menu cannot duplicate again after this editor's copy finishes", async (t) => {
+  const { api, events } = await editor(t)
+  const menu = api()
+  api().duplicateValue("a")
+  await settle()
+  menu.duplicateValue("a")
+  await settle()
+  assert.equal(api().siblings.length, 4)
+  assert.deepEqual(events, ["save"])
+})
+
+test("a value menu expires when a different sibling changes", async (t) => {
+  const { api, settings, find } = await editor(t)
+  const menu = api()
+  settings.actions.updateLaunchOption(find("b"), "on", "--changed", false)
+  await settings.flush()
+  menu.duplicateValue("a")
+  menu.requestDeleteValue("a")
+  await settle()
+  assert.equal(api().siblings.length, 3)
+  assert.equal(api().pendingConfirmation, null)
+})
+
+for (const explicit of [true, false]) {
+  test(`editing a duplicate preserves the ${explicit ? "global" : "implicit"} default`, async (t) => {
+    const { api, settings, find } = await editor(t, {}, [
+      {
+        id: "a",
+        on: "--first",
+        valueId: "mode",
+        enableGlobally: explicit,
+        fallbackValue: explicit,
+      },
+      { id: "b", on: "--second", valueId: "mode" },
+    ])
+    const original = find("a")
+    api().duplicateValue("a")
+    await settle()
+    const copy = api().siblings.find(
+      (item) => item.valueName === "--first (Copy)",
+    )
+    assert.equal(copy.enableGlobally, false)
+    assert.equal(copy.fallbackValue, false)
+    nestedEditor(t, settings, copy.id).api().setField("on", "--new")
+    await settle()
+    assert.equal(find(copy.id).on, "--new")
+    assert.deepEqual(find("a"), original)
+    assert.equal(
+      settings.actions.getAppLaunchOptionState("other-app", "a"),
+      true,
+    )
+    assert.equal(
+      settings.actions.getAppLaunchOptionState("other-app", copy.id),
+      false,
+    )
+  })
+}
+
+test("single removal clears only its profile flags across apps before a stable ID is reused", async (t) => {
+  const { api, settings } = await editor(t, {}, [{ id: "a" }, { id: "other" }])
+  await settings.update((draft) => {
+    draft.profiles.two = profileFactory({ state: { a: false, other: false } })
+  })
+  api().requestDelete()
+  await settle()
+  api().confirm()
+  await settle()
+  settings.actions.batchCreateLaunchOptions([
+    launchOptionFactory({ id: "a", on: "--new" }),
+    launchOptionFactory({ id: "other", on: "--updated" }),
+  ])
+  await settings.flush()
+  const { profiles } = settings.persisted()
+  assert.deepEqual(profiles[profileKey].state, { b: false, other: true })
+  assert.deepEqual(profiles.two.state, { other: false })
+  assert.equal(settings.actions.getAppLaunchOptionState(profileKey, "a"), false)
+})
+
+test("a late copy rejoins its frozen group and is removed with it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { api, settings, platform } = await editor(t, { deleteByValueId: true })
+  const gate = holdNextSave(platform)
+  api().duplicateValue("b")
+  await settle()
+  const copy = api().siblings.at(-1)
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.equal(api().siblings.length, 3)
+  gate.resolve()
+  await settle()
+  assert.deepEqual(api().siblings.at(-1), copy)
+  settings.actions.createLaunchOption(
+    launchOptionFactory({ id: "unrelated", valueId: "version" }),
+  )
+  await settings.flush()
+  api().requestDelete()
+  await settle()
+  assert.deepEqual(api().pendingConfirmation.ids, ["c", "b", "a", copy.id])
+  api().confirm()
+  await settle()
+  assert.deepEqual(
+    platform.data.launchOptions.map((item) => item.id),
+    ["unrelated", "other"],
+  )
+})
+
+for (const result of ["group", "value", "rejected", "unmounted"]) {
+  test(`a timed-out deletion closes only the original editor on confirmed success (${result})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let closed = 0
+    const { api, platform, actor, settings } = await editor(
+      t,
+      { deleteByValueId: true, onDelete: () => closed++ },
+      [{ id: "a", valueId: "mode" }],
+    )
+    const gate = holdNextSave(platform)
+    if (result === "value") api().requestDeleteValue("a")
+    else api().requestDelete()
+    await settle()
+    api().confirm()
+    await settle()
+    t.mock.timers.tick(5000)
+    await settle()
+    assert.equal(closed, 0)
+    assert.equal(api().activeId, "a")
+    if (result === "unmounted") actor.stop()
+    if (result === "rejected") gate.reject(Error("failed"))
+    else gate.resolve()
+    await settle()
+    assert.equal(
+      settings.persisted().launchOptions.length,
+      result === "rejected" ? 1 : 0,
+    )
+    assert.equal(closed, result === "group" || result === "value" ? 1 : 0)
+  })
+}
+
 test("deleting the active dropdown value retargets fallback, then first remaining, then closes", async (t) => {
   let closed = 0
   const { api, find } = await editor(t, { onDelete: () => closed++ })
@@ -759,10 +1012,12 @@ for (const field of ["enableGlobally", "valueId"]) {
     api().duplicateValue("a")
     await settle()
     const copy = api().siblings.at(-1)
-    assert.equal(copy.enableGlobally, true)
+    assert.equal(copy.enableGlobally, false)
+    assert.equal(copy.fallbackValue, false)
+    assert.equal(api().data.enableGlobally, true)
     assert.equal(copy.valueId, field === "valueId" ? "new-mode" : "mode")
     assert.equal(api().syncedLaunchOptionIds.length, 3)
-    // The optimistic copy is now the default when reopening the editor.
+    // A nested editor can still open on the optimistic copy.
     const reopened = startMachine(t, launchOptionEditorMachine, connect, {
       mode: "edit",
       settings,
@@ -797,7 +1052,8 @@ test("rejecting an optimistic duplicate cannot retarget its editor to the missin
   }
   api().duplicateValue("b")
   await settle()
-  const id = api().siblings.find((item) => item.fallbackValue).id
+  const id = api().siblings.at(-1).id
+  assert.equal(api().siblings.find((item) => item.fallbackValue).id, "b")
   assert.notEqual(id, "b")
   actor.stop()
   let closed = 0

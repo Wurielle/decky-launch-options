@@ -287,7 +287,9 @@ export function BatchAddLaunchOptions({
             </DialogButtonPrimary>
             <DialogButton
               style={{ flex: 1 }}
-              disabled={api.state !== "reviewing"}
+              disabled={
+                api.state !== "reviewing" && api.state !== "awaitingSave"
+              }
               onClick={api.cancel}
             >
               Cancel

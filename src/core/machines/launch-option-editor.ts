@@ -60,6 +60,7 @@ interface EditorSchema {
     | "confirmingDeleteValue"
   refs: {
     submitted: { draft: LaunchOption; priorityInput: string | null } | null
+    mounted: boolean
   }
   context: {
     confirmationId: number
@@ -74,7 +75,12 @@ interface EditorSchema {
     options: LaunchOption[]
   }
   event:
-    | { type: "SET_FIELD"; field: Field; value: LaunchOption[Field] }
+    | {
+        type: "SET_FIELD"
+        field: Field
+        value: LaunchOption[Field]
+        reviewed?: LaunchOption[]
+      }
     | { type: "PRIORITY_INPUT"; value: string }
     | {
         type:
@@ -85,9 +91,25 @@ interface EditorSchema {
           | "VALUE_DELETED"
       }
     | ConfirmationEvent
-    | { type: "MOVE_VALUE"; id: string; direction: -1 | 1 }
-    | { type: "DUPLICATE_VALUE" | "REQUEST_DELETE_VALUE"; id: string }
-    | { type: "SET_FALLBACK"; id: string; value: boolean }
+    | {
+        type: "MOVE_VALUE"
+        id: string
+        direction: -1 | 1
+        reviewed: LaunchOption[]
+      }
+    | {
+        type: "DUPLICATE_VALUE"
+        id: string
+        reviewed: LaunchOption[]
+        frozen: string[]
+      }
+    | { type: "REQUEST_DELETE_VALUE"; id: string; reviewed: LaunchOption[] }
+    | {
+        type: "SET_FALLBACK"
+        id: string
+        value: boolean
+        reviewed: LaunchOption[]
+      }
   action:
     | "change"
     | "toggleAdvanced"
@@ -189,28 +211,38 @@ function reconcileCreate({ context, refs, prop, send }: Editor) {
 
 // Observe this recipe's own save, even when other editors queue writes.
 function actions(
-  { prop }: Editor,
+  { prop, refs }: Editor,
   done?: (saved?: Settings, warning?: boolean) => void,
+  onLateCommit?: (saved: Settings) => void,
 ) {
+  const settings = prop("settings")
+  const editorId = prop("launchOptionId")
   return createLaunchOptionActions((recipe) => {
-    void prop("settings")
-      .update(recipe)
-      .then(
-        (saved) => done?.(saved),
-        (error: unknown) => {
-          // A write can reach disk before a durability check fails. Follow
-          // the confirmed contents without showing a second success toast.
-          const committed = prop("settings").committedSettings(error)
-          done?.(committed, true)
-          prop("onNotify")?.({
-            tone: "error",
-            title: committed
-              ? "Launch option save warning"
-              : "Unable to save launch option",
-            body: error instanceof Error ? error.message : String(error),
+    void settings.update(recipe).then(
+      (saved) => done?.(saved),
+      (error: unknown) => {
+        // A write can reach disk before a durability check fails. Follow
+        // the confirmed contents without showing a second success toast.
+        const committed = settings.committedSettings(error)
+        done?.(committed, true)
+        if (!committed && onLateCommit)
+          void settings.lateCommit(error)?.then((saved) => {
+            if (
+              saved &&
+              refs.get("mounted") &&
+              prop("launchOptionId") === editorId
+            )
+              onLateCommit(saved)
           })
-        },
-      )
+        prop("onNotify")?.({
+          tone: "error",
+          title: committed
+            ? "Launch option save warning"
+            : "Unable to save launch option",
+          body: error instanceof Error ? error.message : String(error),
+        })
+      },
+    )
   })
 }
 
@@ -241,7 +273,7 @@ function change(
       value,
       prop("syncCommonFields"),
       ids,
-      field === "enableGlobally"
+      field === "enableGlobally" || field === "fallbackValue"
         ? launchOptionTargets(options, data.id)
         : undefined,
     )
@@ -265,7 +297,7 @@ const confirmation = {
 
 export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
-  refs: () => ({ submitted: null }),
+  refs: () => ({ submitted: null, mounted: false }),
   context: ({ prop, bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     // Same-tick submits must see both the latest field edit and any in-flight save.
@@ -324,7 +356,14 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           actions: ["request"],
         },
         REQUEST_DELETE_VALUE: {
-          guard: (editor) => !!dropdownValue(current(editor), editor.event.id),
+          guard: (editor) => {
+            const snapshot = current(editor)
+            const { id, reviewed } = editor.event
+            return (
+              !!dropdownValue(snapshot, id) &&
+              isEqual(launchOptionTargets(snapshot.options, id), reviewed)
+            )
+          },
           target: "confirmingDeleteValue",
           actions: ["request"],
         },
@@ -392,24 +431,31 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         // While every value is optimistically absent, a rollback can restore
         // a different sibling before the pending active deletion settles.
         let lastActive: ActiveGroup | undefined
-        return settings.store.subscribe(({ prevVal, currentVal }) => {
-          if (prevVal.launchOptions === currentVal.launchOptions) return
-          const { data, siblings } = current(editor, prevVal.launchOptions)
-          if (data) lastActive = { data, siblings }
-          refresh(lastActive)
-          const after = current(editor, currentVal.launchOptions)
-          if (
-            data?.id !== after.data?.id ||
-            data?.priority !== after.data?.priority
-          )
-            context.set("priorityInput", null)
-          const pending = context.get("pending")
-          if (pending && !isCurrent(after, pending))
-            editor.send({
-              type: "CANCEL",
-              confirmationId: context.get("confirmationId"),
-            })
-        })
+        editor.refs.set("mounted", true)
+        const unsubscribe = settings.store.subscribe(
+          ({ prevVal, currentVal }) => {
+            if (prevVal.launchOptions === currentVal.launchOptions) return
+            const { data, siblings } = current(editor, prevVal.launchOptions)
+            if (data) lastActive = { data, siblings }
+            refresh(lastActive)
+            const after = current(editor, currentVal.launchOptions)
+            if (
+              data?.id !== after.data?.id ||
+              data?.priority !== after.data?.priority
+            )
+              context.set("priorityInput", null)
+            const pending = context.get("pending")
+            if (pending && !isCurrent(after, pending))
+              editor.send({
+                type: "CANCEL",
+                confirmationId: context.get("confirmationId"),
+              })
+          },
+        )
+        return () => {
+          editor.refs.set("mounted", false)
+          unsubscribe()
+        }
       },
     },
     actions: {
@@ -420,6 +466,14 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const { event, context } = editor
         if (context.get("submitting")) return
         if (event.type === "SET_FIELD") {
+          if (event.field === "fallbackValue" && !context.get("draft")) {
+            const { data, options } = current(editor)
+            if (
+              !data ||
+              !isEqual(launchOptionTargets(options, data.id), event.reviewed)
+            )
+              return
+          }
           if (event.field === "priority") context.set("priorityInput", null)
           change(editor, event.field, event.value)
         } else if (event.type === "PRIORITY_INPUT") {
@@ -476,7 +530,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             review({
               type: "deleteValue",
               id: value.id,
-              name: value.name || "Unnamed",
+              name: valueLabel(value),
               valueId: value.valueId,
             })
         } else if (event.type === "REQUEST_DELETE") {
@@ -508,19 +562,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           change(editor, "enableGlobally", true)
           return
         }
-        const remove = actions(editor, (saved, warning) => {
-          if (!saved) {
-            // A rejected duplicate may have vanished permanently. Keep the
-            // sibling chosen by the subscription unless this value returned.
-            if (
-              data?.id === pending.id &&
-              prop("settings").store.state.launchOptions.some(
-                (item) => item.id === data.id && item.valueId === data.valueId,
-              )
-            )
-              context.set("activeId", data.id)
-            return
-          }
+        const closeIfRemoved = (saved: Settings) => {
           // A later optimistic deletion can already have emptied the list.
           // Only close for the write that actually removed the last value.
           if (
@@ -528,15 +570,35 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             !current(editor, saved.launchOptions, data).siblings.length
           )
             prop("onDelete")?.()
-          if (warning) return
-          prop("onNotify")?.({
-            tone: "success",
-            title:
-              pending.type === "delete" && pending.deleteGroup
-                ? "Launch options removed"
-                : "Launch option removed",
-          })
-        })
+        }
+        const remove = actions(
+          editor,
+          (saved, warning) => {
+            if (!saved) {
+              // A rejected duplicate may have vanished permanently. Keep the
+              // sibling chosen by the subscription unless this value returned.
+              if (
+                data?.id === pending.id &&
+                prop("settings").store.state.launchOptions.some(
+                  (item) =>
+                    item.id === data.id && item.valueId === data.valueId,
+                )
+              )
+                context.set("activeId", data.id)
+              return
+            }
+            closeIfRemoved(saved)
+            if (warning) return
+            prop("onNotify")?.({
+              tone: "success",
+              title:
+                pending.type === "delete" && pending.deleteGroup
+                  ? "Launch options removed"
+                  : "Launch option removed",
+            })
+          },
+          closeIfRemoved,
+        )
         if (pending.type === "delete" && pending.deleteGroup)
           remove.deleteLaunchOptionsByIds(
             [...pending.ids],
@@ -557,34 +619,63 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const { options, siblings, hidePerValue } = current(editor)
         const value = siblings.find((item) => item.id === event.id)
         if (!hidePerValue || !value) return
+        const targets = launchOptionTargets(options, value.id)
         if (event.type === "MOVE_VALUE") {
+          if (!isEqual(targets, event.reviewed)) return
           const target = siblings[siblings.indexOf(value) + event.direction]
-          if (target) actions(editor).swapLaunchOptions(value.id, target.id)
+          if (target)
+            actions(editor).swapLaunchOptions(value.id, target.id, targets)
         } else if (event.type === "SET_FALLBACK") {
+          // A same-tick reorder doesn't change which value was selected.
+          if (!isEqual(new Set(targets), new Set(event.reviewed))) return
           actions(editor).updateLaunchOption(
             value,
             "fallbackValue",
             event.value,
             false,
+            undefined,
+            targets,
           )
         } else if (event.type === "DUPLICATE_VALUE") {
+          // A second click can be queued before the first copy renders.
+          // Only this editor's intervening copies may extend the review.
+          const added = new Set(
+            context
+              .get("syncedLaunchOptionIds")
+              .filter((id) => !event.frozen.includes(id)),
+          )
+          if (
+            !isEqual(
+              targets.filter((item) => !added.has(item.id)),
+              event.reviewed,
+            )
+          )
+            return
           const copy = launchOptionFactory({
             ...value,
             id: undefined,
+            enableGlobally: false,
+            fallbackValue: false,
             valueName: getCopyLabel(
               valueLabel(value),
               siblings.map(valueLabel),
             ),
           })
           context.set("syncedLaunchOptionIds", (ids) => [copy.id, ...ids])
-          actions(editor, (saved) => {
-            if (!saved)
-              context.set("syncedLaunchOptionIds", (ids) =>
-                ids.filter((id) => id !== copy.id),
-              )
-          }).createLaunchOption(copy, {
+          actions(
+            editor,
+            (saved) => {
+              if (!saved)
+                context.set("syncedLaunchOptionIds", (ids) =>
+                  ids.filter((id) => id !== copy.id),
+                )
+            },
+            () => {
+              context.set("syncedLaunchOptionIds", (ids) => [copy.id, ...ids])
+            },
+          ).createLaunchOption(copy, {
             id: value.id,
-            reviewed: launchOptionTargets(options, value.id),
+            reviewed: targets,
           })
         }
       },
@@ -610,6 +701,16 @@ export function connect(service: Service<EditorSchema>) {
     service,
     context.get("options"),
   )
+  // Decky's menu can retain this render's callbacks across a rollback.
+  const reviewed = data ? launchOptionTargets(options, data.id) : []
+  const frozen = context.get("syncedLaunchOptionIds")
+  // Only allow same-turn copies and reorders if the group still matched
+  // when the user clicked, before Zag queued the event.
+  const stillRendered = (id: string) =>
+    isEqual(
+      launchOptionTargets(prop("settings").store.state.launchOptions, id),
+      reviewed,
+    )
   return {
     state: state.get(),
     mode: prop("mode"),
@@ -636,7 +737,7 @@ export function connect(service: Service<EditorSchema>) {
     groupOptions: quickSelectChoices(options, "group"),
     valueIdOptions: quickSelectChoices(options, "valueId"),
     setField: <K extends Field>(field: K, value: LaunchOption[K]) =>
-      send({ type: "SET_FIELD", field, value }),
+      send({ type: "SET_FIELD", field, value, reviewed }),
     toggleAdvanced: () => send({ type: "TOGGLE_ADVANCED" }),
     setPriorityInput: (value: string) =>
       send({ type: "PRIORITY_INPUT", value }),
@@ -644,13 +745,17 @@ export function connect(service: Service<EditorSchema>) {
     submit: () => send({ type: "SUBMIT" }),
     requestDelete: () => send({ type: "REQUEST_DELETE" }),
     requestDeleteValue: (id: string) =>
-      send({ type: "REQUEST_DELETE_VALUE", id }),
+      send({ type: "REQUEST_DELETE_VALUE", id, reviewed }),
     moveValue: (id: string, direction: -1 | 1) =>
-      send({ type: "MOVE_VALUE", id, direction }),
-    duplicateValue: (id: string) => send({ type: "DUPLICATE_VALUE", id }),
+      send({ type: "MOVE_VALUE", id, direction, reviewed }),
+    duplicateValue: (id: string) => {
+      if (stillRendered(id))
+        send({ type: "DUPLICATE_VALUE", id, reviewed, frozen })
+    },
     valueDeleted: () => send({ type: "VALUE_DELETED" }),
-    setFallback: (id: string, value: boolean) =>
-      send({ type: "SET_FALLBACK", id, value }),
+    setFallback: (id: string, value: boolean) => {
+      if (stillRendered(id)) send({ type: "SET_FALLBACK", id, value, reviewed })
+    },
     ...connectConfirmation(context.get("confirmationId"), send),
   }
 }
