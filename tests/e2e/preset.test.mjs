@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { journey } from "./fixture.mjs"
-import { portal } from "./launches.mjs"
+import { journey, resolveGame } from "./fixture.mjs"
+import { portal, hollow } from "./launches.mjs"
 import { sourceModule } from "../source-module.mjs"
 
 const { createPresetActions } = await import(
@@ -42,6 +42,53 @@ const recipe = {
     },
   ],
 }
+
+test("Recovering a recipe keeps previous launch commands on unrelated and future games", async (t) => {
+  const { settings, platform, importRecipe } = await journey(t)
+  const actions = createPresetActions(settings.update, {
+    toProfileKey: (id) => id,
+  })
+  const local = [
+    {
+      id: "quality",
+      name: "Quality",
+      valueId: "quality",
+      on: "QUALITY=default",
+    },
+    { id: "fps", name: "FPS", valueId: "fps", on: "RATE=60" },
+    { id: "overlay", name: "Overlay", on: "OVERLAY=enabled" },
+  ]
+  await importRecipe({ launchOptions: local })
+  settings.actions.setAppLaunchOptionState(hollow, "overlay", false)
+  await settings.flush()
+  const expected = [["/fixture/game"], { QUALITY: "default", RATE: "60" }]
+  const future = "99999"
+  const check = () => {
+    assert.equal(platform.data.profiles[future], undefined)
+    for (const id of [portal, hollow, future])
+      assert.deepEqual(resolveGame(platform.data, id), expected)
+  }
+  check()
+  const recovered = {
+    ...recipe,
+    launchOptions: [
+      { ...local[0], valueId: "fps" },
+      { ...local[1], valueId: "render" },
+      { ...local[2], valueId: "overlay" },
+      ...recipe.launchOptions,
+    ],
+  }
+  for (let n = 0; n < 2; n++) {
+    await importRecipe(recovered, { save: actions.savePresetRecipe })
+    await settings.load()
+    check()
+  }
+  await actions.applyAppPreset(preset)
+  await settings.load()
+  assert.equal(resolveGame(platform.data, portal)[1].DLO_QA_PRESET, "portal")
+  for (const id of [hollow, future])
+    assert.deepEqual(resolveGame(platform.data, id), expected)
+})
 
 test("Portal recovers a missing recipe without activating it for Hollow Knight", async (t) => {
   const { prepare, verify, step, settings, platform, p, importRecipe } =
