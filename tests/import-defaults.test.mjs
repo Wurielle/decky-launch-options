@@ -6,6 +6,7 @@ import {
   connect,
 } from "../src/core/machines/recipe-import.ts"
 import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
+import { createLaunchOptionActions } from "../src/core/settings/launch-option-actions.ts"
 import { profileKey, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
@@ -27,6 +28,59 @@ const globalIds = (options) =>
     .filter((item) => item.enableGlobally)
     .map((item) => item.id)
     .sort()
+
+test("batch import rejects malformed groups before changing settings", () => {
+  const draft = {
+    launchOptions: [],
+    profiles: {},
+    environmentVariableMerges: [],
+  }
+  const actions = createLaunchOptionActions((recipe) => recipe(draft))
+  for (const group of [null, 123, false, {}, []]) {
+    assert.throws(
+      () =>
+        actions.batchCreateLaunchOptions([
+          launchOptionFactory({ id: "valid" }),
+          { ...launchOptionFactory({ id: "invalid" }), group },
+        ]),
+      /group/i,
+    )
+    assert.deepEqual(draft.launchOptions, [])
+  }
+})
+
+for (const skipReview of [false, true]) {
+  test(`reimport detaches a global without losing Off via ${skipReview ? "Add all" : "review"}`, async (t) => {
+    const a = { id: "a", valueId: "quality", on: "--a", enableGlobally: true }
+    const b = { id: "b", valueId: "quality", on: "--b" }
+    const { api, settings, platform } = await review(
+      t,
+      skipReview ? [b, a] : [a, b],
+      [{ id: "a", on: "--new" }],
+    )
+    const { actions } = settings
+    actions.setAppLaunchOptionState("off", "a", false)
+    await settings.flush()
+    assert.equal(api().hasGlobalOptions, true)
+    if (skipReview) {
+      api().requestAddAllWithoutReview()
+      await settle()
+      api().confirm()
+    } else api().submit()
+    await settle()
+    assert.equal(api().state, "closed")
+    await settings.load()
+    assert.deepEqual(platform.data.profiles.off.state, { a: false, b: false })
+    assert.deepEqual(platform.data.profiles[profileKey].state, { b: true })
+    assert.equal(actions.getAppLaunchOptionState("off", "a"), false)
+    assert.equal(actions.getAppLaunchOptionState("off", "b"), false)
+    assert.deepEqual(actions.getAppActiveGlobalLaunchOptions("off"), [])
+    assert.deepEqual(
+      actions.getAppActiveGlobalLaunchOptions("fresh").map((item) => item.on),
+      ["--new"],
+    )
+  })
+}
 
 for (const existingB of [true, false]) {
   test(`partial import of a ${existingB ? "local" : "new"} value keeps the omitted global sibling in preview and on disk`, async (t) => {

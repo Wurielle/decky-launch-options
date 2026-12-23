@@ -20,25 +20,78 @@ import {
 } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
-// Each keystroke is a live save, but a temporary merge must not become the
-// starting point of the next rename. Only reuse snapshots produced by this
-// edit, including when a failed intermediate save rolls back a queued rename.
-export function createValueIdEdit(source: Settings) {
-  const steps = new WeakMap([[source.launchOptions, source.profiles]])
-  const includes = (settings: Settings) =>
-    steps.get(settings.launchOptions) === settings.profiles
+// A replay may undo unrelated writes. Only the two dropdowns, their order
+// and their per-app choices can affect a move. A label edit is independent.
+function sameMoveInputs(
+  before: Settings,
+  after: Settings,
+  option: LaunchOption,
+  destination: string,
+) {
+  const affected = (settings: Settings) =>
+    settings.launchOptions.filter(
+      (item) =>
+        item.id === option.id ||
+        (item.valueId &&
+          (item.valueId === option.valueId || item.valueId === destination)),
+    )
+  const items = affected(before)
+  const definitions = (options: LaunchOption[]) =>
+    options.map(({ name: _name, ...definition }) => definition)
+  if (!isEqual(definitions(items), definitions(affected(after)))) return false
+  if (before.profiles === after.profiles) return true
+  const keys = new Set([
+    ...Object.keys(before.profiles),
+    ...Object.keys(after.profiles),
+  ])
+  for (const key of keys) {
+    const previous = ownValue(before.profiles, key)?.state
+    const current = ownValue(after.profiles, key)?.state
+    if (
+      previous !== current &&
+      items.some(({ id }) => ownValue(previous, id) !== ownValue(current, id))
+    )
+      return false
+  }
+  return true
+}
+
+// Each keystroke starts from the same pre-typing snapshot, even after a
+// transient merge. A replay gets its own base, without the rejected writes.
+export function createValueIdEdit(source: Settings, ids: string[]) {
+  const steps = new WeakMap([
+    [source.launchOptions, { profiles: source.profiles, base: source }],
+  ])
+  function baseFor(settings: Settings) {
+    const step = steps.get(settings.launchOptions)
+    return step?.profiles === settings.profiles ? step.base : undefined
+  }
   return {
     source,
-    includes,
-    apply(save: SetSettings): SetSettings {
+    ids,
+    includes: (settings: Settings) => !!baseFor(settings),
+    apply(
+      save: SetSettings,
+      option: LaunchOption,
+      destination: string,
+    ): SetSettings {
+      // A new keystroke after a rollback sees the rebased dropdowns. Only
+      // compare replays to the inputs for this particular keystroke.
+      let reviewed: Settings | undefined
       return (recipe) =>
         save((draft) => {
-          if (!includes(original(draft)!))
+          const current = original(draft)!
+          const base = baseFor(current) ?? current
+          reviewed ??= base
+          if (
+            base !== reviewed &&
+            !sameMoveInputs(reviewed, base, option, destination)
+          )
             throw new Error("The dropdown changed. Review it before editing.")
-          const next = produce(source, recipe)
+          const next = produce(base, recipe)
           draft.launchOptions = next.launchOptions
           draft.profiles = next.profiles
-          steps.set(next.launchOptions, next.profiles)
+          steps.set(next.launchOptions, { profiles: next.profiles, base })
         })
     },
   }
@@ -95,12 +148,14 @@ export function resolveImportDefaults(
   return { options, preservedGlobalIdByValueId }
 }
 
+type Destination = Pick<LaunchOption, "valueId" | "enableGlobally">
+
 // Explicit Off belongs to the dropdown even though its marker lives on
 // one value. Reconcile against the old membership, including batch moves.
 function preserveOff(
   draft: Settings,
   leaving: Set<string>,
-  destinations?: Map<string, string>,
+  destinations?: Map<string, Destination>,
 ) {
   const selections: { key: string; valueId: string; selected: string }[] = []
   const groups = new Map<string, LaunchOption[]>()
@@ -118,13 +173,27 @@ function preserveOff(
     // dropdown must instead respect that destination's own selection.
     const departing = siblings.filter((item) => {
       if (!leaving.has(item.id)) return false
-      const destination = destinations?.get(item.id)
+      const destination = destinations?.get(item.id)?.valueId
       return !!survivor || (!!destination && retained.has(destination))
     })
-    if (!departing.length) continue
+    // A detached global toggle now needs its own opt-out. The old marker
+    // may live on a different sibling (for example after a reorder).
+    const detached = siblings.filter((item) => {
+      const next = destinations?.get(item.id)
+      return next?.enableGlobally && !next.valueId
+    })
+    if (!departing.length && !detached.length) continue
     for (const [key, profile] of Object.entries(draft.profiles)) {
       if (siblings.some((item) => ownValue(profile.state, item.id) === true))
         continue
+      if (
+        detached.length &&
+        siblings.some((item) => ownValue(profile.state, item.id) === false)
+      ) {
+        for (const item of detached)
+          if (ownValue(profile.state, item.id) !== false)
+            profile.state = { ...profile.state, [item.id]: false }
+      }
       const moved = departing.filter(
         (item) => ownValue(profile.state, item.id) === false,
       )
@@ -138,8 +207,9 @@ function preserveOff(
       )
         profile.state = { ...profile.state, [survivor.id]: false }
       for (const item of moved) {
+        if (detached.includes(item)) continue
         delete profile.state[item.id]
-        const valueId = destinations?.get(item.id)
+        const valueId = destinations?.get(item.id)?.valueId
         if (!valueId) continue
         const selected = getSelectedValueIdLaunchOptionId(draft, key, valueId)
         if (selected && !leaving.has(selected))
@@ -163,10 +233,10 @@ function preserveOff(
   }
 }
 
-function prepareMoves(draft: Settings, destinations: Map<string, string>) {
+function prepareMoves(draft: Settings, destinations: Map<string, Destination>) {
   const leaving = new Set<string>()
   for (const { id, valueId } of draft.launchOptions) {
-    const destination = destinations.get(id)
+    const destination = destinations.get(id)?.valueId
     if (destination !== undefined && destination !== valueId) leaving.add(id)
   }
   return leaving.size ? preserveOff(draft, leaving, destinations) : undefined
@@ -275,6 +345,13 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       environmentVariableMerges: EnvironmentVariableMerge[] = [],
     ) => {
       setSettings((draft) => {
+        if (
+          launchOptions.some(
+            (item) =>
+              item.group !== undefined && typeof item.group !== "string",
+          )
+        )
+          throw new Error("Launch option group must be a string or omitted.")
         validateRecipeIds(launchOptions, "Launch option")
         validateRecipeIds(
           environmentVariableMerges,
@@ -290,7 +367,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           )
         const restoreSelections = prepareMoves(
           draft,
-          new Map(nextLaunchOptions.map((item) => [item.id, item.valueId])),
+          new Map(nextLaunchOptions.map((item) => [item.id, item])),
         )
 
         nextLaunchOptions.forEach((nextLaunchOption) => {
@@ -334,7 +411,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
       const commonFields = ["name", "group", "valueId", "priority"]
       const save =
         path === "valueId" && valueIdEdit
-          ? valueIdEdit.apply(setSettings)
+          ? valueIdEdit.apply(setSettings, launchOption, value)
           : setSettings
       save((draft) => {
         const index = draft.launchOptions.findIndex(
@@ -351,6 +428,18 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           )
         )
           throw new Error("The dropdown changed. Review it before editing.")
+        if (
+          path === "enableGlobally" &&
+          reviewed &&
+          syncLaunchOptionIdSet &&
+          !isEqual(
+            syncLaunchOptionIdSet,
+            new Set(reviewed.map((item) => item.id)),
+          )
+        )
+          throw new Error(
+            "The dropdown changed. Reopen it before changing global settings.",
+          )
         // A replay can restore a different Value ID for part of the frozen
         // selection. Validate the whole set before touching any profile.
         if (
@@ -388,7 +477,12 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           path === "valueId"
             ? prepareMoves(
                 draft,
-                new Map(targets.map((item) => [item.id, value])),
+                new Map(
+                  targets.map((item) => [
+                    item.id,
+                    { valueId: value, enableGlobally: item.enableGlobally },
+                  ]),
+                ),
               )
             : undefined
         // A rename can merge dropdowns. Retain the destination's global
@@ -422,10 +516,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
 
         // For valueId groups, global state is represented by exactly one sibling
         // having enableGlobally=true, or none (None).
-        if (
-          path === "enableGlobally" &&
-          (syncLaunchOptionIdSet || launchOption.valueId)
-        ) {
+        if (path === "enableGlobally" && launchOption.valueId) {
           const siblings = syncLaunchOptionIdSet
             ? draft.launchOptions.filter((item) =>
                 syncLaunchOptionIdSet.has(item.id),
