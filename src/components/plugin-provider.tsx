@@ -54,6 +54,7 @@ export function usePlugin() {
 }
 
 export function PluginProvider({ children }: PropsWithChildren) {
+  const readOnly = useStore(settingsService.readOnly)
   const loading = useStore(
     settingsService.store,
     () => !settingsService.persisted(),
@@ -89,6 +90,30 @@ export function PluginProvider({ children }: PropsWithChildren) {
   }, [failed])
   return (
     <PluginContext.Provider value={value}>
+      {readOnly && (
+        <>
+          <div role="status">
+            Settings are read-only while a previous save is unconfirmed. Values
+            may change. Editing resumes automatically after verification.
+          </div>
+          {!loading && (
+            <DialogButton
+              onClick={() =>
+                void settingsService.load().catch((error) =>
+                  services.onNotify({
+                    tone: "error",
+                    title: "Failed to refresh settings",
+                    body:
+                      error instanceof Error ? error.message : String(error),
+                  }),
+                )
+              }
+            >
+              Refresh settings
+            </DialogButton>
+          )}
+        </>
+      )}
       {failed && loading ? (
         <DialogButton onClick={() => setFailed(false)}>
           Retry loading settings

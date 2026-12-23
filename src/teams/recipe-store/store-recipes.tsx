@@ -19,9 +19,8 @@ import {
   LaunchOptionControls,
   LaunchOptionFocusList,
 } from "../../components/launch-option-focus"
-import { getRecipesUrl, readRecipeCatalog } from "./recipes"
+import { browseRecipes, recipeForReview } from "./catalog"
 import type { GithubStore } from "./store"
-import { prepareRecipeImport } from "../app-presets/model"
 
 export function StoreRecipes({
   store,
@@ -32,34 +31,11 @@ export function StoreRecipes({
 }) {
   const { settings } = usePlugin()
   const [search, setSearch] = useState("")
-  const url = getRecipesUrl(store)
   const recipes = useQuery(
-    {
-      queryKey: ["store-recipes", url],
-      staleTime: 60_000,
-      retry: false,
-      enabled: store.type === "github",
-      select: (data) =>
-        [...data].sort((a, b) =>
-          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-        ),
-      queryFn: async () => {
-        const source = new URL(url)
-        source.searchParams.set("_", String(Date.now()))
-        const response = await fetchNoCors(source.href)
-        if (!response.ok)
-          throw new Error(
-            `Could not download recipes (HTTP ${response.status}).`,
-          )
-        return readRecipeCatalog(response)
-      },
-    },
+    browseRecipes(store, fetchNoCors, search),
     settings.queryClient,
   )
-  const query = search.trim().toLocaleLowerCase()
-  const filteredRecipes = recipes.data?.filter((recipe) =>
-    recipe.name.toLocaleLowerCase().includes(query),
-  )
+  const filteredRecipes = recipes.data
   const loading = recipes.isPending || recipes.isFetching
 
   return (
@@ -108,7 +84,7 @@ export function StoreRecipes({
         <StateMessage role="alert">{recipes.error.message}</StateMessage>
       ) : !filteredRecipes?.length ? (
         <StateMessage>
-          {query ? "No matching recipes." : "No recipes found."}
+          {search.trim() ? "No matching recipes." : "No recipes found."}
         </StateMessage>
       ) : (
         <Focusable
@@ -126,13 +102,7 @@ export function StoreRecipes({
                   onClick={() =>
                     window.dispatchEvent(
                       new CustomEvent(importRecipeEventType, {
-                        detail:
-                          storeUrl && recipe.id
-                            ? prepareRecipeImport(recipe, {
-                                url: storeUrl,
-                                store,
-                              })
-                            : recipe,
+                        detail: recipeForReview(recipe, store, storeUrl),
                       }),
                     )
                   }

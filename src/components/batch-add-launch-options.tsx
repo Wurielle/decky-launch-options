@@ -37,7 +37,8 @@ export function BatchAddLaunchOptions({
   const api = connectRecipeImport(
     useMachine(recipeImportMachine, {
       settings,
-      onNotify: save ? undefined : onNotify,
+      onNotify,
+      inlineResult: !!save,
       save,
       isActive: () => !signal?.aborted,
       initialRecipe: {

@@ -48,18 +48,20 @@ function DropdownValueRows({ api, onEdit }: DropdownValueListProps) {
       <div key={focusTarget?.version ?? 0}>
         {siblings.map((sibling, index) => {
           const focusId = `dropdown-value:${sibling.id}`
+          const fallback = api.fallbackControl(sibling)
           const description = (
             <span style={{ color: "oklch(55.4% 0.046 257.417)" }}>
               {sibling.on && (
                 <span
                   style={{
-                    color: sibling.fallbackValue ? activeColor : undefined,
+                    color: fallback.checked ? activeColor : undefined,
                   }}
                 >
                   {sibling.on}
                 </span>
               )}
               {!sibling.on && "None"}
+              {fallback.requiresSelection && " · Requires explicit selection"}
             </span>
           )
 
@@ -71,10 +73,11 @@ function DropdownValueRows({ api, onEdit }: DropdownValueListProps) {
               childrenLayout={"inline"}
             >
               <LaunchOptionControls autoFocus={focusTargetId === focusId}>
-                {sibling.fallbackValue && <div>Default</div>}
+                {fallback.checked && <div>Default</div>}
                 <LaunchOptionControl control="value">
                   <Toggle
-                    value={sibling.fallbackValue}
+                    value={fallback.checked}
+                    disabled={fallback.disabled}
                     onChange={(value) => {
                       setControl("value")
                       setFocusTargetId(focusId)
@@ -124,7 +127,9 @@ function DropdownValueRows({ api, onEdit }: DropdownValueListProps) {
                 })}
                 <LaunchOptionControl control="actions">
                   <LaunchOptionActionButton
-                    onEdit={() => onEdit(sibling.id)}
+                    onEdit={() => {
+                      if (api.canEditValue(sibling.id)) onEdit(sibling.id)
+                    }}
                     onDuplicate={() => api.duplicateValue(sibling.id)}
                     onDelete={() => api.requestDeleteValue(sibling.id)}
                   />

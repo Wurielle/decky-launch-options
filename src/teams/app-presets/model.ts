@@ -2,7 +2,7 @@ import { isEqual } from "es-toolkit"
 import { launchOptionFactory, profileFactory } from "../../core/shared"
 import { parseRecipes } from "../recipe-store/recipes"
 import type { LaunchOption, Recipe, Settings } from "../../core/shared"
-import { getLaunchOptionState } from "../../core/utils/settings"
+import { getLaunchOptionState, ownValue } from "../../core/utils/settings"
 import type { SavedStore } from "../recipe-store/store"
 
 export interface PresetReference {
@@ -314,7 +314,7 @@ export function applyPreset(
         reason: "global-preference" as const,
       })),
   ]
-  const profile = profileFactory(settings.profiles[profileKey])
+  const profile = profileFactory(ownValue(settings.profiles, profileKey))
   profile.state = { ...profile.state }
   let changed = false
   for (const option of selected) {
@@ -329,9 +329,10 @@ export function applyPreset(
         if (sibling.valueId === option.valueId) delete profile.state[sibling.id]
       }
     }
-    profile.state[option.id] = true
+    profile.state = { ...profile.state, [option.id]: true }
   }
-  if (changed) settings.profiles[profileKey] = profile
+  if (changed)
+    settings.profiles = { ...settings.profiles, [profileKey]: profile }
   return {
     selected: selected.filter(
       (option) => !getGlobalPreference(settings, option),

@@ -6,13 +6,16 @@ import {
   environmentVariableMergeFactory,
   type LaunchOption,
   launchOptionFactory,
+  type Settings,
 } from "../shared.ts"
 import {
+  canBeFallback,
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
   launchOptionTargets,
   normalizeFallbackValues,
+  ownValue,
 } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
@@ -53,6 +56,37 @@ export function resolveImportDefaults(
       : { ...item, enableGlobally }
   })
   return { options, preservedGlobalIdByValueId }
+}
+
+function removeOptions(draft: Settings, ids: Set<string>) {
+  if (!ids.size) return
+  // Explicit Off belongs to the dropdown even though its marker lives on
+  // one value. Carry it across partial deletion, never across full removal.
+  const groups = new Map<string, LaunchOption[]>()
+  for (const option of draft.launchOptions) {
+    if (option.valueId && ids.has(option.id)) groups.set(option.valueId, [])
+  }
+  for (const option of draft.launchOptions)
+    groups.get(option.valueId)?.push(option)
+  for (const siblings of groups.values()) {
+    const survivor = siblings.find((item) => !ids.has(item.id))
+    if (!survivor) continue
+    for (const profile of Object.values(draft.profiles)) {
+      const explicit = siblings.filter(
+        (item) => ownValue(profile.state, item.id) !== undefined,
+      )
+      if (
+        explicit.length &&
+        explicit.every(
+          (item) => ids.has(item.id) && profile.state[item.id] === false,
+        )
+      )
+        profile.state = { ...profile.state, [survivor.id]: false }
+    }
+  }
+  draft.launchOptions = draft.launchOptions.filter((item) => !ids.has(item.id))
+  clearProfileState(draft, [...ids])
+  normalizeFallbackValues(draft)
 }
 
 export function createLaunchOptionActions(setSettings: SetSettings) {
@@ -98,6 +132,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
     createLaunchOption: (
       launchOption: LaunchOption,
       source?: { id: string; reviewed: LaunchOption[] },
+      reviewedGlobal: LaunchOption[] = [],
     ) => {
       setSettings((draft) => {
         // A single dropdown copy can depend on an optimistic edit. Verify
@@ -114,16 +149,33 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
         // A failed optimistic deletion can restore the ID before replay.
         if (draft.launchOptions.some(({ id }) => id === nextLaunchOption.id))
           throw new Error("Launch option already exists")
-        // Without an explicit default, the first sibling is selected. Keep
-        // that position for the original without changing any of its flags.
+        if (nextLaunchOption.enableGlobally && nextLaunchOption.valueId) {
+          const siblings = draft.launchOptions.filter(
+            (item) => item.valueId === nextLaunchOption.valueId,
+          )
+          if (!isEqual(siblings, reviewedGlobal))
+            throw new Error(
+              "The dropdown changed. Review it before enabling globally.",
+            )
+          for (const item of siblings) item.enableGlobally = false
+          clearProfileState(draft, [
+            ...siblings.map((item) => item.id),
+            nextLaunchOption.id,
+          ])
+        }
+        // The first eligible sibling can follow any number of inert preset
+        // values. A copy must not take its place as the implicit selection.
         if (
           source &&
           !source.reviewed.some(
-            (item) => item.enableGlobally || item.fallbackValue,
+            (item) =>
+              item.enableGlobally ||
+              (canBeFallback(item) && item.fallbackValue),
           )
         ) {
           const first = draft.launchOptions.findIndex(
-            (item) => item.valueId === nextLaunchOption.valueId,
+            (item) =>
+              item.valueId === nextLaunchOption.valueId && canBeFallback(item),
           )
           draft.launchOptions.splice(first + 1, 0, nextLaunchOption)
         } else draft.launchOptions.unshift(nextLaunchOption)
@@ -231,6 +283,19 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             throw new Error("The dropdown changed. Review it before editing.")
         }
         if (index === -1) return
+        if (
+          path === "fallbackValue" &&
+          !canBeFallback(draft.launchOptions[index])
+        )
+          return
+        // A rename can merge dropdowns. Retain the destination's global
+        // regardless of the ordering of the source and destination values.
+        const destinationGlobal =
+          path === "valueId" && value && value !== launchOption.valueId
+            ? draft.launchOptions.find(
+                (item) => item.valueId === value && item.enableGlobally,
+              )
+            : undefined
         set(draft, ["launchOptions", index, path], value)
 
         // Propagate common field changes to either a frozen caller-provided group
@@ -250,6 +315,12 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
               set(draft, ["launchOptions", i, path], value)
             }
           }
+        }
+
+        if (destinationGlobal) {
+          for (const item of draft.launchOptions)
+            if (item.valueId === value && item.id !== destinationGlobal.id)
+              item.enableGlobally = false
         }
 
         if (path === "fallbackValue") {
@@ -281,10 +352,26 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           const siblingIds = siblings.map((item) => item.id)
 
           if (value) {
-            // Prefer the fallbackValue option as the global default.
-            // Fall back to the edited option only if no fallbackValue exists.
-            const fallbackOption = siblings.find((item) => item.fallbackValue)
-            const selectedId = fallbackOption?.id ?? launchOption.id
+            // A frozen editor must not silently replace another group's global.
+            if (
+              syncLaunchOptionIdSet &&
+              launchOption.valueId &&
+              draft.launchOptions.some(
+                (item) =>
+                  item.valueId === launchOption.valueId &&
+                  !syncLaunchOptionIdSet.has(item.id) &&
+                  item.enableGlobally,
+              )
+            )
+              throw new Error(
+                "The dropdown changed. Reopen it before enabling globally.",
+              )
+            // Only a whole-dropdown switch delegates the choice to the fallback.
+            const selectedId = syncCommonFields
+              ? (siblings.find(
+                  (item) => canBeFallback(item) && item.fallbackValue,
+                )?.id ?? launchOption.id)
+              : launchOption.id
             siblings.forEach((item) => {
               item.enableGlobally = item.id === selectedId
             })
@@ -320,11 +407,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           throw new Error(
             "The dropdown value changed. Review it before deleting.",
           )
-        if (index !== -1) {
-          draft.launchOptions.splice(index, 1)
-          clearProfileState(draft, [id])
-        }
-        normalizeFallbackValues(draft)
+        if (index !== -1) removeOptions(draft, new Set([id]))
       })
     },
     deleteLaunchOptionsByValueId: (valueId: string) => {
@@ -335,17 +418,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             .map((item) => item.id),
         )
         if (idsToDelete.size === 0) return
-        draft.launchOptions = draft.launchOptions.filter(
-          (item) => !idsToDelete.has(item.id),
-        )
-        Object.values(draft.profiles).forEach((profile) => {
-          Object.keys(profile.state).forEach((id) => {
-            if (idsToDelete.has(id)) {
-              delete profile.state[id]
-            }
-          })
-        })
-        normalizeFallbackValues(draft)
+        removeOptions(draft, idsToDelete)
       })
     },
     deleteLaunchOptionsByIds: (
@@ -375,17 +448,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
               ? "The group changed. Review it before deleting."
               : "The dropdown changed. Review it before deleting.",
           )
-        draft.launchOptions = draft.launchOptions.filter(
-          (item) => !idsToDelete.has(item.id),
-        )
-        Object.values(draft.profiles).forEach((profile) => {
-          Object.keys(profile.state).forEach((id) => {
-            if (idsToDelete.has(id)) {
-              delete profile.state[id]
-            }
-          })
-        })
-        normalizeFallbackValues(draft)
+        removeOptions(draft, idsToDelete)
       })
     },
     duplicateLaunchOption: (

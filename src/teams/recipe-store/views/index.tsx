@@ -1,5 +1,5 @@
 import { usePlugin } from "../../../components/plugin-provider"
-import { fetchNoCors } from "@decky/api"
+import { recipeStores } from "../../../adapters/decky/recipe-store"
 import {
   ButtonItem,
   Focusable,
@@ -7,79 +7,30 @@ import {
   showModal,
   Tabs,
 } from "@decky/ui"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { StateMessage } from "../../../components/state-message"
 import { ModalWrapper } from "../../launch-options/components/modal-wrapper"
 import { AddStoreForm } from "../add-store-form"
-import {
-  defaultRecipeStore,
-  deleteStore,
-  getStores,
-  moveStore,
-  parseStore,
-  SavedStore,
-  updateStore,
-} from "../store"
+import type { SavedStore } from "../store"
+import { hasDefaultStore, storeTab } from "../catalog"
 import { StoreRecipes } from "../store-recipes"
 import { StoreList } from "../store-list"
 
 export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
   const { onNotify } = usePlugin()
-  const [tab, setTab] = useState("stores")
+  const [tab, setTab] = useState<string | undefined>(initialTab)
   const [readyToShow, setReadyToShow] = useState(true)
   const [stores, setStores] = useState<SavedStore[]>([])
   const [storeError, setStoreError] = useState("")
-  const updatingStores = useRef(new Set<string>())
-  const activeTab =
-    tab === "stores" || stores.some(({ url }) => `store:${url}` === tab)
-      ? tab
-      : stores[0]
-        ? `store:${stores[0].url}`
-        : "stores"
-
-  const refreshStores = (selectFirstStore = false) => {
-    try {
-      const saved = getStores()
-      setStores(saved)
-      if (selectFirstStore)
-        setTab(saved[0] ? `store:${saved[0].url}` : "stores")
-      setStoreError("")
-    } catch (error) {
-      setStoreError(error instanceof Error ? error.message : String(error))
-    }
-  }
-  useEffect(() => refreshStores(initialTab !== "stores"), [initialTab])
-
-  const removeStore = (url: string) => {
-    try {
-      setStores(deleteStore(url))
-      setStoreError("")
-    } catch (error) {
-      setStoreError(error instanceof Error ? error.message : String(error))
-    }
-  }
-
-  const updateStoreMetadata = async (url: string) => {
-    if (updatingStores.current.has(url)) return
-    updatingStores.current.add(url)
-    setStoreError("")
-    try {
-      const response = await fetchNoCors(url)
-      if (!response.ok)
-        throw new Error(`Could not download store (HTTP ${response.status}).`)
-      const store = parseStore(await response.json())
-      setStores(updateStore(url, store))
-      onNotify({
-        tone: "success",
-        title: "Store metadata updated",
-        body: store.name,
-      })
-    } catch (error) {
-      setStoreError(error instanceof Error ? error.message : String(error))
-    } finally {
-      updatingStores.current.delete(url)
-    }
-  }
+  const [manager] = useState(() =>
+    recipeStores.manage(setStores, setStoreError, onNotify),
+  )
+  const activeTab = storeTab(stores, tab)
+  useEffect(() => {
+    setTab(initialTab)
+    manager.refresh()
+    return manager.dispose
+  }, [manager, initialTab])
 
   // Match the per-app page's focus reset when switching Steam tabs.
   useEffect(() => {
@@ -127,11 +78,9 @@ export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
                             onClose={() => modal.Close()}
                           >
                             <AddStoreForm
-                              hasDefaultStore={stores.some(
-                                ({ url }) => url === defaultRecipeStore.url,
-                              )}
+                              hasDefaultStore={hasDefaultStore(stores)}
                               onAdded={() => {
-                                refreshStores()
+                                manager.refresh()
                                 modal.Close()
                               }}
                             />
@@ -147,20 +96,9 @@ export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
                   )}
                   <StoreList
                     stores={stores}
-                    onMove={(url, direction) => {
-                      try {
-                        setStores(moveStore(url, direction))
-                        setStoreError("")
-                      } catch (error) {
-                        setStoreError(
-                          error instanceof Error
-                            ? error.message
-                            : String(error),
-                        )
-                      }
-                    }}
-                    onUpdate={(url) => void updateStoreMetadata(url)}
-                    onDelete={removeStore}
+                    onMove={manager.move}
+                    onUpdate={manager.update}
+                    onDelete={manager.remove}
                   />
                 </Focusable>
               ),

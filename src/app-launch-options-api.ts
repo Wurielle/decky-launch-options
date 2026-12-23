@@ -11,7 +11,7 @@ import {
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState } from "./core/utils"
+import { getLaunchOptionState, ownValue } from "./core/utils"
 import { createProfileActions } from "./core/settings/profile-actions"
 import { settingsService, launchOptionsSyncService } from "./stores"
 
@@ -116,6 +116,7 @@ async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
 async function handleAppRequest(
   request: AppLaunchOptionsRequest | undefined,
   write: boolean,
+  originalUnchanged?: () => boolean,
 ): Promise<AppLaunchOptionsResult> {
   const appid = parseAppid(request?.appid)
   if (appid === undefined) return fail("appid must be a positive integer")
@@ -130,6 +131,9 @@ async function handleAppRequest(
   // reads. Set still verifies the app before saving anything for it.
   const current = await readAppLaunchOptions(appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
+  // A UI action may have committed between the load and Steam's reply.
+  // Use the confirmed cache, never an optimistic draft from the editor.
+  if (!write) settings = settingsService.persisted() ?? settings
   let command = current
 
   const activeOptions = () =>
@@ -141,6 +145,8 @@ async function handleAppRequest(
     const selections = Object.entries(request!.state!)
     if (!launchOptionsLifecycle.active)
       return fail("Decky Launch Options is unloading")
+    if (settingsService.isWritePending?.())
+      return fail("Previous settings write is still pending")
 
     function validateSelection(options: LaunchOption[]) {
       const ids = new Set(options.map((item) => item.id))
@@ -176,6 +182,7 @@ async function handleAppRequest(
         (value) => {
           observed = value
         },
+        originalUnchanged,
       )
       // The preflight field can change during the save. A missing launcher
       // can also leave the field untouched while the original is saved.
@@ -211,6 +218,27 @@ async function handleAppRequest(
   }
 }
 
+// Watch only the requested original, starting before either queue can stall.
+// The first confirmed load establishes the baseline for cold-start requests.
+// Once superseded, a request stays stale even if a later edit undoes the first.
+function watchOriginal(appid: number) {
+  const key = storeAdapter.toProfileKey(String(appid))
+  let original: string | undefined
+  let changed = false
+  const observe = () => {
+    const saved = settingsService.persisted()
+    if (!saved) return
+    original ??= ownValue(saved.profiles, key)?.originalLaunchOptions ?? ""
+    if (settingsService.actions.getAppOriginalLaunchOptions(key) !== original)
+      changed = true
+  }
+  observe()
+  return {
+    unchanged: () => !changed,
+    stop: settingsService.store.subscribe(observe),
+  }
+}
+
 /** Listens for the launch options API events. Returns the function that stops it. */
 export function registerAppLaunchOptionsApi() {
   // Preserve read-after-write ordering per app. The settings service already
@@ -221,18 +249,32 @@ export function registerAppLaunchOptionsApi() {
     TRequest extends { onResult?: (result: TResult) => void },
     TResult,
   >(
-    handler: (request: TRequest | undefined) => Promise<TResult>,
+    handler: (
+      request: TRequest | undefined,
+      originalUnchanged?: () => boolean,
+    ) => Promise<TResult>,
     appKey?: (request: TRequest | undefined) => number | undefined,
+    write = false,
   ) => {
     return (event: Event) => {
-      const request = (event as CustomEvent<TRequest>).detail
+      // Callers can reuse both the detail object and its nested state map
+      // immediately after dispatch. Bind the target, intent and callback now.
+      const detail = (event as CustomEvent<TRequest>).detail
+      const request = detail ? { ...detail } : undefined
+      if (request && "state" in request)
+        request.state = isState(request.state)
+          ? { ...request.state }
+          : undefined
       const key = appKey?.(request)
+      const original =
+        write && key !== undefined ? watchOriginal(key) : undefined
       const previous = key === undefined ? undefined : queues.get(key)
       const result = (previous ?? Promise.resolve())
-        .then(() => handler(request))
+        .then(() => handler(request, original?.unchanged))
         .catch((error) => fail(String(error?.message ?? error)) as TResult)
       if (key !== undefined) queues.set(key, result)
       void result.then((value) => {
+        original?.stop()
         if (key !== undefined && queues.get(key) === result) queues.delete(key)
         try {
           if (typeof request?.onResult === "function") request.onResult(value)
@@ -249,8 +291,9 @@ export function registerAppLaunchOptionsApi() {
   const appKey = (request?: AppLaunchOptionsRequest) =>
     parseAppid(request?.appid)
   const onSet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
-    (request) => handleAppRequest(request, true),
+    (request, original) => handleAppRequest(request, true, original),
     appKey,
+    true,
   )
   const onGet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
     (request) => handleAppRequest(request, false),

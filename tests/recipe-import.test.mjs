@@ -32,6 +32,20 @@ const recipe = {
   ],
 }
 
+test("the provider shows provisional settings without hiding the review", async () => {
+  fixture.readOnly = true
+  const tree = openRecipe(recipe)
+  assert.ok(
+    tree.some((node) => typeof node === "string" && node.includes("read-only")),
+  )
+  assert.ok(tree.includes("MANGOHUD_CONFIG"))
+  fixture.readOnly = false
+  const refreshed = await click(tree, "Refresh settings")
+  assert.ok(!button(refreshed, "Refresh settings"))
+  assert.ok(refreshed.includes("MANGOHUD_CONFIG"))
+  assert.equal(fixture.writes.length, 0)
+})
+
 test("recipe review shows commands and merge delimiters, then saves both in one write", async () => {
   const tree = openRecipe(recipe)
   assert.ok(tree.some((node) => node === 'MANGOHUD_CONFIG="cpu_temp"'))

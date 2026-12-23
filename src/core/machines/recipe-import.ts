@@ -43,6 +43,8 @@ interface RecipeImportSchema {
     settings: SettingsService
     initialRecipe?: RecipeInput
     save?: RecipeImportSave
+    /** The host shows ordinary failures inline and owns the success feedback. */
+    inlineResult?: boolean
     isActive?: () => boolean
     onSubmit?: () => void
     onCancel?: () => void
@@ -317,6 +319,8 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           })
           return
         }
+        // A pending write or durability warning has no ordinary inline result.
+        if (prop("inlineResult")) return
         prop("onNotify")?.(
           event.type === "FAILED"
             ? {

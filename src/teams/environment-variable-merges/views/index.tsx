@@ -11,7 +11,7 @@ import {
   useCreateEnvironmentVariableMerge,
 } from "../../../components/create-environment-variable-merge-form"
 import { UpdateEnvironmentVariableMergeForm } from "../../../components/update-environment-variable-merge-form"
-import { routes } from "../../../core/shared"
+import { managerItemKey, routes } from "../../../core/shared"
 
 export function EnvironmentVariableMergesPage() {
   const { settings, loading } = usePlugin()
@@ -32,9 +32,12 @@ export function EnvironmentVariableMergesPage() {
       title={"Environment variable merges"}
       showTitle={true}
       disableRouteReporting={true}
-      page={route(api.selectedId)}
+      page={route(api.isNew ? "new" : managerItemKey(api.selectedId))}
       onPageRequested={(page) =>
-        api.select(api.items.find(({ id }) => route(id) === page)?.id ?? "new")
+        api.select(
+          api.items.find(({ id }) => route(managerItemKey(id)) === page)?.id ??
+            null,
+        )
       }
       pages={[
         {
@@ -51,8 +54,8 @@ export function EnvironmentVariableMergesPage() {
         ...api.items.map(({ id, title }) => ({
           icon: <FaCodeBranch />,
           title,
-          identifier: id,
-          route: route(id),
+          identifier: managerItemKey(id),
+          route: route(managerItemKey(id)),
           content: (
             <DialogBody>
               <UpdateEnvironmentVariableMergeForm key={id} id={id} />

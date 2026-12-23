@@ -25,6 +25,9 @@ const backupsKey = (profileKey: string) => [
 
 class OperationTimeout extends Error {}
 
+const pendingWriteError = () =>
+  new Error("Previous settings write is still pending. Settings are read-only.")
+
 async function bounded<T>(request: Promise<T>, operation: string): Promise<T> {
   let timer: ReturnType<typeof timeoutManager.setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
@@ -42,12 +45,40 @@ async function bounded<T>(request: Promise<T>, operation: string): Promise<T> {
 
 type Snapshot = { raw: StoredSettings | null; settings: Settings }
 type ReadSnapshot = Snapshot & { revision: number }
+type Observations = {
+  before: StoredSettings | null
+  settings: Settings
+  latest?: Promise<StoredSettings | null | undefined>
+}
+type IssuedWrite = {
+  changes: Observations
+  revision: number
+  depth: number
+}
+
+// Keep only the latest replacement, in request order. An orphaned host
+// write can span arbitrarily many provisional reads and plugin reloads.
+function recordObservation(
+  changes: Observations,
+  request: Promise<StoredSettings | null>,
+) {
+  changes.latest = Promise.all([
+    changes.latest,
+    request.catch(() => undefined),
+  ]).then(([previous, raw]) => {
+    if (raw === undefined || isEqual(raw, changes.settings)) return previous
+    // Returning to the original after a restore is itself a replacement.
+    if (previous === undefined && isEqual(raw, changes.before)) return previous
+    return raw
+  })
+}
 
 // Decky shares this object across bundle reloads. Other hosts using one
 // adapter instance get the same protection without a browser dependency.
 export interface SettingsWriteFence {
   pending?: Promise<void>
   revision?: number
+  recovery?: IssuedWrite
 }
 
 const fences = new WeakMap<PlatformAdapter, SettingsWriteFence>()
@@ -98,9 +129,21 @@ export function createSettingsService(
   let watchRevision = 0
   let refreshAfterSave = false
   let writing = false
-  let reconciling = 0
-  type Observations = Promise<StoredSettings | null | undefined>[]
-  let observations: Observations | undefined
+  let issued: IssuedWrite | undefined
+  let observations = fence.recovery?.changes
+  let recovery: Promise<void> | undefined
+  const readOnly = observable(
+    !!(fence.pending || fence.recovery),
+    options.onSubscriberError,
+  )
+  const isWritePending = () =>
+    readOnly.state || !!issued?.depth || (!writing && !!fence.pending)
+
+  function assertWritable() {
+    assertActive()
+    if (isWritePending()) throw pendingWriteError()
+  }
+
   function snapshot(raw: StoredSettings | null): Snapshot {
     // Keep generated IDs stable for unchanged legacy merge rules.
     if (confirmed && isEqual(raw, confirmed.raw))
@@ -120,7 +163,7 @@ export function createSettingsService(
       const request = read()
       // On platforms without a watcher the timeout check or a subsequent
       // refresh may be the only observation of a displaced restore.
-      if (observe) observations?.push(request.catch(() => undefined))
+      if (observe && observations) recordObservation(observations, request)
       const raw = await request
       if (revision === watchRevision) return { ...snapshot(raw), revision }
     }
@@ -133,10 +176,8 @@ export function createSettingsService(
     retry: false,
     structuralSharing: false,
     queryFn: async () => {
-      // The previous bundle may have timed out or dismounted before its
-      // request landed. Startup must see the file after that request settles.
-      if (!writing && fence.pending)
-        await bounded(fence.pending, "Waiting for previous settings write")
+      // The old host may never reply. Read through the new adapter while
+      // keeping edits and automatic Steam writes fenced until reconciliation.
       const fetched = await readCurrent(true)
       reads.set(fetched.settings, fetched)
       return fetched.settings
@@ -188,6 +229,7 @@ export function createSettingsService(
   // Consumers outside the editor (including the public API) need the data
   // the launcher can actually read, even while the UI shows pending edits.
   async function load() {
+    if (readOnly.state && !recovery && !disposed) startRecovery()
     const saved = confirmed?.settings
     if (pending.length && saved) return saved
     // A watcher can run between queryFn resolving and the cache accepting it.
@@ -221,52 +263,100 @@ export function createSettingsService(
     throw new Error("Settings changed externally. Please retry your edit.")
   }
 
+  // The host request can outlive any number of bundles. Only the active
+  // instance can verify its result or repair a displaced external restore.
+  function startRecovery() {
+    if (recovery) return recovery
+    recovery = reconcile()
+      .catch((error) => {
+        // Keep the evidence and write exclusion. A later load can retry
+        // verification if the replacement adapter was temporarily unavailable.
+        if (!disposed)
+          saveError.setState(() =>
+            error instanceof Error ? error : new Error(String(error)),
+          )
+      })
+      .finally(() => {
+        recovery = undefined
+      })
+    if (!readOnly.state) readOnly.setState(() => true)
+    return recovery
+  }
+
+  async function reconcile() {
+    while (!disposed) {
+      await fence.pending
+      await lastSave.catch(() => undefined)
+      if (disposed) return
+      const record = fence.recovery
+      try {
+        const actual =
+          record && record.revision === fence.revision
+            ? await checkForRestore(record.changes, record.depth, true)
+            : await readCurrent()
+        if (disposed || !actual) return
+        await publish(actual)
+        if (disposed) return
+        fence.recovery = undefined
+        issued = undefined
+        observations = undefined
+        readOnly.setState(() => false)
+        return
+      } catch (error) {
+        // A repair may itself time out. Keep the same barrier until the
+        // new host request settles and its own observations are checked.
+        if (!fence.pending) throw error
+      }
+    }
+  }
+
+  async function whenWriteSettled(): Promise<void> {
+    while (!disposed && isWritePending()) {
+      if (!readOnly.state) {
+        await (fence.pending ?? lastSave).catch(() => undefined)
+      } else {
+        await new Promise<void>((resolve) => {
+          const stop = readOnly.subscribe(({ currentVal }) => {
+            if (currentVal) return
+            stop()
+            resolve()
+          })
+        })
+      }
+    }
+  }
+
   // The backend has no compare-and-swap or cancellation API. Never start a
   // second whole-file write while a timed-out request could still land.
-  async function write(
-    current: Snapshot,
-    settings: Settings,
-    changes: Observations,
-    depth = 0,
-  ) {
+  async function write(changes: Observations, depth = 0) {
     assertActive()
     if (fence.pending)
       throw new Error("Previous settings write is still pending")
+    const { settings } = changes
     const request = platform.saveSettings(settings).finally(() => {
       writing = false
       fence.pending = undefined
     })
     writing = true
-    fence.revision = (fence.revision ?? 0) + 1
+    const revision = (fence.revision ?? 0) + 1
+    fence.revision = revision
+    issued = { changes, depth, revision }
     fence.pending = request.catch(() => undefined)
     try {
       await bounded(request, "Saving settings")
     } catch (error) {
-      if (writing) {
-        // Keep watching until the host actually settles. An observed restore
-        // can still be displaced after we have reported the timeout.
-        reconciling++
-        const reload = async () => {
-          await lastSave.catch(() => undefined)
-          try {
-            if (disposed) return undefined
-            try {
-              await checkForRestore(current, settings, changes, depth)
-            } finally {
-              // Even a failed repair check must not strand the optimistic
-              // view on the snapshot from before the host replied.
-              if (!disposed && !writing) await load()
-            }
-            return !disposed && isEqual(confirmed?.raw, settings)
-              ? confirmed?.settings
-              : undefined
-          } finally {
-            reconciling--
-            if (!reconciling) observations = undefined
-          }
-        }
-        const late = request.then(reload, reload).catch(() => undefined)
-        if (!depth && error instanceof Error) lateCommits.set(error, late)
+      if (writing && !disposed) {
+        fence.recovery = issued
+        const done = startRecovery()
+        if (!depth && error instanceof Error)
+          lateCommits.set(
+            error,
+            done.then(() =>
+              !disposed && !readOnly.state && isEqual(confirmed?.raw, settings)
+                ? confirmed?.settings
+                : undefined,
+            ),
+          )
       }
       throw error
     }
@@ -275,46 +365,46 @@ export function createSettingsService(
   // A watcher can see a restore after the last preflight but before the host
   // commits our write. Capture it immediately so it can be recovered.
   async function checkForRestore(
-    current: Snapshot,
-    next: Settings,
     changes: Observations,
     depth = 0,
-  ): Promise<void> {
-    if (!changes.length || disposed) return
+    verify = false,
+  ): Promise<Snapshot | undefined> {
+    if ((!changes.latest && !verify) || disposed) return
     for (let attempt = 0; attempt < 3; attempt++) {
       // Include new reads started while awaiting the check, even on a host
       // without a watcher. Never repair on the authority of an older reply.
-      const count = changes.length
+      const latest = changes.latest
       const revision = fence.revision
-      const observed = await Promise.all(changes)
-      const actual = await readCurrent()
+      const observed = await latest
+      // A transient verification failure must not discard the observation.
+      const actual = await readCurrent().catch(() => readCurrent())
       if (disposed) return
-      if (count !== changes.length || actual.revision !== watchRevision)
+      if (latest !== changes.latest || actual.revision !== watchRevision)
         continue
-      if (revision !== fence.revision || !isEqual(actual.raw, next))
-        return conflict(actual)
-      let restored: Snapshot | undefined
-      for (const raw of observed) {
-        if (raw === undefined || isEqual(raw, next)) continue
-        // A return to the original after another restore is itself a
-        // replacement. An unchanged timeout read alone is not.
-        if (restored || !isEqual(raw, current.raw)) restored = snapshot(raw)
-      }
-      if (!restored) return
-      if (depth >= 2) return conflict(actual)
+      if (revision !== fence.revision || !isEqual(actual.raw, changes.settings))
+        return actual
+      if (observed === undefined) return verify ? actual : undefined
+      if (depth >= 2) return actual
       // Keep observing the repair itself. Only a change during that write
       // can supersede its target, never a signal from the first write.
-      const repair: Observations = []
+      const repair: Observations = {
+        before: actual.raw,
+        settings: snapshot(observed).settings,
+      }
       observations = repair
-      await write(actual, restored.settings, repair, depth + 1)
-      await checkForRestore(actual, restored.settings, repair, depth + 1)
-      return conflict({ raw: restored.settings, settings: restored.settings })
+      await write(repair, depth + 1)
+      return (
+        (await checkForRestore(repair, depth + 1)) ?? {
+          raw: repair.settings,
+          settings: repair.settings,
+        }
+      )
     }
-    return conflict(await readCurrent())
+    throw new Error("Settings are changing externally. Please try again.")
   }
 
   async function persist(base: Settings, next: Settings) {
-    if (fence.pending || reconciling)
+    if (isWritePending() || fence.pending)
       throw new Error("Previous settings write is still pending")
     const revision = fence.revision
     let current = await readCurrent()
@@ -338,7 +428,7 @@ export function createSettingsService(
     if (!matches) return conflict(current)
     if (next === base) return next
 
-    const changes: Observations = []
+    const changes: Observations = { before: current.raw, settings: next }
     observations = changes
     let committedError: CommittedSaveError | undefined
     try {
@@ -347,7 +437,7 @@ export function createSettingsService(
         .build(queryClient, {
           networkMode: "always",
           retry: false,
-          mutationFn: (settings: Settings) => {
+          mutationFn: (writeChanges: Observations) => {
             if (
               revision !== fence.revision ||
               watchRevision !== current.revision ||
@@ -356,15 +446,15 @@ export function createSettingsService(
               throw new Error(
                 "Settings changed externally. Please retry your edit.",
               )
-            return write(current, settings, changes)
+            return write(writeChanges)
           },
         })
-        .execute(next)
+        .execute(changes)
     } catch (error) {
       // main.py can raise on directory fsync *after* os.replace. Reconcile
       // from disk before replaying later edits or telling an API caller.
       if (disposed) throw error
-      const actual = await readCurrent(!!reconciling).catch(() => undefined)
+      const actual = await readCurrent(readOnly.state).catch(() => undefined)
       if (!actual) throw error
       if (!isEqual(actual.raw, next)) {
         if (!isEqual(actual.raw, current.raw)) return conflict(actual)
@@ -372,7 +462,18 @@ export function createSettingsService(
       }
       committedError = new CommittedSaveError(error, next)
     }
-    if (!reconciling) await checkForRestore(current, next, changes)
+    if (!readOnly.state) {
+      const replacement = await checkForRestore(changes).catch((error) => {
+        // A failed post-write read is just as uncertain as a missing
+        // response. Keep the observation until a fresh check succeeds.
+        if (!disposed && !readOnly.state && issued?.changes === changes) {
+          fence.recovery = issued
+          startRecovery()
+        }
+        throw error
+      })
+      if (replacement) return conflict(replacement)
+    }
     await publish({ raw: next, settings: next })
     if (committedError) throw committedError
     return next
@@ -382,6 +483,11 @@ export function createSettingsService(
   // If a predecessor fails, replay just the remaining edits in order.
   async function update(recipe: Parameters<SetSettings>[0]): Promise<Settings> {
     assertActive()
+    if (isWritePending()) {
+      const refused = Promise.reject<Settings>(pendingWriteError())
+      if (!pending.length) lastSave = refused
+      return refused
+    }
     if (!persisted()) throw new Error("Settings have not loaded")
     let base = store.state
     let next = produce(base, recipe)
@@ -425,7 +531,10 @@ export function createSettingsService(
           )
           throw error
         } finally {
-          if (!reconciling) observations = undefined
+          if (!readOnly.state) {
+            observations = undefined
+            issued = undefined
+          }
           pending.shift()
           // A refresh started before the first edit may have filled the cache
           // while the editor was still on the previous library. Never replay
@@ -465,7 +574,7 @@ export function createSettingsService(
 
   const stopWatching = platform.subscribeExternalChanges?.(() => {
     watchRevision++
-    observations?.push(read().catch(() => undefined))
+    if (observations) recordObservation(observations, read())
     void queryClient.invalidateQueries({
       queryKey: settingsKey,
       exact: true,
@@ -475,11 +584,30 @@ export function createSettingsService(
     else void load().catch(() => undefined)
   })
 
+  if (readOnly.state) startRecovery()
+
+  // An older list response can land after a newer delete has already
+  // hidden its rows. Keep this exclusion independent of the query cache.
+  const deleting = new Map<string, Set<{ id?: string }>>()
+  function isBackupDeleting(profileKey: string, id: string) {
+    const requests = deleting.get(profileKey)
+    if (requests)
+      for (const request of requests)
+        if (request.id === undefined || request.id === id) return true
+    return false
+  }
+
   const backupsQuery = (profileKey: string) => ({
     queryKey: backupsKey(profileKey),
     networkMode: "always" as const,
     retry: false,
-    queryFn: () => bounded(platform.listBackups(profileKey), "Reading backups"),
+    queryFn: async () => {
+      const rows = await bounded(
+        platform.listBackups(profileKey),
+        "Reading backups",
+      )
+      return rows.filter(({ id }) => !isBackupDeleting(profileKey, id))
+    },
   })
 
   async function refreshBackups(profileKey: string) {
@@ -520,7 +648,10 @@ export function createSettingsService(
     // Retire the affected actions immediately while checking the result.
     // A failed unlink will put the row back on the next completed read.
     const deleted = retireBackups(profileKey, backupId)
-    const remaining = await refreshBackups(profileKey)
+    const remaining = await bounded(
+      refreshBackups(profileKey),
+      "Verifying backup deletion",
+    )
     if (remaining.some(deleted))
       throw new Error("Could not delete all requested backups.")
     if (!queryClient.getQueryCache().find(filter)?.getObserversCount())
@@ -534,6 +665,14 @@ export function createSettingsService(
   ) {
     // The host can remove a file long before it replies. Disable the
     // corresponding actions as soon as the user confirms the request.
+    const requests = deleting.get(profileKey) ?? new Set<{ id?: string }>()
+    const deletion = { id: backupId }
+    requests.add(deletion)
+    deleting.set(profileKey, requests)
+    const release = () => {
+      requests.delete(deletion)
+      if (!requests.size) deleting.delete(profileKey)
+    }
     retireBackups(profileKey, backupId)
     try {
       await bounded(
@@ -541,6 +680,7 @@ export function createSettingsService(
         backupId === undefined ? "Deleting backups" : "Deleting backup",
       )
     } catch (error) {
+      release()
       // The file may already be gone despite a missing or rejected reply.
       // Hide stale actions immediately and reconcile again on late settlement.
       const refresh = () => {
@@ -551,6 +691,9 @@ export function createSettingsService(
       if (error instanceof OperationTimeout) void request.then(refresh, refresh)
       throw error
     }
+    // The verification starts a fresh read synchronously, cancelling any
+    // older result. It must see failed deletions as well as successes.
+    release()
     await verifyDeletion(profileKey, backupId)
   }
 
@@ -564,6 +707,10 @@ export function createSettingsService(
     settingsQuery,
     store,
     saveError,
+    readOnly,
+    isWritePending,
+    whenWriteSettled,
+    inFlightSettings: () => issued?.changes.settings,
     actions,
     load,
     update,
@@ -576,20 +723,36 @@ export function createSettingsService(
     persisted,
     flush: () => lastSave,
     backupsQuery,
-    async saveBackup(profileKey: string, command: string) {
+    isBackupDeleting,
+    async saveBackup(
+      profileKey: string,
+      command: string,
+      options: { dispatchOnly?: boolean } = {},
+    ) {
+      assertWritable()
       const previous = clearing.get(profileKey)
-      if (previous) await Promise.allSettled(previous)
-      await platform.saveBackup(profileKey, command)
-      const filter = { queryKey: backupsKey(profileKey), exact: true }
-      const cached = queryClient.getQueryCache().find(filter)
-      if (
-        cached?.getObserversCount() ||
-        cached?.state.fetchStatus === "fetching"
-      )
-        await refreshBackups(profileKey)
-      else await queryClient.invalidateQueries(filter)
+      if (previous) {
+        await Promise.allSettled(previous)
+        assertWritable()
+      }
+      const saved = platform.saveBackup(profileKey, command).then(async () => {
+        if (disposed) return
+        const filter = { queryKey: backupsKey(profileKey), exact: true }
+        const cached = queryClient.getQueryCache().find(filter)
+        if (
+          cached?.getObserversCount() ||
+          cached?.state.fetchStatus === "fetching"
+        )
+          await refreshBackups(profileKey)
+        else await queryClient.invalidateQueries(filter)
+      })
+      // Apply only needs the history RPC dispatched. Its response and any
+      // later list refresh must not stall the per-app Steam operation queue.
+      if (options.dispatchOnly) void saved.catch(() => undefined)
+      else await bounded(saved, "Saving backup")
     },
     async deleteBackup(profileKey: string, backupId: string) {
+      assertWritable()
       await removeBackups(
         platform.deleteBackup(profileKey, backupId),
         profileKey,
@@ -597,6 +760,7 @@ export function createSettingsService(
       )
     },
     async deleteAllBackups(profileKey: string) {
+      assertWritable()
       const removal = removeBackups(
         platform.deleteAllBackups(profileKey),
         profileKey,
@@ -613,6 +777,7 @@ export function createSettingsService(
     },
     dispose() {
       if (disposed) return
+      if (issued && issued.revision === fence.revision) fence.recovery = issued
       disposed = true
       stopWatching?.()
       unsubscribe()

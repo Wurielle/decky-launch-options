@@ -27,21 +27,21 @@ interface BackupsSchema {
   state: "loading" | "ready" | "confirmingDelete" | "restoring"
   context: {
     backups: Backup[]
-    pendingId: string | null
+    pending: Backup | null
     confirmationId: number
     restoreId: number
   }
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
-    | { type: "RESTORE"; backupId: string }
+    | { type: "RESTORE"; backupId: string; reviewed?: Backup }
     | {
         type: "RESTORE_FINISHED"
         notification: Notification
         restored: boolean
       }
     | { type: "LATE_RESTORE"; restoreId: number; notification: Notification }
-    | { type: "COPY"; backupId: string }
-    | { type: "REQUEST_DELETE"; backupId: string }
+    | { type: "COPY"; backupId: string; reviewed?: Backup }
+    | { type: "REQUEST_DELETE"; backupId: string; reviewed?: Backup }
     | ConfirmationEvent
     | { type: "NOTIFY"; notification: Notification }
   action:
@@ -54,6 +54,29 @@ interface BackupsSchema {
     | "notify"
   effect: "observeBackups"
   guard: "hasBackup"
+}
+
+function sameBackup(row: Backup, reviewed: Backup | null) {
+  return (
+    !!reviewed &&
+    row.id === reviewed.id &&
+    row.date === reviewed.date &&
+    row.command === reviewed.command
+  )
+}
+
+function isCurrent(
+  settings: SettingsService,
+  profileKey: string,
+  reviewed: Backup,
+) {
+  const { queryKey } = settings.backupsQuery(profileKey)
+  return (
+    !settings.isBackupDeleting(profileKey, reviewed.id) &&
+    !!settings.queryClient
+      .getQueryData<Backup[]>(queryKey)
+      ?.some((row) => sameBackup(row, reviewed))
+  )
 }
 
 function failure(title: string, error: unknown): Notification {
@@ -70,7 +93,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     restoreId: bindable(() => ({ defaultValue: 0, sync: true })),
     backups: bindable<Backup[]>(() => ({ defaultValue: [] })),
-    pendingId: bindable<string | null>(() => ({ defaultValue: null })),
+    pending: bindable<Backup | null>(() => ({ defaultValue: null })),
   }),
   effects: ["observeBackups"],
   on: {
@@ -83,8 +106,8 @@ export const backupsMachine = createMachine<BackupsSchema>({
         // A refresh can remove the backup while the confirmation is open.
         guard: ({ context, event }) =>
           event.type === "BACKUPS_UPDATED" &&
-          event.backups.some(
-            (backup) => backup.id === context.get("pendingId"),
+          event.backups.some((backup) =>
+            sameBackup(backup, context.get("pending")),
           ),
         actions: ["updateBackups"],
       },
@@ -143,17 +166,13 @@ export const backupsMachine = createMachine<BackupsSchema>({
         )
           return false
         // A queued action can run before BACKUPS_UPDATED has retired a row.
-        const settings = prop("settings")
-        const { queryKey } = settings.backupsQuery(prop("profileKey"))
-        const current = settings.queryClient.getQueryData<Backup[]>(queryKey)
         const row = context
           .get("backups")
           .find((item) => item.id === event.backupId)
         return (
           !!row &&
-          !!current?.some(
-            (item) => item.id === row.id && item.command === row.command,
-          )
+          (!event.reviewed || sameBackup(row, event.reviewed)) &&
+          isCurrent(prop("settings"), prop("profileKey"), row)
         )
       },
     },
@@ -176,12 +195,18 @@ export const backupsMachine = createMachine<BackupsSchema>({
           if (result.isFetching) {
             // A second delete can retire more rows during verification.
             // Never introduce cached rows into a newly opened list.
-            const ids = new Set(result.data?.map(({ id }) => id))
-            const remaining = visible.filter(({ id }) => ids.has(id))
+            const remaining = visible.filter((row) =>
+              result.data?.some((item) => sameBackup(item, row)),
+            )
             if (remaining.length === visible.length) return
             visible = remaining
           } else {
-            visible = result.isSuccess ? result.data : []
+            visible = result.isSuccess
+              ? result.data.filter(
+                  ({ id }) =>
+                    !settings.isBackupDeleting(prop("profileKey"), id),
+                )
+              : []
           }
           send({
             type: "BACKUPS_UPDATED",
@@ -209,11 +234,15 @@ export const backupsMachine = createMachine<BackupsSchema>({
       },
       select({ context, event }) {
         context.set("confirmationId", (id) => id + 1)
-        if (event.type === "REQUEST_DELETE")
-          context.set("pendingId", event.backupId)
+        if (event.type === "REQUEST_DELETE") {
+          const row = context
+            .get("backups")
+            .find((item) => item.id === event.backupId)
+          if (row) context.set("pending", { ...row })
+        }
       },
       clear({ context }) {
-        context.set("pendingId", null)
+        context.set("pending", null)
       },
       async restoreOrCopy({ context, event, prop, send }) {
         if (event.type !== "COPY" && event.type !== "RESTORE") return
@@ -286,10 +315,11 @@ export const backupsMachine = createMachine<BackupsSchema>({
           prop("onRestored")?.()
       },
       async deleteBackup({ prop, context, send }) {
-        const id = context.get("pendingId")
-        if (id === null) return
+        const row = context.get("pending")
+        if (!row || !isCurrent(prop("settings"), prop("profileKey"), row))
+          return
         try {
-          await prop("settings").deleteBackup(prop("profileKey"), id)
+          await prop("settings").deleteBackup(prop("profileKey"), row.id)
         } catch (error) {
           send({
             type: "NOTIFY",
@@ -316,9 +346,14 @@ export function formatBackupDate(date: string) {
 export function connect(service: Service<BackupsSchema>) {
   const { state, context, send } = service
   const backups = context.get("backups")
-  const pending = backups.find(
-    (backup) => backup.id === context.get("pendingId"),
-  )
+  const pending = context.get("pending")
+  const act = (
+    type: "RESTORE" | "COPY" | "REQUEST_DELETE",
+    backupId: string,
+  ) => {
+    const reviewed = backups.find((item) => item.id === backupId)
+    if (reviewed) send({ type, backupId, reviewed })
+  }
   return {
     state: state.get(),
     backups,
@@ -330,10 +365,9 @@ export function connect(service: Service<BackupsSchema>) {
           description: `Do you want to delete the backup from ${formatBackupDate(pending.date)}?`,
         }
       : null,
-    restore: (backupId: string) => send({ type: "RESTORE", backupId }),
-    copy: (backupId: string) => send({ type: "COPY", backupId }),
-    requestDelete: (backupId: string) =>
-      send({ type: "REQUEST_DELETE", backupId }),
+    restore: (backupId: string) => act("RESTORE", backupId),
+    copy: (backupId: string) => act("COPY", backupId),
+    requestDelete: (backupId: string) => act("REQUEST_DELETE", backupId),
     ...connectConfirmation(context.get("confirmationId"), send),
   }
 }

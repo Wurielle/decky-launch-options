@@ -285,16 +285,23 @@ test("dismount retires queued saves even when the previous RPC resolves after a 
   settings.actions.setAppOriginalLaunchOptions(profileKey, "first")
   await started.promise
   settings.actions.setAppOriginalLaunchOptions(profileKey, "queued")
+  assert.equal(settings.isWritePending(), false)
+  assert.equal(
+    settings.inFlightSettings().profiles[profileKey].originalLaunchOptions,
+    "first",
+  )
   const retired = assert.rejects(settings.flush(), /disposed/)
   settings.dispose()
   platform.saveSettings = save
   const replacement = createSettingsService(platform)
   t.after(() => replacement.dispose())
-  const loading = replacement.load()
-  await settle()
-  assert.equal(replacement.persisted(), undefined)
+  const provisional = await replacement.load()
+  assert.equal(provisional.profiles[profileKey].originalLaunchOptions, "first")
+  assert.equal(replacement.isWritePending(), true)
+  assert.equal(replacement.inFlightSettings(), undefined)
   finish.resolve()
-  await loading
+  await replacement.whenWriteSettled()
+  assert.equal(replacement.isWritePending(), false)
   replacement.actions.setAppOverrideCommand(profileKey, "new owner")
   await replacement.flush()
   await retired
@@ -882,6 +889,198 @@ async function timeoutSave(t, settings, platform) {
   assert.equal(settings.lateCommit(new Error(error.message)), undefined)
   return { gate, late }
 }
+
+for (const outcome of ["success", "failure"]) {
+  test(
+    `an unresolved old write allows provisional reads but no mutations until late ${outcome}`,
+    { timeout: 2000 },
+    async (t) => {
+      const { platform, events } = withoutWatcher(t)
+      const fence = {}
+      platform.data = { envVariableMerges: [{ name: "FLAGS", delimiter: ":" }] }
+      const old = createSettingsService(platform, undefined, { fence })
+      await old.load()
+      const { gate, late } = await timeoutSave(t, old, platform)
+      assert.equal(old.isWritePending(), true)
+      await assert.rejects(
+        old.update(() => {}),
+        /read-only/,
+      )
+      old.dispose()
+      const replacement = createSettingsService(
+        {
+          loadSettings: () => platform.loadSettings(),
+          saveSettings: (data) => platform.saveSettings(data),
+          saveBackup: () => assert.fail("provisional history write"),
+          deleteBackup: () => assert.fail("provisional delete"),
+          deleteAllBackups: () => assert.fail("provisional clear"),
+        },
+        undefined,
+        { fence },
+      )
+      t.after(() => replacement.dispose())
+      let settled = false
+      const ready = replacement.whenWriteSettled().then(() => {
+        settled = true
+      })
+      for (let i = 0; i < 5; i++) {
+        const current = await replacement.load()
+        assert.equal(current.environmentVariableMerges[0].name, "FLAGS")
+        assert.equal(replacement.store.state, current)
+        assert.equal(replacement.readOnly.state, true)
+        assert.equal(settled, false)
+        t.mock.timers.tick(5001)
+      }
+      const provisional = replacement.store.state
+      await assert.rejects(
+        replacement.update(() => assert.fail("recipe ran")),
+        /read-only/,
+      )
+      await assert.rejects(replacement.saveBackup("7", "blocked"), /read-only/)
+      await assert.rejects(replacement.deleteBackup("7", "1"), /read-only/)
+      await assert.rejects(replacement.deleteAllBackups("7"), /read-only/)
+      assert.equal(replacement.store.state, provisional)
+      assert.equal(platform.data.environmentVariableMerges, undefined)
+      assert.deepEqual(events, [])
+      if (outcome === "failure") gate.reject(Error("refused"))
+      else gate.resolve()
+      await ready
+      assert.equal(await late, undefined)
+      assert.equal(replacement.isWritePending(), false)
+      assert.equal(
+        replacement.store.state.profiles[7]?.originalLaunchOptions,
+        outcome === "failure" ? undefined : "old",
+      )
+      replacement.actions.setAppOverrideCommand("7", "fresh")
+      await replacement.flush()
+      assert.equal(platform.data.profiles[7].overrideCommand, "fresh")
+    },
+  )
+}
+
+for (const outcome of [
+  "reload",
+  "transient",
+  "newer",
+  "rejection",
+  "repair timeout",
+]) {
+  test(
+    `observed replacements survive interrupted verification (${outcome})`,
+    { timeout: 2000 },
+    async (t) => {
+      const { platform, settings, events } = withoutWatcher(t)
+      platform.data = { launchOptions: [{ id: "A" }] }
+      await settings.load()
+      const { gate, late } = await timeoutSave(t, settings, platform)
+      platform.data = { launchOptions: [{ id: "B" }] }
+      assert.equal((await settings.load()).launchOptions[0].id, "B")
+      let owner = settings
+      if (outcome !== "transient") {
+        settings.dispose()
+        owner = createSettingsService(platform)
+        t.after(() => owner.dispose())
+        assert.equal(owner.isWritePending(), true)
+      }
+      const ready = owner.whenWriteSettled()
+      const read = platform.loadSettings
+      let checks = 0
+      platform.loadSettings = async () => {
+        if (++checks === 1) {
+          if (outcome === "transient") throw Error("temporary")
+          if (outcome === "newer")
+            platform.data = { launchOptions: [{ id: "C" }] }
+        }
+        return read.call(platform)
+      }
+      const repair =
+        outcome === "repair timeout" ? holdSave(platform) : undefined
+      if (outcome === "rejection") gate.reject(Error("offline"))
+      else gate.resolve()
+      if (repair) {
+        await settle()
+        t.mock.timers.tick(5000)
+        await settle()
+        assert.equal(owner.isWritePending(), true)
+        await assert.rejects(
+          owner.update(() => {}),
+          /read-only/,
+        )
+        repair.resolve()
+      }
+      await ready
+      assert.equal(await late, undefined)
+      const expected = outcome === "newer" ? "C" : "B"
+      assert.equal(platform.data.launchOptions[0].id, expected)
+      assert.equal(owner.store.state.launchOptions[0].id, expected)
+      assert.equal(
+        events.length,
+        outcome === "rejection" ? 0 : outcome === "newer" ? 1 : 2,
+      )
+      assert.equal(owner.isWritePending(), false)
+    },
+  )
+}
+
+test(
+  "repeated verification failures keep the observed restore for a later refresh",
+  { timeout: 2000 },
+  async (t) => {
+    const { platform, settings, events } = withoutWatcher(t)
+    await settings.load()
+    const { gate, late } = await timeoutSave(t, settings, platform)
+    platform.data = { launchOptions: [{ id: "restored" }] }
+    await settings.load()
+    const read = platform.loadSettings
+    platform.loadSettings = async () => {
+      throw Error("host restarting")
+    }
+    gate.resolve()
+    assert.equal(await late, undefined)
+    assert.equal(settings.isWritePending(), true)
+    assert.match(settings.saveError.state.message, /restarting/)
+    await assert.rejects(
+      settings.update(() => {}),
+      /read-only/,
+    )
+    const ready = settings.whenWriteSettled()
+    platform.loadSettings = read
+    await settings.load()
+    await ready
+    assert.equal(settings.isWritePending(), false)
+    assert.equal(platform.data.launchOptions[0].id, "restored")
+    assert.equal(settings.store.state.launchOptions[0].id, "restored")
+    assert.deepEqual(events, ["save", "save"])
+  },
+)
+
+test(
+  "watcher observations survive repeated dismounts and a newer restore wins",
+  { timeout: 2000 },
+  async (t) => {
+    const { platform, settings, events } = setup(t)
+    await settings.load()
+    const { gate, late } = await timeoutSave(t, settings, platform)
+    platform.data = { launchOptions: [{ id: "first" }] }
+    platform.changed()
+    await settle()
+    settings.dispose()
+    const second = createSettingsService(platform)
+    await second.load()
+    platform.data = { launchOptions: [{ id: "second" }] }
+    platform.changed()
+    await settle()
+    second.dispose()
+    const third = createSettingsService(platform)
+    t.after(() => third.dispose())
+    gate.resolve()
+    await third.whenWriteSettled()
+    assert.equal(await late, undefined)
+    assert.equal(platform.data.launchOptions[0].id, "second")
+    assert.equal(third.store.state.launchOptions[0].id, "second")
+    assert.deepEqual(events, ["save", "save"])
+  },
+)
 
 for (const outcome of ["success", "failure", "disposed"]) {
   test(`lateCommit identifies only the timed-out save (${outcome})`, async (t) => {

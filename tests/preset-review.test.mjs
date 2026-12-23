@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { setup } from "./core-fixture.mjs"
+import { sourceModule } from "./source-module.mjs"
 import { settle } from "./machine-fixture.mjs"
 import {
   fixture,
@@ -175,4 +177,67 @@ test("preset review shows a persistence error and retries the scoped import", as
   assert.equal(attempts, 2)
   assert.equal(modal.closed, true)
   assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.notifications, [])
 })
+
+const { createPresetActions } = await import(
+  await sourceModule("src/teams/app-presets/actions.ts")
+)
+
+for (const mode of ["warning", "late", "aborted"]) {
+  test(
+    "mounted preset review reports " + mode + " persistence only once",
+    async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const { settings, platform, store } = setup(t)
+      await settings.load()
+      fixture.service = settings
+      const gate = Promise.withResolvers()
+      let writes = 0
+      platform.saveSettings = async (data) => {
+        writes++
+        if (mode !== "warning") await gate.promise
+        platform.data = structuredClone(data)
+        if (mode === "warning") throw Error("durability failed")
+      }
+      const controller = new AbortController()
+      const result = dialog.importRecipe(
+        {
+          name: "Recovery",
+          launchOptions: [{ id: "renderer", on: "--renderer" }],
+        },
+        {
+          signal: controller.signal,
+          save: createPresetActions(settings.update, store).savePresetRecipe,
+        },
+      )
+      const modal = fixture.modals[0]
+      const submit = "Add to Decky Launch Options"
+      await click(nodes(modal.element), submit)
+      if (mode !== "warning") {
+        t.mock.timers.tick(5000)
+        await settle()
+        assert.equal(modal.closed, false)
+        assert.ok(button(nodes(modal.element), submit).props.disabled)
+        assert.equal(
+          fixture.notifications[0]?.title,
+          "Recipe save still pending",
+        )
+        if (mode === "aborted") controller.abort()
+        gate.resolve()
+        await settle()
+      }
+      assert.equal(await result, mode !== "aborted")
+      assert.equal(writes, 1)
+      assert.equal(modal.closed, true)
+      assert.deepEqual(
+        fixture.notifications.map((n) => n.title),
+        [
+          mode === "warning"
+            ? "Recipe import warning"
+            : "Recipe save still pending",
+        ],
+      )
+    },
+  )
+}

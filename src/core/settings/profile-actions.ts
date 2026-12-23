@@ -1,6 +1,11 @@
 import { isEqual } from "es-toolkit"
-import { type LaunchOption, profileFactory, type Settings } from "../shared.ts"
-import { clearProfileState, getLaunchOptionState } from "../utils/settings.ts"
+import type { LaunchOption, Settings } from "../shared.ts"
+import {
+  clearProfileState,
+  getLaunchOptionState,
+  getOrCreateProfile,
+  ownValue,
+} from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
 export function createProfileActions(
@@ -10,8 +15,8 @@ export function createProfileActions(
   return {
     resetAppLaunchOptionSelection: (appid: string) => {
       setSettings((draft) => {
-        if (!draft.profiles[appid]) return
-        draft.profiles[appid].state = {}
+        const profile = ownValue(draft.profiles, appid)
+        if (profile) profile.state = {}
       })
     },
     setAppLaunchOptionState: (
@@ -33,36 +38,26 @@ export function createProfileActions(
           throw new Error("The launch option changed. Toggle it again.")
         if (!launchOption) return
 
+        const profile = getOrCreateProfile(draft, appid)
         if (launchOption.valueId) {
           const siblings = draft.launchOptions.filter(
             (item) => item.valueId === launchOption.valueId,
           )
-          if (siblings.length === 0) return
-          if (!draft.profiles[appid]) {
-            draft.profiles[appid] = profileFactory()
-          }
-          const appProfile = draft.profiles[appid]
+          // Off is a single explicit marker on the first sibling.
+          const id = value ? launchOptionId : siblings[0].id
+          profile.state = { ...profile.state, [id]: value }
           for (const sibling of siblings) {
-            delete appProfile.state[sibling.id]
-          }
-          if (value) {
-            appProfile.state[launchOptionId] = true
-          } else {
-            // Marker: explicit group disabled
-            appProfile.state[siblings[0].id] = false
+            if (sibling.id !== id) delete profile.state[sibling.id]
           }
           return
         }
 
-        if (!draft.profiles[appid]) {
-          draft.profiles[appid] = profileFactory()
-        }
-        const appProfile = draft.profiles[appid]
         if (launchOption.enableGlobally && value) {
-          delete appProfile.state[launchOptionId]
+          if (ownValue(profile.state, launchOptionId) !== undefined)
+            delete profile.state[launchOptionId]
           return
         }
-        appProfile.state[launchOptionId] = value
+        profile.state = { ...profile.state, [launchOptionId]: value }
       })
     },
     getAppLaunchOptionState: (
@@ -72,7 +67,12 @@ export function createProfileActions(
     ) => {
       const settings = getSettings()
       if (check === "explicitlyOff")
-        return settings.profiles[appid]?.state?.[launchOptionId] === false
+        return (
+          ownValue(
+            ownValue(settings.profiles, appid)?.state,
+            launchOptionId,
+          ) === false
+        )
       return getLaunchOptionState(settings, appid, launchOptionId)
     },
     setAppValueIdState: (
@@ -109,26 +109,23 @@ export function createProfileActions(
           return
         }
 
-        if (!draft.profiles[appid]) {
-          draft.profiles[appid] = profileFactory()
-        }
-        const appProfile = draft.profiles[appid]
-        // Remove all siblings from state (fall back to enableGlobally/fallbackValue defaults)
+        const profile = getOrCreateProfile(draft, appid)
+        profile.state = { ...profile.state, [selectedLaunchOptionId]: true }
         for (const sibling of siblings) {
-          delete appProfile.state[sibling.id]
+          if (sibling.id !== selectedLaunchOptionId)
+            delete profile.state[sibling.id]
         }
-        appProfile.state[selectedLaunchOptionId] = true
       })
     },
     getAppActiveLocalLaunchOptions: (appid: string) => {
       const settings = getSettings()
-      const appProfile = settings.profiles[appid]
+      const appProfile = ownValue(settings.profiles, appid)
       return settings.launchOptions.filter((item) => {
         if (item.enableGlobally) return false
         if (item.valueId) {
           return getLaunchOptionState(settings, appid, item.id) && !!item.on
         }
-        const state = appProfile?.state?.[item.id]
+        const state = ownValue(appProfile?.state, item.id)
         if (item.requireExplicitSelection && state === undefined) return false
         const isActive = state !== undefined ? state : false
         return isActive ? !!item.on : !!item.off
@@ -136,67 +133,54 @@ export function createProfileActions(
     },
     getAppActiveGlobalLaunchOptions: (appid: string) => {
       const settings = getSettings()
-      const appProfile = settings.profiles[appid]
+      const appProfile = ownValue(settings.profiles, appid)
       return settings.launchOptions.filter((item) => {
         if (!item.enableGlobally) return false
         if (item.valueId) {
           return getLaunchOptionState(settings, appid, item.id) && !!item.on
         }
-        const state = appProfile?.state?.[item.id]
+        const state = ownValue(appProfile?.state, item.id)
         const isActive = state !== undefined ? state : true
         return isActive ? !!item.on : !!item.off
       })
     },
     getAppOriginalLaunchOptions: (appid: string) =>
-      getSettings().profiles[appid]?.originalLaunchOptions || "",
+      ownValue(getSettings().profiles, appid)?.originalLaunchOptions || "",
     setAppOriginalLaunchOptions: (appid: string, command: string) => {
       setSettings((draft) => {
-        draft.profiles[appid] = profileFactory({
-          ...draft.profiles[appid],
-          originalLaunchOptions: command,
-        })
+        getOrCreateProfile(draft, appid).originalLaunchOptions = command
       })
     },
     getAppDisableAutoManageLaunchOptions: (appid: string) =>
-      getSettings().profiles[appid]?.disableAutoManageLaunchOptions === true,
+      ownValue(getSettings().profiles, appid)
+        ?.disableAutoManageLaunchOptions === true,
     setAppDisableAutoManageLaunchOptions: (appid: string, value: boolean) => {
       setSettings((draft) => {
-        if (!value) {
-          if (!draft.profiles[appid]) return
-          delete draft.profiles[appid].disableAutoManageLaunchOptions
-          return
+        if (value)
+          getOrCreateProfile(draft, appid).disableAutoManageLaunchOptions = true
+        else {
+          const profile = ownValue(draft.profiles, appid)
+          if (profile) delete profile.disableAutoManageLaunchOptions
         }
-
-        draft.profiles[appid] = profileFactory({
-          ...draft.profiles[appid],
-        })
-        draft.profiles[appid].disableAutoManageLaunchOptions = true
       })
     },
     getAppOverrideCommandEnabled: (appid: string) =>
-      getSettings().profiles[appid]?.overrideCommandEnabled === true,
+      ownValue(getSettings().profiles, appid)?.overrideCommandEnabled === true,
     setAppOverrideCommandEnabled: (appid: string, value: boolean) => {
       setSettings((draft) => {
-        if (!value) {
-          if (!draft.profiles[appid]) return
-          delete draft.profiles[appid].overrideCommandEnabled
-          return
+        if (value)
+          getOrCreateProfile(draft, appid).overrideCommandEnabled = true
+        else {
+          const profile = ownValue(draft.profiles, appid)
+          if (profile) delete profile.overrideCommandEnabled
         }
-
-        draft.profiles[appid] = profileFactory({
-          ...draft.profiles[appid],
-          overrideCommandEnabled: true,
-        })
       })
     },
     getAppOverrideCommand: (appid: string) =>
-      getSettings().profiles[appid]?.overrideCommand || "",
+      ownValue(getSettings().profiles, appid)?.overrideCommand || "",
     setAppOverrideCommand: (appid: string, command: string) => {
       setSettings((draft) => {
-        draft.profiles[appid] = profileFactory({
-          ...draft.profiles[appid],
-          overrideCommand: command,
-        })
+        getOrCreateProfile(draft, appid).overrideCommand = command
       })
     },
   }

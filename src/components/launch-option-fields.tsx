@@ -32,8 +32,9 @@ function confirmationDialog(pending: EditorApi["pendingConfirmation"]) {
   if (pending.type === "globalEnable") {
     return {
       title: "Enable globally",
-      description:
-        "This will clear all per-app selections for this launch option. Do you want to continue?",
+      description: pending.createValueId
+        ? `Creating this value will make it the global default for "${pending.createValueId}" and clear all per-app selections for that dropdown. Continue?`
+        : "This will clear all per-app selections for this launch option. Do you want to continue?",
       okText: "Confirm",
       cancelText: "Cancel",
     }
@@ -178,6 +179,7 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
     field: "group" | "valueId"
   } | null>(null)
   if (!data) return null
+  const fallback = api.fallbackControl(data)
 
   return (
     <Focusable style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -305,10 +307,14 @@ export function LaunchOptionFields({ api }: { api: EditorApi }) {
             <Focusable>
               <ToggleField
                 label={"Set as fallback value"}
-                checked={data.fallbackValue}
-                disabled={api.submitting || !data.valueId}
+                checked={fallback.checked}
+                disabled={fallback.disabled}
                 description={
-                  "Selected by default in the dropdown when no other value is chosen"
+                  fallback.requiresSelection
+                    ? "This preset value requires explicit selection and cannot be a fallback."
+                    : !data.valueId
+                      ? "Enter a Value ID to set a dropdown fallback."
+                      : "Selected by default in the dropdown when no other value is chosen"
                 }
                 onChange={(value) => setField("fallbackValue", value)}
               />

@@ -912,3 +912,32 @@ test("matching inherited globals satisfy completion without writes while explici
       assert.equal(skipped.reason, "global-preference")
   }
 })
+
+test("preset writes keep opaque adapter and option IDs as own data", async () => {
+  const { applyPreset, parsePreset, isPresetSelected } = await model()
+  const { produce } = await import("immer")
+  for (const id of ["constructor", "__proto__"]) {
+    const settings = {
+      profiles: {},
+      launchOptions: [launchOptionFactory({ id, on: "--flag" })],
+      environmentVariableMerges: [],
+    }
+    const preset = parsePreset(
+      {
+        ...presetData,
+        launchOptions: [{ recipeId: "renderer", launchOptionId: id }],
+      },
+      "handheld.json",
+      store,
+      "42",
+    )
+    assert.equal(isPresetSelected(preset, settings, id), false)
+    const result = produce(settings, (draft) => {
+      applyPreset(draft, preset, [], id)
+    })
+    const saved = JSON.parse(JSON.stringify(result))
+    assert.ok(Object.hasOwn(saved.profiles, id))
+    assert.ok(Object.hasOwn(saved.profiles[id].state, id))
+    assert.equal(isPresetSelected(preset, saved, id), true)
+  }
+})

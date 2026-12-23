@@ -18,14 +18,23 @@ import {
   launchOptionFactory,
   type Settings,
 } from "../shared.ts"
-import { getCopyLabel, launchOptionTargets } from "../utils/settings.ts"
+import {
+  canBeFallback,
+  getCopyLabel,
+  launchOptionTargets,
+} from "../utils/settings.ts"
 
 type Field = Exclude<
   keyof LaunchOption,
   "id" | "source" | "requireExplicitSelection"
 >
 type Confirmation =
-  | { type: "globalEnable"; id: string }
+  | {
+      type: "globalEnable"
+      id: string
+      createValueId?: string
+      submit?: boolean
+    }
   | {
       type: "delete"
       id: string
@@ -63,6 +72,7 @@ interface EditorSchema {
     | "confirmingDeleteValue"
   refs: {
     submitted: { draft: LaunchOption; priorityInput: string | null } | null
+    globalReview: Pending | null
     mounted: boolean
   }
   context: {
@@ -163,7 +173,9 @@ function reviewTargets(
   dialog: Confirmation,
 ) {
   if (dialog.type === "globalEnable")
-    return launchOptionTargets(snapshot.options, dialog.id)
+    return dialog.createValueId
+      ? snapshot.options.filter((item) => item.valueId === dialog.createValueId)
+      : launchOptionTargets(snapshot.options, dialog.id)
   if (dialog.type === "delete" && dialog.deleteGroup)
     return [...snapshot.siblings].reverse()
   return snapshot.options.filter((item) => item.id === dialog.id)
@@ -174,6 +186,12 @@ function isCurrent(
   { dialog: pending, targets }: Pending,
 ) {
   if (!isEqual(reviewTargets(snapshot, pending), targets)) return false
+  if (
+    pending.type === "globalEnable" &&
+    pending.createValueId &&
+    pending.createValueId !== snapshot.data?.valueId
+  )
+    return false
   if (pending.type === "deleteValue")
     return (
       snapshot.data?.valueId === pending.valueId &&
@@ -263,8 +281,10 @@ function change(
     typeof data[field] !== typeof value
   )
     return
-  if (field === "fallbackValue" && !data.valueId) return
+  if (field === "fallbackValue" && !canBeFallback(data)) return
   if (context.get("draft")) {
+    if (field === "valueId" || (field === "enableGlobally" && !value))
+      editor.refs.set("globalReview", null)
     context.set("draft", { ...data, [field]: value })
   } else {
     const ids = siblings.map((item) => item.id)
@@ -274,7 +294,9 @@ function change(
       data,
       field,
       value,
-      prop("syncCommonFields"),
+      field === "enableGlobally"
+        ? prop("commonOnly") !== false
+        : prop("syncCommonFields"),
       ids,
       field === "enableGlobally" || field === "fallbackValue"
         ? launchOptionTargets(options, data.id)
@@ -285,6 +307,34 @@ function change(
 
 export function valueLabel(item: LaunchOption) {
   return item.valueName || item.on || item.name || "Unnamed"
+}
+
+function submitDraft(editor: Editor, reviewed: LaunchOption[]) {
+  const { prop, context, refs } = editor
+  const draft = context.get("draft")
+  if (!draft || context.get("submitting")) return
+  // A pre-existing ID can reappear when a queued deletion rolls back.
+  const saved = prop("settings").persisted()
+  if (saved && !saved.launchOptions.some((item) => item.id === draft.id))
+    refs.set("submitted", {
+      draft,
+      priorityInput: context.get("priorityInput"),
+    })
+  context.set("submitting", true)
+  const option = launchOptionFactory(draft)
+  actions(editor, (saved, warning) => {
+    context.set("submitting", false)
+    if (!saved) return reconcileCreate(editor)
+    refs.set("submitted", null)
+    context.set("draft", launchOptionFactory())
+    context.set("priorityInput", null)
+    prop("onSubmit")?.(option)
+    if (!warning)
+      prop("onNotify")?.({
+        tone: "success",
+        title: "Launch option added",
+      })
+  }).createLaunchOption(option, undefined, reviewed)
 }
 
 const confirmation = {
@@ -300,7 +350,7 @@ const confirmation = {
 
 export const launchOptionEditorMachine = createMachine<EditorSchema>({
   initialState: () => "idle",
-  refs: () => ({ submitted: null, mounted: false }),
+  refs: () => ({ submitted: null, globalReview: null, mounted: false }),
   context: ({ prop, bindable }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     // Same-tick submits must see both the latest field edit and any in-flight save.
@@ -351,7 +401,32 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         PRIORITY_INPUT: { actions: ["change"] },
         BLUR_PRIORITY: { actions: ["change"] },
         TOGGLE_ADVANCED: { actions: ["toggleAdvanced"] },
-        SUBMIT: { actions: ["submit"] },
+        SUBMIT: [
+          {
+            // Global-tab drafts start enabled, and the Value ID may also
+            // have changed since the user switched global mode on.
+            guard: (editor) => {
+              const draft = editor.context.get("draft")
+              if (
+                !draft?.enableGlobally ||
+                !draft.valueId ||
+                editor.context.get("submitting")
+              )
+                return false
+              const snapshot = current(editor)
+              const review = editor.refs.get("globalReview")
+              return (
+                snapshot.options.some(
+                  (item) => item.valueId === draft.valueId,
+                ) &&
+                (!review || !isCurrent(snapshot, review))
+              )
+            },
+            target: "confirmingGlobalEnable",
+            actions: ["request"],
+          },
+          { actions: ["submit"] },
+        ],
         REQUEST_DELETE: {
           guard: (editor) =>
             editor.prop("mode") === "edit" && !!current(editor).data,
@@ -421,7 +496,9 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
                 siblings = restored.reverse()
             }
             const next =
-              siblings.find((item) => item.fallbackValue) ?? siblings[0]
+              siblings.find(
+                (item) => canBeFallback(item) && item.fallbackValue,
+              ) ?? siblings[0]
             if (next) context.set("activeId", next.id)
           }
         }
@@ -429,6 +506,12 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         if (context.get("draft"))
           return settings.store.subscribe(() => {
             context.set("options", settings.store.state.launchOptions)
+            const pending = context.get("pending")
+            if (pending && !isCurrent(current(editor), pending))
+              editor.send({
+                type: "CANCEL",
+                confirmationId: context.get("confirmationId"),
+              })
             reconcileCreate(editor)
           })
         // While every value is optimistically absent, a rollback can restore
@@ -490,31 +573,11 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         }
       },
       submit(editor) {
-        const { prop, context, refs } = editor
-        const draft = context.get("draft")
-        if (!draft || context.get("submitting")) return
-        // A pre-existing ID can reappear when a queued deletion rolls back.
-        const saved = prop("settings").persisted()
-        if (saved && !saved.launchOptions.some((item) => item.id === draft.id))
-          refs.set("submitted", {
-            draft,
-            priorityInput: context.get("priorityInput"),
-          })
-        context.set("submitting", true)
-        const option = launchOptionFactory(draft)
-        actions(editor, (saved, warning) => {
-          context.set("submitting", false)
-          if (!saved) return reconcileCreate(editor)
-          refs.set("submitted", null)
-          context.set("draft", launchOptionFactory())
-          context.set("priorityInput", null)
-          prop("onSubmit")?.(option)
-          if (!warning)
-            prop("onNotify")?.({
-              tone: "success",
-              title: "Launch option added",
-            })
-        }).createLaunchOption(option)
+        const review = editor.refs.get("globalReview")
+        submitDraft(
+          editor,
+          review && isCurrent(current(editor), review) ? review.targets : [],
+        )
       },
       request(editor) {
         const { context, event } = editor
@@ -547,7 +610,18 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             ids: deleteGroup ? siblings.map((item) => item.id) : [data.id],
           })
         } else {
-          review({ type: "globalEnable", id: data.id })
+          if (
+            context.get("draft") &&
+            data.valueId &&
+            snapshot.options.some((item) => item.valueId === data.valueId)
+          )
+            review({
+              type: "globalEnable",
+              id: data.id,
+              createValueId: data.valueId,
+              submit: event.type === "SUBMIT",
+            })
+          else review({ type: "globalEnable", id: data.id })
         }
       },
       cancel({ context }) {
@@ -562,6 +636,8 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         const { dialog: pending, targets } = review
         const { data } = snapshot
         if (pending.type === "globalEnable") {
+          if (pending.submit) return submitDraft(editor, targets)
+          if (pending.createValueId) editor.refs.set("globalReview", review)
           change(editor, "enableGlobally", true)
           return
         }
@@ -629,6 +705,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           if (target)
             actions(editor).swapLaunchOptions(value.id, target.id, targets)
         } else if (event.type === "SET_FALLBACK") {
+          if (!canBeFallback(value)) return
           // A same-tick reorder doesn't change which value was selected.
           if (!isEqual(new Set(targets), new Set(event.reviewed))) return
           actions(editor).updateLaunchOption(
@@ -731,6 +808,11 @@ export function connect(service: Service<EditorSchema>) {
     syncedLaunchOptionIds: [...context.get("syncedLaunchOptionIds")],
     deleteGroup: context.get("deleteGroup"),
     hidePerValue,
+    fallbackControl: (item: LaunchOption) => ({
+      checked: canBeFallback(item) && item.fallbackValue,
+      disabled: !canBeFallback(item) || context.get("submitting"),
+      requiresSelection: !!item.requireExplicitSelection,
+    }),
     enableGlobally: hidePerValue
       ? siblings.some((item) => item.enableGlobally)
       : !!data?.enableGlobally,
@@ -747,6 +829,10 @@ export function connect(service: Service<EditorSchema>) {
       send({ type: "PRIORITY_INPUT", value }),
     blurPriority: () => send({ type: "BLUR_PRIORITY" }),
     submit: () => send({ type: "SUBMIT" }),
+    canEditValue: (id: string) =>
+      hidePerValue &&
+      siblings.some((item) => item.id === id) &&
+      stillRendered(id),
     requestDelete: () => send({ type: "REQUEST_DELETE" }),
     requestDeleteValue: (id: string) =>
       send({ type: "REQUEST_DELETE_VALUE", id, reviewed }),

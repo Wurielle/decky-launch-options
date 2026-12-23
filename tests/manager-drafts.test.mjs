@@ -4,7 +4,7 @@ import test from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
 import * as machines from "../src/core/machines/index.ts"
-import { routes } from "../src/core/shared.ts"
+import { managerItemKey, routes } from "../src/core/shared.ts"
 import { setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
@@ -53,7 +53,7 @@ function manager(t, settings, stem, page) {
     },
     "../core/machines": machines,
     "../../../core/machines": machines,
-    "../../../core/shared": { routes },
+    "../../../core/shared": { managerItemKey, routes },
     "./plugin-provider": provider,
     "../../../components/plugin-provider": provider,
     [`./${stem}-fields`]: {},
@@ -77,6 +77,7 @@ function manager(t, settings, stem, page) {
     const [fields, button] = form.props.children
     return {
       key: sidebar.key,
+      sidebar: sidebar.props,
       fields: fields.props.api?.data ?? fields.props.data,
       change: fields.props.api?.setField ?? fields.props.onChange,
       submit: button.props.onClick,
@@ -93,6 +94,50 @@ for (const [stem, page, collection] of [
     "environmentVariableMerges",
   ],
 ]) {
+  test(`${page} separates imported IDs from Create and falls back on removal`, async (t) => {
+    const { platform, settings } = setup(t)
+    const ids = [
+      "new",
+      "new-" + stem,
+      "a/b",
+      "a%2Fb",
+      "item-new",
+      "汉字|?#",
+      "__proto__",
+    ]
+    platform.data[collection] = ids.map((id) => ({ id, name: id }))
+    await settings.load()
+    const render = manager(t, settings, stem, page)
+    const { sidebar } = render()
+    const [create, imported] = sidebar.pages
+    assert.equal(sidebar.page, create.route)
+    assert.equal(
+      new Set(sidebar.pages.map((item) => item.route)).size,
+      ids.length + 1,
+    )
+    assert.equal(
+      new Set(sidebar.pages.map((item) => item.identifier)).size,
+      ids.length + 1,
+    )
+    for (const item of sidebar.pages.slice(1)) {
+      sidebar.onPageRequested(item.route)
+      await settle()
+      assert.equal(render().sidebar.page, item.route)
+      assert.equal(item.content.props.children.props.id, item.title)
+    }
+    sidebar.onPageRequested(create.route)
+    await settle()
+    assert.equal(render().sidebar.page, create.route)
+    sidebar.onPageRequested(imported.route)
+    await settle()
+    assert.equal(render().sidebar.page, imported.route)
+    if (collection === "launchOptions")
+      settings.actions.deleteLaunchOption("new")
+    else settings.actions.deleteEnvironmentVariableMerge("new")
+    await settings.flush()
+    assert.equal(render().sidebar.page, create.route)
+  })
+
   for (const edited of [false, true]) {
     test(`${page} ${edited ? "preserves later edits" : "clears the submitted draft"} when a timed-out create lands`, async (t) => {
       t.mock.timers.enable({ apis: ["setTimeout"] })

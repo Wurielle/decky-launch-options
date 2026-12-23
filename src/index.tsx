@@ -26,6 +26,7 @@ import {
   launchOptionsLifecycle,
   platformAdapter,
   restoreAppLaunchOptions,
+  resumeRestoration,
   storeAdapter,
 } from "./adapters/decky"
 import {
@@ -90,10 +91,24 @@ export default definePlugin(() => {
   const deadline = new Promise<void>((resolve) => {
     releaseTimer = setTimeout(resolve, 5000)
   })
+  async function loadForRecovery() {
+    // The deadline releases callers while recovery continues for closed games.
+    // Never use a provisional read to authorize a Steam write.
+    while (launchOptionsLifecycle.active) {
+      if (settingsService.isWritePending?.()) {
+        if (!settingsService.whenWriteSettled) return
+        await Promise.race([settingsService.whenWriteSettled(), stopped])
+        if (!launchOptionsLifecycle.active) return
+      }
+      const settings = await settingsService.load()
+      if (!settingsService.isWritePending?.()) return settings
+    }
+    return undefined
+  }
   const scheduled = Promise.race([
     Promise.all([
       previousRestoration,
-      settingsService.load(),
+      loadForRecovery(),
       metadata,
       storeAdapter.isLauncherReady(),
     ]),
@@ -122,6 +137,7 @@ export default definePlugin(() => {
                 const profile = settingsService.persisted()?.profiles[appid]
                 const visible = settingsService.store.state.profiles[appid]
                 if (
+                  settingsService.isWritePending?.() ||
                   profile?.originalLaunchOptions !==
                     visible?.originalLaunchOptions ||
                   profile?.disableAutoManageLaunchOptions !==
@@ -152,19 +168,22 @@ export default definePlugin(() => {
   ]).then(([restored]) => {
     handoffs = restored
   })
-  launchOptionsSyncService.deferApplyUntil(ready, (appid, current) => {
+  launchOptionsSyncService.deferApplyUntil(ready, (appid, current, scope) => {
     const restored = handoffs?.[appid]
+    if (!restored || retiredHandoffs.has(appid)) return undefined
+    const profile = settingsService.persisted()?.profiles[appid]
     if (
-      restored &&
-      !retiredHandoffs.has(appid) &&
-      restored.originalLaunchOptions === current &&
-      settingsService.persisted()?.profiles[appid]?.originalLaunchOptions ===
-        current &&
-      settingsService.store.state.profiles[appid]?.originalLaunchOptions ===
-        current
+      profile?.originalLaunchOptions !==
+      settingsService.store.state.profiles[appid]?.originalLaunchOptions
     )
-      return restored.managedLaunchOptions
-    return undefined
+      return null
+    return resumeRestoration(
+      restored,
+      current,
+      scope,
+      profile,
+      platformAdapter.cachedInfo,
+    )
   })
 
   function onBatchCreateLaunchOptions(
@@ -201,7 +220,10 @@ export default definePlugin(() => {
       })
       menuPatches?.unpatch()
       routerHook.removePatch(...libraryAppPatchResult)
-      const settings = settingsService.persisted()
+      const settings = settingsService.isWritePending?.()
+        ? undefined
+        : settingsService.persisted()
+      const issued = settingsService.inFlightSettings?.()
       void presetPersistence.save()
       presetPersistence.stop()
       settingsService.dispose()
@@ -215,6 +237,26 @@ export default definePlugin(() => {
       ]).then(async ([pending]) => {
         const restored = { ...pending }
         for (const appid of retiredHandoffs) delete restored[appid]
+        // A missing-launcher recovery has already restored Steam. Preserve
+        // its provenance through reload if an edit has since reached disk.
+        for (const [appid, recovery] of launchOptionsSyncService.recoveries ??
+          []) {
+          const profile = settings?.profiles[appid]
+          if (
+            !profile ||
+            profile.disableAutoManageLaunchOptions ||
+            !preferencesStore.state.autoManageByScope[
+              recovery.autoManageScopeId
+            ]
+          )
+            continue
+          restored[appid] = {
+            ...recovery,
+            pendingOriginalLaunchOptions:
+              issued?.profiles[appid]?.originalLaunchOptions ??
+              profile.originalLaunchOptions,
+          }
+        }
         await Promise.allSettled(
           Object.entries(settings?.profiles ?? {}).map(
             async ([appid, profile]) => {
@@ -222,6 +264,7 @@ export default definePlugin(() => {
                 Number(appid),
                 profile,
                 info,
+                issued?.profiles[appid]?.originalLaunchOptions,
               )
               if (result) restored[appid] = result
             },

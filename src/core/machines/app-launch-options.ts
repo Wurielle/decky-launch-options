@@ -114,7 +114,8 @@ type Schema = {
     | { type: "REQUEST_DELETE_GROUP"; group: string; targets?: LaunchOption[] }
     | { type: "REQUEST_DELETE_ALL_BACKUPS" }
     | ConfirmationEvent
-    | { type: "APPLY" | "REVERT" | "RESET" | "BROWSE_OVERRIDE" }
+    | { type: "APPLY" | "RESET" | "BROWSE_OVERRIDE" }
+    | { type: "REVERT"; snapshot: StoreAppSnapshot | null; original: string }
     | { type: "FINISHED"; notification?: Notification }
     | { type: "ERROR"; notification: Notification }
   action: "receive" | "selectTab" | "edit" | "request" | "clear" | "notify"
@@ -131,6 +132,7 @@ function controls(inputs: Inputs) {
   const { prop, context } = inputs
   const { capabilities, autoManageScopes } = prop("store")
   const { actions } = prop("settings")
+  const readOnly = !!prop("settings").isWritePending?.()
   const key = profileKey(inputs)
   const snapshot = context.get("snapshot")
   const scope = autoManageScopes.find(
@@ -150,10 +152,14 @@ function controls(inputs: Inputs) {
     capabilities.manualApply &&
     (capabilities.originalLaunchOptions || !snapshot?.currentCommand)
   const canManuallyChange =
-    authoritative && !automatic && (canApply || canRevert || capabilities.reset)
+    !readOnly &&
+    authoritative &&
+    !automatic &&
+    (canApply || canRevert || capabilities.reset)
   const original = actions.getAppOriginalLaunchOptions(key)
   return {
     capabilities,
+    readOnly,
     profileKey: key,
     waitingForApp: !snapshot || snapshot.status === "loading",
     currentCommand: snapshot?.currentCommand ?? "",
@@ -330,6 +336,14 @@ function optionLists(inputs: Service<Schema>) {
       if (rendered && !rendered.valueId)
         send({ type: "TOGGLE_OPTION", id, value, rendered })
     },
+    canEditOption: (id: string) => {
+      // Decky can keep a menu after its rendered dropdown has rolled back.
+      const targets = launchOptionTargets(options, id)
+      return (
+        targets.length > 0 &&
+        isEqual(targets, launchOptionTargets(store.state.launchOptions, id))
+      )
+    },
     duplicateOption: (id: string) =>
       send({
         type: "DUPLICATE_OPTION",
@@ -503,7 +517,8 @@ function request({ prop, context, event }: Params<Schema>) {
 function execute(params: Params<Schema>) {
   const { prop, context, send, event } = params
   const key = profileKey(params)
-  const snapshot = context.get("snapshot")
+  const snapshot =
+    event.type === "REVERT" ? event.snapshot : context.get("snapshot")
   const settings = prop("settings")
   let active = true
   async function run(): Promise<Notification | undefined> {
@@ -550,7 +565,7 @@ function execute(params: Params<Schema>) {
     const reset = event.type === "RESET"
     const command = reset
       ? await sync.resetToEmpty(snapshot)
-      : await sync.revertToOriginal(snapshot)
+      : await sync.revertToOriginal(snapshot, event.original)
     return {
       tone: "success",
       title: reset ? "App launch options reset" : "App launch options reverted",
@@ -639,8 +654,10 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
           { guard: matchesConfirmation, actions: ["edit", "clear"] },
         ],
         APPLY: {
-          guard: (params) =>
-            !!params.guard("available") && controls(params).showApply,
+          guard: (params) => {
+            const { readOnly, showApply } = controls(params)
+            return !!params.guard("available") && !readOnly && showApply
+          },
           target: "applying",
         },
         REVERT: {
@@ -684,6 +701,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
         const settings = prop("settings")
+        const stopReadOnly = settings.readOnly?.subscribe(refresh)
         // Settings unlock the editor even if Steam never answers. Only live
         // command operations require an authoritative app snapshot.
         let waitingForSettings = !settings.persisted()
@@ -722,6 +740,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         }
         return () => {
           stopPreferences()
+          stopReadOnly?.()
           stopSettings()
           stopApp?.()
         }
@@ -746,12 +765,14 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
 
 export function connect(service: Service<Schema>) {
   const { state, context, send } = service
+  const snapshot = context.get("snapshot")
+  const view = controls(service)
   return {
     state: state.get(),
     activeTab: context.get("tab"),
     pendingConfirmation: context.get("pending")?.dialog ?? null,
-    snapshot: context.get("snapshot"),
-    ...controls(service),
+    snapshot,
+    ...view,
     ...optionLists(service),
     selectTab: (tab: string) => send({ type: "SELECT_TAB", tab }),
     resetSelection: () => send({ type: "RESET_SELECTION" }),
@@ -766,7 +787,8 @@ export function connect(service: Service<Schema>) {
     requestDeleteAllBackups: () => send({ type: "REQUEST_DELETE_ALL_BACKUPS" }),
     ...connectConfirmation(context.get("confirmationId"), send),
     apply: () => send({ type: "APPLY" }),
-    revert: () => send({ type: "REVERT" }),
+    revert: () =>
+      send({ type: "REVERT", snapshot, original: view.originalLaunchOptions }),
     reset: () => send({ type: "RESET" }),
     browseOverride: () => send({ type: "BROWSE_OVERRIDE" }),
   }

@@ -64,7 +64,7 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
     `export const toaster = {toast: notice => globalThis.__dloRecipeFixture.notifications.push(notice)};`,
   ),
   "@tanstack/react-store": dataURL(
-    `export const useStore = (_, select) => select();`,
+    `export const useStore = (store, select = value => value) => select(store.state);`,
   ),
   "../adapters/decky": dataURL(
     `export const platformAdapter = {}, storeAdapter = {};`,
@@ -72,11 +72,12 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   "../stores": dataURL(`
     export const launchOptionsSyncService = {}, preferencesStore = {};
     export const settingsService = {
+      readOnly: {get state(){return globalThis.__dloRecipeFixture.readOnly}},
       load: async () => globalThis.__dloRecipeFixture.settings,
       store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
       persisted: () => globalThis.__dloRecipeFixture.settings,
-      committedSettings: () => undefined,
-      lateCommit: () => undefined,
+      committedSettings: error => globalThis.__dloRecipeFixture.service?.committedSettings(error),
+      lateCommit: error => globalThis.__dloRecipeFixture.service?.lateCommit(error),
       update: mutate => globalThis.__dloRecipeFixture.update(mutate),
     };
   `),
@@ -102,10 +103,9 @@ const dialog = await import(
 
 const { StoreRecipes } = await import(
   await sourceModule("src/teams/recipe-store/store-recipes.tsx", {
-    "../app-presets/model": await graphModule("src/teams/app-presets/model.ts"),
+    "./catalog": await graphModule("src/teams/recipe-store/catalog.ts"),
     "../../core/shared": fileURL("src/core/shared.ts"),
     "../../components/plugin-provider": provider,
-    "./recipes": fileURL("src/teams/recipe-store/recipes.ts"),
     "@decky/api": dataURL(
       `export const fetchNoCors = () => { throw new Error('Unexpected network call'); };`,
     ),
@@ -130,6 +130,7 @@ let fixture
 beforeEach((t) => {
   globalThis.window = new EventTarget()
   fixture = {
+    readOnly: false,
     settings: {
       profiles: {},
       launchOptions: [],

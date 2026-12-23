@@ -1233,3 +1233,225 @@ test("failed create keeps the draft for retry, failed live writes roll back and 
   assert.equal(settings.persisted().launchOptions[0].name, "Retry")
   assert.equal(notifications.at(-1).tone, "success")
 })
+
+for (const individual of [false, true]) {
+  test(`a ${individual ? "single value" : "whole dropdown"} moving to an existing global keeps the destination winner`, async (t) => {
+    const { api, settings, find, platform, notifications } = await editor(
+      t,
+      {
+        commonOnly: !individual,
+        syncCommonFields: !individual,
+      },
+      [
+        { id: "a", valueId: "source", enableGlobally: true },
+        { id: "b", valueId: "source" },
+        { id: "other", valueId: "dest", enableGlobally: true },
+      ],
+    )
+    const before = structuredClone(platform.data.profiles)
+    api().setField("valueId", "dest")
+    await settle()
+    assert.equal(find("a").enableGlobally, false)
+    assert.equal(find("b").valueId, individual ? "source" : "dest")
+    assert.equal(find("other").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles, before)
+    assert.equal(
+      settings.actions.getAppLaunchOptionState("fresh", "other"),
+      true,
+    )
+    api().setField("enableGlobally", true)
+    await settle()
+    api().confirm()
+    await settle()
+    assert.match(notifications.at(-1).body, /Reopen/)
+    assert.equal(find("a").enableGlobally, false)
+    assert.equal(find("other").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles, before)
+  })
+}
+
+test("individual global enable selects the edited value even with another fallback", async (t) => {
+  const { api, find, platform } = await editor(t, {
+    commonOnly: false,
+    syncCommonFields: false,
+  })
+  api().setField("enableGlobally", true)
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().enableGlobally, true)
+  assert.equal(find("a").enableGlobally, true)
+  assert.equal(find("b").enableGlobally, false)
+  assert.equal(find("b").fallbackValue, true)
+  assert.deepEqual(platform.data.profiles[profileKey].state, { other: true })
+})
+
+for (const when of ["pre-enabled", "before Value ID", "after Value ID"]) {
+  test(`global creation (${when}) reviews the final dropdown and persists one winner`, async (t) => {
+    const { api, settings, platform, events, find } = await editor(
+      t,
+      {
+        mode: "create",
+        defaultValue: { id: "ultra", enableGlobally: when === "pre-enabled" },
+      },
+      [
+        { id: "a", valueId: "quality" },
+        { id: "b", valueId: "quality", enableGlobally: true },
+        { id: "other", valueId: "channel", enableGlobally: true },
+      ],
+    )
+    if (when === "before Value ID") {
+      api().setField("enableGlobally", true)
+      await settle()
+      api().confirm()
+      await settle()
+    }
+    api().setField("valueId", "quality")
+    await settle()
+    const request = () =>
+      when === "after Value ID"
+        ? api().setField("enableGlobally", true)
+        : api().submit()
+    request()
+    await settle()
+    assert.equal(api().pendingConfirmation.createValueId, "quality")
+    api().cancel()
+    await settle()
+    assert.deepEqual(events, [])
+    assert.equal(find("b").enableGlobally, true)
+    assert.equal(platform.data.profiles[profileKey].state.a, true)
+    request()
+    await settle()
+    api().confirm()
+    await settle()
+    if (when === "after Value ID") {
+      assert.deepEqual(events, [])
+      api().submit()
+      await settle()
+    }
+    assert.deepEqual(events, ["save"])
+    assert.equal(find("ultra").enableGlobally, true)
+    assert.equal(find("b").enableGlobally, false)
+    assert.equal(find("other").enableGlobally, true)
+    assert.deepEqual(platform.data.profiles[profileKey].state, { other: true })
+    const group = () =>
+      settings.store.state.launchOptions.filter(
+        (item) => item.valueId === "quality",
+      )
+    settings.actions.swapLaunchOptions("ultra", "b", group())
+    await settings.flush()
+    await settings.load()
+    assert.deepEqual(
+      group()
+        .filter((item) => item.enableGlobally)
+        .map((item) => item.id),
+      ["ultra"],
+    )
+    assert.equal(
+      settings.actions.getAppLaunchOptionState(profileKey, "ultra"),
+      true,
+    )
+  })
+}
+
+for (const replay of [false, true]) {
+  test(`a stale global create review cannot clear restored choices ${replay ? "on replay" : "before confirmation"}`, async (t) => {
+    const { api, settings, platform, notifications } = await editor(t, {
+      mode: "create",
+      defaultValue: {
+        id: "new-value",
+        valueId: "version",
+        enableGlobally: true,
+      },
+    })
+    const before = settings.persisted()
+    const gate = holdNextSave(platform)
+    settings.actions.deleteLaunchOption("b")
+    await settle()
+    api().submit()
+    await settle()
+    const review = api()
+    assert.equal(review.pendingConfirmation.createValueId, "version")
+    if (replay) {
+      review.confirm()
+      await settle()
+      assert.equal(api().submitting, true)
+    }
+    gate.reject(Error("delete failed"))
+    await settle()
+    if (!replay) {
+      assert.equal(api().pendingConfirmation, null)
+      review.confirm()
+      await settle()
+    } else assert.match(notifications.at(-1).body, /dropdown changed/i)
+    assert.equal(api().data.id, "new-value")
+    assert.deepEqual(settings.store.state, before)
+    assert.deepEqual(platform.data.profiles, before.profiles)
+    assert.deepEqual(platform.data.launchOptions, before.launchOptions)
+  })
+}
+
+test("a failed merge restores both globals before a successful retry and reload", async (t) => {
+  const { platform, api, settings, find } = await editor(t, {}, [
+    { id: "b", valueId: "dest", enableGlobally: true },
+    { id: "a", valueId: "source", enableGlobally: true },
+  ])
+  const gate = holdNextSave(platform)
+  api().setField("valueId", "dest")
+  await settle()
+  assert.equal(find("a").enableGlobally, false)
+  gate.reject(Error("disk full"))
+  await settle()
+  assert.equal(find("a").enableGlobally, true)
+  assert.equal(find("a").valueId, "source")
+  assert.equal(find("b").enableGlobally, true)
+  api().setField("valueId", "dest")
+  await settle()
+  await settings.load()
+  assert.equal(find("a").enableGlobally, false)
+  assert.equal(find("a").valueId, "dest")
+  assert.equal(find("b").enableGlobally, true)
+})
+
+test("a create approval for one dropdown cannot authorize another", async (t) => {
+  const { api, platform, events, find } = await editor(t, {
+    mode: "create",
+    defaultValue: { id: "new-value", valueId: "version" },
+  })
+  api().setField("enableGlobally", true)
+  await settle()
+  assert.equal(api().pendingConfirmation.createValueId, "version")
+  api().confirm()
+  await settle()
+  api().setField("valueId", "channel")
+  api().submit()
+  await settle()
+  assert.deepEqual(events, [])
+  assert.equal(api().pendingConfirmation.createValueId, "channel")
+  api().confirm()
+  await settle()
+  assert.equal(find("new-value").enableGlobally, true)
+  assert.deepEqual(platform.data.profiles[profileKey].state, {
+    a: true,
+    b: false,
+  })
+})
+
+test("global creation with no visible siblings cannot overwrite a restored dropdown", async (t) => {
+  const { api, settings, platform, notifications } = await editor(t, {
+    mode: "create",
+    defaultValue: { id: "new-value", valueId: "channel", enableGlobally: true },
+  })
+  const before = settings.persisted()
+  const gate = holdNextSave(platform)
+  settings.actions.deleteLaunchOption("other")
+  await settle()
+  api().submit()
+  await settle()
+  assert.equal(api().submitting, true)
+  gate.reject(Error("delete failed"))
+  await settle()
+  assert.match(notifications.at(-1).body, /dropdown changed/i)
+  assert.deepEqual(settings.store.state, before)
+  assert.equal(api().data.id, "new-value")
+})

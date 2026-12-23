@@ -1449,3 +1449,89 @@ test("the Decky log browser opens the configured directory and reads the resolve
     truncated: false,
   })
 })
+
+for (const wrapper of [
+  "taskset -c 0-3",
+  "/usr/bin/taskset --cpu-list 0,2",
+  "taskset 0xf",
+  "/usr/bin/ionice -c 2 -n 0",
+  "ionice --class=idle",
+]) {
+  test(`${wrapper} keeps the launcher through Get, Set, reload and missing-launcher recovery`, async () => {
+    withApiOptions()
+    const profile = { state: {}, originalLaunchOptions: "--saved" }
+    fixture.settings.profiles[620] = profile
+    const command = wrapper + " " + info.COMMAND
+    fixture.live = command
+    assert.equal((await request(getEvent, { appid: 620 })).managed, true)
+    assert.equal(
+      (await request(setEvent, { appid: 620, state: { fsr: true } })).managed,
+      true,
+    )
+    const restored = await restoreAppLaunchOptions(620, profile, info)
+    await applyProfileLaunchOptions(
+      620,
+      profile,
+      info,
+      { steam: false },
+      restored,
+    )
+    fixture.hasScript = false
+    await actions.autoApplyIfEligible("620")
+    assert.deepEqual(fixture.writes, ["--saved", command, "--saved"])
+  })
+}
+
+test("scheduler query flags and HOME mentions cannot authorize destructive writes", async () => {
+  withApiOptions()
+  const profile = { state: {}, originalLaunchOptions: "--saved" }
+  fixture.settings.profiles[620] = profile
+  for (const value of [
+    "taskset -p " + info.COMMAND,
+    "ionice -p " + info.COMMAND,
+    'bash -c \'exec "$HOME/.dlo/run" "$@"\' -- %command%',
+    'bash -c \'exec "${HOME}/.dlo/run" "$@"\' -- %command%',
+  ]) {
+    fixture.live = value
+    assert.equal((await request(getEvent, { appid: 620 })).managed, false)
+    await actions.autoApplyIfEligible("620")
+    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(fixture.live, value)
+  }
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  fixture.live = 'bash -c \'echo "$HOME/.dlo/run"; exec "$@"\' -- %command%'
+  await actions.autoApplyIfEligible("620")
+  assert.equal(fixture.live, info.COMMAND)
+})
+
+for (const landed of [true, false]) {
+  test(`unacknowledged Apply refreshes the open subscriber (landed=${landed})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    withApiOptions()
+    fixture.live = "--before"
+    fixture.prefs.autoManageByScope.steam = false
+    const snapshots = []
+    const stop = fixture.store.subscribeApp("620", (s) => snapshots.push(s))
+    t.after(stop)
+    await new Promise((resolve) => setImmediate(resolve))
+    SteamClient.Apps.SetAppLaunchOptions = (_, value) => {
+      if (landed) fixture.live = value
+    }
+    const applying = assert.rejects(
+      actions.applyManagedCommand(snapshots.at(-1)),
+      /verified/,
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(snapshots.at(-1).isAuthoritative, false)
+    t.mock.timers.tick(5000)
+    await applying
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(snapshots.at(-1).isAuthoritative, true)
+    assert.equal(
+      snapshots.at(-1).currentCommand,
+      landed ? info.COMMAND : "--before",
+    )
+    assert.equal(snapshots.at(-1).status, landed ? "managed" : "unmanaged")
+  })
+}

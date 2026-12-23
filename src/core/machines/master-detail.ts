@@ -8,10 +8,10 @@ interface MasterDetailSchema {
   props: { settings: SettingsService; collection: Collection }
   state: "ready"
   context: {
-    selectedId: string
+    selectedId: string | null
     items: Settings[Collection]
   }
-  event: { type: "SELECT"; id: string }
+  event: { type: "SELECT"; id: string | null }
   action: "select"
   effect: "subscribe"
 }
@@ -20,7 +20,10 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
   initialState: () => "ready",
   context: ({ prop, bindable }) => ({
     // A rollback can remove the selection before React commits the next list.
-    selectedId: bindable(() => ({ defaultValue: "new", sync: true })),
+    selectedId: bindable<string | null>(() => ({
+      defaultValue: null,
+      sync: true,
+    })),
     items: bindable(() => ({
       defaultValue: prop("settings").store.state[prop("collection")],
     })),
@@ -37,7 +40,7 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
         const exists = prop("settings").store.state[prop("collection")].some(
           ({ id }) => id === event.id,
         )
-        context.set("selectedId", exists ? event.id : "new")
+        context.set("selectedId", exists ? event.id : null)
       },
     },
     effects: {
@@ -51,8 +54,8 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
           const items = currentVal[collection]
           context.set("items", items)
           const selected = context.get("selectedId")
-          if (selected !== "new" && !items.some(({ id }) => id === selected)) {
-            context.set("selectedId", "new")
+          if (selected !== null && !items.some(({ id }) => id === selected)) {
+            context.set("selectedId", null)
           }
         })
       },
@@ -66,14 +69,16 @@ export function connect({ state, context, send }: Service<MasterDetailSchema>) {
     title: name || "Unnamed",
   }))
   const selected = context.get("selectedId")
-  const selectedId = items.some(({ id }) => id === selected) ? selected : "new"
+  const selectedId = items.some(({ id }) => id === selected) ? selected : null
   return {
     state: state.get(),
     pendingConfirmation: null,
-    selectedId,
-    isNew: selectedId === "new",
+    selectedId: selectedId ?? "new",
+    isNew: selectedId === null,
     items,
-    navKey: items.map(({ id }) => id).join("|"),
-    select: (id: string) => send({ type: "SELECT", id }),
+    navKey: items
+      .map(({ id }) => id.replace(/[%|]/g, encodeURIComponent))
+      .join("|"),
+    select: (id: string | null) => send({ type: "SELECT", id }),
   }
 }
