@@ -460,8 +460,20 @@ type AppLaunchOptionsResult =
         // launch options currently active for this app
         launchOptions: LaunchOption[]
     }
-    | { ok: false, error: string }
+    | { ok: false, error: string, settingsSaved?: false }
+    | {
+        ok: false
+        error: string
+        settingsSaved: true
+        appid: number
+        managed: null
+        launchOptions: LaunchOption[]
+    }
 ```
+
+Results reflect saved settings. If Set saves the selection but cannot confirm the Steam command, the result includes
+`settingsSaved: true` and `managed: null`. The selection may already affect launches. Read the app again to check
+Steam's status before retrying.
 
 To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
 `dlo-get-launch-options` with `onResult`:
@@ -489,7 +501,8 @@ type LaunchOptionsResult =
 * After saving, Decky Launch Options puts its command in the app's Steam launch options, as opening the app's page
   does. If the user turned off automatic management for that app or that kind of app, the Steam launch options are left
   alone and `managed` tells you whether the change will take effect.
-* Requests are handled one at a time, in the order they were dispatched.
+* Requests for the same app run in dispatch order. Reads for other apps and `dlo-get-launch-options` return
+  confirmed settings without waiting for pending edits.
 * Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
   itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
   `dlo-get-launch-options` returns every configured option's `on` and `off` commands, so you can find an equivalent
@@ -619,6 +632,8 @@ offer the best experience
 to play games on regardless of your GPU.
 
 ## Development
+
+Run `pnpm test` for the regression suite or `pnpm test:e2e` for the Portal, Hollow Knight and Google Chrome scenarios. See the [test guide](tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
 
 This project uses [just](https://github.com/casey/just) as an IDE-agnostic task runner.
 

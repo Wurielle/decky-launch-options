@@ -1,0 +1,238 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { compileFunction } from "node:vm"
+import ts from "typescript"
+import * as editor from "../src/core/machines/launch-option-editor.ts"
+import {
+  appLaunchOptionsMachine,
+  connect,
+} from "../src/core/machines/app-launch-options.ts"
+import { appId, setup } from "./core-fixture.mjs"
+import { settle, startMachine } from "./machine-fixture.mjs"
+
+// Inspect the exact props passed to Decky and the independently hosted menu.
+function component(path, modules) {
+  const file = new URL(`../src/${path}.tsx`, import.meta.url)
+  const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  })
+  const exports = {}
+  compileFunction(outputText, ["exports", "require"])(
+    exports,
+    (id) => modules[id],
+  )
+  return exports
+}
+
+function renderList(api, onEdit) {
+  const elements = {}
+  const jsx = (type, props) => (elements[type] = props)
+  const modules = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@decky/ui": { Dropdown: "dropdown" },
+    "../../../components/launch-option-focus": {},
+    "../../../components/launch-option-action-button": {
+      LaunchOptionActionButton: "menu",
+    },
+  }
+  const { LaunchOptionList } = component(
+    "teams/launch-options/components/launch-option-list",
+    modules,
+  )
+  LaunchOptionList({
+    api,
+    items: api.localItems,
+    onFocusTarget() {},
+    onEdit,
+  })
+  return elements
+}
+
+test("an empty picker keeps a working menu and accepts its first visible choice", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "elsewhere", group: "Tools", valueId: "mode", fallbackValue: true },
+    { id: "here", valueId: "mode" },
+  ]
+  await fixture.settings.load()
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  const targets = []
+  const { dropdown, menu } = renderList(
+    {
+      ...api(),
+      duplicateOption: (id) => targets.push(["duplicate", id]),
+      requestDeleteOption: (id) => targets.push(["remove", id]),
+    },
+    (id) => targets.push(["edit", id]),
+  )
+  assert.equal(dropdown.selectedOption, undefined)
+  assert.equal(dropdown.strDefaultLabel, "None")
+  assert.deepEqual(
+    dropdown.rgOptions.map(({ data }) => data),
+    ["here"],
+  )
+  menu.onEdit()
+  menu.onDuplicate()
+  menu.onDelete()
+  assert.deepEqual(targets, [
+    ["edit", "here"],
+    ["duplicate", "here"],
+    ["remove", "here"],
+  ])
+  dropdown.onChange(dropdown.rgOptions[0])
+  await settle()
+  assert.equal(renderList(api()).dropdown.selectedOption, "here")
+})
+
+function renderNestedMenu(api, id, onEdit) {
+  const menus = []
+  const jsx = (type, props) => {
+    if (type === "menu") menus.push(props)
+    return { type, props }
+  }
+  const { DropdownValueList } = component("components/dropdown-value-list", {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@decky/ui": {},
+    "react-icons/fa": {},
+    react: { useCallback: (f) => f, useState: (initial) => [initial] },
+    "../core/machines/launch-option-editor": editor,
+    "./launch-option-focus": { useLaunchOptionFocus: () => ({}) },
+    "./launch-option-action-button": { LaunchOptionActionButton: "menu" },
+  })
+  const rows = DropdownValueList({ api, onEdit }).props.children
+  rows.type(rows.props)
+  return menus[api.siblings.findIndex((item) => item.id === id)]
+}
+
+function renderEditor(api) {
+  const jsx = (type, props) => ({ type, props })
+  const { UpdateLaunchOptionForm } = component(
+    "components/update-launch-option-form",
+    {
+      "react/jsx-runtime": { jsx, jsxs: jsx },
+      "@decky/ui": {},
+      "@zag-js/react": { useMachine: () => api },
+      "../core/machines": { connectLaunchOptionEditor: (service) => service },
+      "./plugin-provider": { usePlugin: () => ({}) },
+      "./launch-option-fields": { deleteLabel: () => "Delete" },
+      "./dropdown-value-list": {},
+    },
+  )
+  const form = UpdateLaunchOptionForm({ id: "copy", commonOnly: false })
+  return form.type(form.props)
+}
+
+for (const nested of [false, true]) {
+  test(`${nested ? "nested" : "app"} Edit validates an optimistic copy and handles its later disappearance`, async (t) => {
+    const fixture = setup(t)
+    const { platform, settings } = fixture
+    platform.data.launchOptions = [
+      { id: "a", name: "Original", valueId: nested ? "quality" : "" },
+    ]
+    await settings.load()
+    const { api } = nested
+      ? startMachine(t, editor.launchOptionEditorMachine, editor.connect, {
+          settings,
+          mode: "edit",
+          launchOptionId: "a",
+        })
+      : startMachine(t, appLaunchOptionsMachine, connect, { ...fixture, appId })
+    await settle()
+    const gate = Promise.withResolvers()
+    platform.saveSettings = () => gate.promise
+    if (nested) api().duplicateValue("a")
+    else api().duplicateOption("a")
+    await settle()
+    const copy = settings.store.state.launchOptions.find(
+      (item) => item.id !== "a",
+    )
+    const edits = []
+    const onEdit = (id) => edits.push(id)
+    const menu = nested
+      ? renderNestedMenu(api(), copy.id, onEdit)
+      : renderList(
+          {
+            ...api(),
+            localItems: api().localItems.filter(
+              (row) => row.actionTargetId === copy.id,
+            ),
+          },
+          onEdit,
+        ).menu
+    menu.onEdit()
+    assert.deepEqual(edits, [copy.id])
+    const open = startMachine(
+      t,
+      editor.launchOptionEditorMachine,
+      editor.connect,
+      {
+        settings,
+        mode: "edit",
+        launchOptionId: copy.id,
+        commonOnly: false,
+        syncCommonFields: false,
+      },
+    )
+    await settle()
+    assert.equal(open.api().data.id, copy.id)
+    gate.reject(Error("duplicate failed"))
+    await settle()
+    menu.onEdit()
+    assert.deepEqual(edits, [copy.id])
+    assert.equal(open.api().data, undefined)
+    assert.match(renderEditor(open.api()).props.children, /no longer available/)
+    assert.equal(settings.store.state.launchOptions.length, 1)
+  })
+}
+
+test("a retained Edit cannot open a different command under the same ID", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [{ id: "a", on: "--first" }]
+  await fixture.settings.load()
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  const { menu } = renderList(api(), () => assert.fail("stale edit"))
+  fixture.platform.data.launchOptions[0].on = "--second"
+  await fixture.settings.load()
+  menu.onEdit()
+})
+
+test("an open individual editor survives a pending deletion that rolls back", async (t) => {
+  const { settings, platform } = setup(t)
+  platform.data.launchOptions = [{ id: "a", on: "--active" }]
+  await settings.load()
+  const { api } = startMachine(
+    t,
+    editor.launchOptionEditorMachine,
+    editor.connect,
+    {
+      settings,
+      mode: "edit",
+      launchOptionId: "a",
+      commonOnly: false,
+      syncCommonFields: false,
+    },
+  )
+  await settle()
+  const gate = Promise.withResolvers()
+  platform.saveSettings = () => gate.promise
+  settings.actions.deleteLaunchOption("a")
+  await settle()
+  assert.match(renderEditor(api()).props.children, /no longer available/)
+  gate.reject(Error("disk full"))
+  await settle()
+  assert.equal(api().data.on, "--active")
+  assert.equal(renderEditor(api()).props.children[0].props.api.data.id, "a")
+})
