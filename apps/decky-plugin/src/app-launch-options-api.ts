@@ -3,7 +3,7 @@ import {
   getLaunchOptionsEventType,
   LaunchOption,
   setAppLaunchOptionsEventType,
-} from "./core/shared"
+} from "launch-options-core/shared"
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
   launchOptionsLifecycle,
@@ -11,8 +11,8 @@ import {
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState } from "./core/utils"
-import { createProfileActions } from "./core/settings/profile-actions"
+import { getLaunchOptionState } from "launch-options-core/utils"
+import { createProfileActions } from "launch-options-core/settings/profile-actions"
 import { settingsService, launchOptionsSyncService } from "./stores"
 
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */

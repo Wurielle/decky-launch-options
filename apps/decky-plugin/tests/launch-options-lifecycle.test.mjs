@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import vm from "node:vm"
 import { beforeEach, test } from "node:test"
 import ts from "typescript"
-import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
-import { createSettingsService } from "../src/core/settings-service.ts"
+import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
+import { createSettingsService } from "launch-options-core/settings-service"
 import { resolveGame } from "./e2e/fixture.mjs"
 import { portal } from "./e2e/launches.mjs"
 
@@ -170,7 +170,7 @@ function mount({
       },
     },
     "react-icons/fa": {},
-    "./core/shared": {
+    "launch-options-core/shared": {
       batchCreateLaunchOptionsEventType: "batch",
       importRecipeEventType: "import",
       routes: {
@@ -739,9 +739,7 @@ for (const timedOut of [false, true]) {
   test(`fresh Decky bundles fence an old host write across reload (timeout=${timedOut})`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const stores = compile(new URL("../src/stores.ts", import.meta.url))
-    const factory = compile(
-      new URL("../src/core/create-core.ts", import.meta.url),
-    )
+    const factory = compile(new URL(import.meta.resolve("launch-options-core")))
     const gate = Promise.withResolvers()
     let file = null
     const calls = []
@@ -750,10 +748,10 @@ for (const timedOut of [false, true]) {
       // host's storage survive a real Decky reload.
       const dependencies = {
         "./settings-service.ts": await import(
-          `../src/core/settings-service.ts?bundle=${id}-${timedOut}`
+          `${import.meta.resolve("launch-options-core/settings-service")}?bundle=${id}-${timedOut}`
         ),
         "./preferences-store.ts":
-          await import("../src/core/preferences-store.ts"),
+          await import("launch-options-core/preferences-store"),
         "./launch-options-sync-service.ts": { createLaunchOptionsSyncService },
       }
       const core = {}
@@ -762,7 +760,7 @@ for (const timedOut of [false, true]) {
         (name) => dependencies[name],
       )
       const modules = {
-        "./core/create-core": core,
+        "launch-options-core": core,
         "./adapters/decky": {
           launchOptionsLifecycle: { active: true },
           storeAdapter: { autoManageScopes: [], capabilities: {} },

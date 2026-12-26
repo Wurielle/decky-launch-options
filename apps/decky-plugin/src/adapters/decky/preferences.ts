@@ -1,4 +1,7 @@
-import type { PlatformAdapter, PreferencesState } from "../../core/adapters"
+import type {
+  PlatformAdapter,
+  PreferencesState,
+} from "launch-options-core/adapters"
 
 const key = "decky-launch-options-settings"
 

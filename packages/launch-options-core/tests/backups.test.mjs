@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { backupsMachine, connect } from "../src/core/machines/backups.ts"
+import { backupsMachine, connect } from "../src/machines/backups.ts"
 import { setup, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 

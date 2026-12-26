@@ -3,7 +3,7 @@ import { useMachine } from "@zag-js/react"
 import {
   connectMasterDetail,
   masterDetailMachine,
-} from "../../../core/machines"
+} from "launch-options-core/machines"
 import { FaPlus, FaCodeBranch } from "react-icons/fa"
 import { usePlugin } from "../../../components/plugin-provider"
 import {
@@ -11,7 +11,7 @@ import {
   useCreateEnvironmentVariableMerge,
 } from "../../../components/create-environment-variable-merge-form"
 import { UpdateEnvironmentVariableMergeForm } from "../../../components/update-environment-variable-merge-form"
-import { managerItemKey, routes } from "../../../core/shared"
+import { managerItemKey, routes } from "launch-options-core/shared"
 
 export function EnvironmentVariableMergesPage() {
   const { settings, loading } = usePlugin()

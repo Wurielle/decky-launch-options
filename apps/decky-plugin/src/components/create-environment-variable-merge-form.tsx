@@ -3,8 +3,8 @@ import { useMachine } from "@zag-js/react"
 import {
   connectEnvVarMergeEditor,
   envVarMergeEditorMachine,
-} from "../core/machines"
-import type { EnvironmentVariableMerge } from "../core/shared"
+} from "launch-options-core/machines"
+import type { EnvironmentVariableMerge } from "launch-options-core/shared"
 import { usePlugin } from "./plugin-provider"
 import { EnvironmentVariableMergeFields } from "./environment-variable-merge-fields"
 

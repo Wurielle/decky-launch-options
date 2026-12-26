@@ -5,8 +5,8 @@ import {
   type MenuAction,
 } from "../../../components/action-menu-button"
 import { useConfirmation, usePlugin } from "../../../components/plugin-provider"
-import { backupsMachine, connectBackups } from "../../../core/machines"
-import { formatBackupDate } from "../../../core/machines/backups"
+import { backupsMachine, connectBackups } from "launch-options-core/machines"
+import { formatBackupDate } from "launch-options-core/machines/backups"
 
 interface LaunchOptionsBackupsModalProps {
   profileKey: string

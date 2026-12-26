@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { appPage, compileView } from "./advanced-page.mjs"
-import * as machines from "../../src/core/machines/index.ts"
-import { formatBackupDate } from "../../src/core/machines/backups.ts"
-import { settle, startMachine } from "../machine-fixture.mjs"
+import * as machines from "launch-options-core/machines"
+import { formatBackupDate } from "launch-options-core/machines/backups"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 import { journey } from "./fixture.mjs"
 import { portal, marker } from "./launches.mjs"
 
@@ -40,8 +40,8 @@ async function show(t, fixture, page) {
   const modules = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "@zag-js/react": { useMachine },
-    "../../../core/machines": machines,
-    "../../../core/machines/backups": { formatBackupDate },
+    "launch-options-core/machines": machines,
+    "launch-options-core/machines/backups": { formatBackupDate },
     "../../../components/plugin-provider": {
       usePlugin: () => ({ settings, platform, store: { capabilities } }),
       useConfirmation(api, pending) {

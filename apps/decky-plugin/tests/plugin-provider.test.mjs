@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
-import { connectConfirmation } from "../src/core/machines/confirmation.ts"
-import { setup } from "./core-fixture.mjs"
+import { connectConfirmation } from "launch-options-core/machines/confirmation"
+import { setup } from "launch-options-core/testing/core"
 
 function component(name, modules) {
   const file = new URL(`../src/components/${name}.tsx`, import.meta.url)

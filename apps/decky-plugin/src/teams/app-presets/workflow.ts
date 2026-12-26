@@ -1,10 +1,10 @@
-import type { Notification } from "../../core/adapters"
-import type { RecipeImportSave } from "../../core/machines/recipe-import"
+import type { Notification } from "launch-options-core/adapters"
+import type { RecipeImportSave } from "launch-options-core/machines/recipe-import"
 import {
   launchOptionFactory,
   type Recipe,
   type Settings,
-} from "../../core/shared"
+} from "launch-options-core/shared"
 import { catalogQuery, describeError } from "../recipe-store/catalog"
 import type { SavedStore } from "../recipe-store/store"
 import type { createPresetActions } from "./actions"

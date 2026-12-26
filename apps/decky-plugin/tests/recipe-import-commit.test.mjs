@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { setup } from "./core-fixture.mjs"
-import { launchOptionFactory } from "../src/core/shared.ts"
-import { startMachine, settle } from "./machine-fixture.mjs"
+import { setup } from "launch-options-core/testing/core"
+import { launchOptionFactory } from "launch-options-core/shared"
+import { startMachine, settle } from "launch-options-core/testing/machine"
 import {
   recipeImportMachine,
   connect,
-} from "../src/core/machines/recipe-import.ts"
+} from "launch-options-core/machines/recipe-import"
 
 for (const mode of ["warning", "late", "aborted"]) {
   test(

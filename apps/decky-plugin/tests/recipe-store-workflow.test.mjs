@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { QueryClient } from "@tanstack/query-core"
 import { sourceModule } from "./source-module.mjs"
-import { setup } from "./core-fixture.mjs"
+import { setup } from "launch-options-core/testing/core"
 
 const {
   browseRecipes,

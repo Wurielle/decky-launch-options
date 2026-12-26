@@ -3,7 +3,7 @@ import { useMachine } from "@zag-js/react"
 import {
   connectLaunchOptionEditor,
   launchOptionEditorMachine,
-} from "../core/machines"
+} from "launch-options-core/machines"
 import { ModalWrapper } from "../teams/launch-options/components/modal-wrapper"
 import { DropdownValueList } from "./dropdown-value-list"
 import { deleteLabel, LaunchOptionFields } from "./launch-option-fields"

@@ -4,13 +4,13 @@ import { VanillaMachine } from "@zag-js/vanilla"
 import {
   connect as connectEditor,
   envVarMergeEditorMachine,
-} from "../src/core/machines/env-var-merge-editor.ts"
+} from "../src/machines/env-var-merge-editor.ts"
 import {
   connect,
   masterDetailMachine,
-} from "../src/core/machines/master-detail.ts"
+} from "../src/machines/master-detail.ts"
 import { setup } from "./core-fixture.mjs"
-import { managerItemKey } from "../src/core/shared.ts"
+import { managerItemKey } from "../src/shared.ts"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
 test("the sidebar and editor catch a load between first render and subscribing", async (t) => {

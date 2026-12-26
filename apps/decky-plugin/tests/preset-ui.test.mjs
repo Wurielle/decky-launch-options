@@ -1,4 +1,4 @@
-import { createSettingsService } from "../src/core/settings-service.ts"
+import { createSettingsService } from "launch-options-core/settings-service"
 import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
@@ -390,7 +390,7 @@ test("the real settings hook exposes awaited preset actions backed by the curren
     },
     store,
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   await actions.savePresetRecipe(
     prepared.launchOptions.map(launchOptionFactory),
     [],
@@ -432,8 +432,8 @@ test("the per-app launch options page wires Presets and the Advanced selection r
     "../../../../components/plugin-provider": dataURL(
       `export const usePlugin=()=>globalThis.__presetUI.actions;export const useConfirmation=()=>{};`,
     ),
-    "../../../../core/machines": import.meta
-      .resolve("../src/core/machines/index.ts"),
+    "launch-options-core/machines": import.meta
+      .resolve("launch-options-core/machines"),
     "../../components/launch-option-list": stub(["LaunchOptionList"]),
   }
   for (const [module, names] of Object.entries({
@@ -470,7 +470,7 @@ test("the per-app launch options page wires Presets and the Advanced selection r
     launchOptions: [],
     environmentVariableMerges: [],
   })
-  const { setup } = await import("./core-fixture.mjs")
+  const { setup } = await import("launch-options-core/testing/core")
   const ctx = setup({ after() {} })
   ctx.store.subscribeApp = () => () => {}
   ctx.store.toProfileKey = (id) => id
@@ -594,7 +594,7 @@ test("missing options in an imported recipe offer reviewed re-import even when n
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -675,7 +675,7 @@ test("conflicting choices discovered in an unimported recipe cannot partially ap
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -760,7 +760,7 @@ test("declining reviewed import applies only the explicitly confirmed subset and
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -1139,7 +1139,7 @@ test("a reviewed re-import that still lacks a reference reports it as skipped, n
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://fixture.test/store.json",
     store: {
@@ -1400,7 +1400,7 @@ test("global-protected preset choices explain skips without reimport and only ef
   const { parsePreset, prepareRecipeImport } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://global.test/store.json",
     store: {
@@ -1566,7 +1566,7 @@ test("preset recovery cannot save a stale protected preview, even on retry", asy
   const { PresetDialog } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://fixture.test/store.json",
     store: { github: { repository: "example/store", branch: "main" } },
@@ -1673,7 +1673,7 @@ test("reviewed recovery imports available options while preserving globally prot
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await import(
     await sourceModule("src/teams/app-presets/model.ts")
   )
-  const { launchOptionFactory } = await import("../src/core/shared.ts")
+  const { launchOptionFactory } = await import("launch-options-core/shared")
   const store = {
     url: "https://global.test/store.json",
     store: {

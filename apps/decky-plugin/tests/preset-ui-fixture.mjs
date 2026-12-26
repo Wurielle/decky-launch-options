@@ -17,7 +17,8 @@ const boundaries = {
   "@decky/api": dataURL(
     `export const fetchNoCors=(url)=>globalThis.__presetUI.fetcher(url); export const toaster={toast:data=>globalThis.__presetUI.notifications.push(data)};`,
   ),
-  "../core/machines": import.meta.resolve("../src/core/machines/index.ts"),
+  "launch-options-core/machines": import.meta
+    .resolve("launch-options-core/machines"),
   "@zag-js/react": dataURL(
     `export const useMachine=(machine,props)=>globalThis.__presetUI.useMachine(machine,props);`,
   ),

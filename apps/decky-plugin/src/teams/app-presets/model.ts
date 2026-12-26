@@ -1,8 +1,11 @@
 import { isEqual } from "es-toolkit"
-import { launchOptionFactory, profileFactory } from "../../core/shared"
+import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
 import { parseRecipes } from "../recipe-store/recipes"
-import type { LaunchOption, Recipe, Settings } from "../../core/shared"
-import { getLaunchOptionState, ownValue } from "../../core/utils/settings"
+import type { LaunchOption, Recipe, Settings } from "launch-options-core/shared"
+import {
+  getLaunchOptionState,
+  ownValue,
+} from "launch-options-core/utils/settings"
 import type { SavedStore } from "../recipe-store/store"
 
 export interface PresetReference {

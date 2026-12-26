@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { settle } from "../machine-fixture.mjs"
+import { settle } from "launch-options-core/testing/machine"
 import { appPage } from "./advanced-page.mjs"
 import { journey, resolveGame } from "./fixture.mjs"
 import { hollow, portal } from "./launches.mjs"

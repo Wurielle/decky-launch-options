@@ -2,13 +2,13 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { readFile } from "node:fs/promises"
 import ts from "typescript"
-import { createSettingsService } from "../src/core/settings-service.ts"
-import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
+import { createSettingsService } from "launch-options-core/settings-service"
+import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
-import { settle, startMachine } from "./machine-fixture.mjs"
+} from "launch-options-core/machines/app-launch-options"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
@@ -154,12 +154,13 @@ beforeEach(async () => {
   )
   dloApi = await import(
     await sourceModule("src/app-launch-options-api.ts", {
-      "./core/shared": fileURL("src/core/shared.ts"),
-      "./core/utils": fileURL("src/core/utils/index.ts"),
+      "launch-options-core/shared": import.meta
+        .resolve("launch-options-core/shared"),
+      "launch-options-core/utils": import.meta
+        .resolve("launch-options-core/utils"),
       "./adapters/decky": adapters,
-      "./core/settings/profile-actions": fileURL(
-        "src/core/settings/profile-actions.ts",
-      ),
+      "launch-options-core/settings/profile-actions": import.meta
+        .resolve("launch-options-core/settings/profile-actions"),
       "./stores": stores,
     })
   )

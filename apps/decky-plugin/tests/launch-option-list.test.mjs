@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
-import * as editor from "../src/core/machines/launch-option-editor.ts"
+import * as editor from "launch-options-core/machines/launch-option-editor"
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
-import { appId, setup } from "./core-fixture.mjs"
-import { settle, startMachine } from "./machine-fixture.mjs"
+} from "launch-options-core/machines/app-launch-options"
+import { appId, setup } from "launch-options-core/testing/core"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 
 // Inspect the exact props passed to Decky and the independently hosted menu.
 function component(path, modules) {
@@ -104,7 +104,7 @@ function renderNestedMenu(api, id, onEdit) {
     "@decky/ui": {},
     "react-icons/fa": {},
     react: { useCallback: (f) => f, useState: (initial) => [initial] },
-    "../core/machines/launch-option-editor": editor,
+    "launch-options-core/machines/launch-option-editor": editor,
     "./launch-option-focus": { useLaunchOptionFocus: () => ({}) },
     "./launch-option-action-button": { LaunchOptionActionButton: "menu" },
   })
@@ -121,7 +121,9 @@ function renderEditor(api) {
       "react/jsx-runtime": { jsx, jsxs: jsx },
       "@decky/ui": {},
       "@zag-js/react": { useMachine: () => api },
-      "../core/machines": { connectLaunchOptionEditor: (service) => service },
+      "launch-options-core/machines": {
+        connectLaunchOptionEditor: (service) => service,
+      },
       "./plugin-provider": { usePlugin: () => ({}) },
       "./launch-option-fields": { deleteLabel: () => "Delete" },
       "./dropdown-value-list": {},

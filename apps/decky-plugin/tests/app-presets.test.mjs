@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { parseRecipes } from "../src/teams/recipe-store/recipes.ts"
 import { sourceModule } from "./source-module.mjs"
-import { launchOptionFactory } from "../src/core/shared.ts"
-import { setup } from "./core-fixture.mjs"
+import { launchOptionFactory } from "launch-options-core/shared"
+import { setup } from "launch-options-core/testing/core"
 
 const store = {
   url: "https://example.test/store.json",
@@ -763,9 +763,8 @@ test("real query caching avoids repeated requests, refreshes explicitly, and iso
 
 test("user copies of imported controls do not impersonate their recipe provenance", async () => {
   const { produce } = await import("immer")
-  const { createLaunchOptionActions } = await import(
-    await sourceModule("src/core/settings/launch-option-actions.ts")
-  )
+  const { createLaunchOptionActions } =
+    await import("launch-options-core/settings/launch-option-actions")
   const { prepareRecipeImport, parsePreset, resolvePreset } = await model()
   for (const valueId of ["", "quality"]) {
     const options = prepareRecipeImport(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { onlineManager } from "@tanstack/query-core"
-import { createSettingsService } from "../src/core/settings-service.ts"
+import { createSettingsService } from "../src/settings-service.ts"
 import { setup, appId, profileKey } from "./core-fixture.mjs"
 
 test("independent cores use their own settings, preferences and live host lifecycle", async (t) => {

@@ -1,5 +1,5 @@
-import type { Recipe } from "../../core/shared"
-import type { Notification } from "../../core/adapters"
+import type { Recipe } from "launch-options-core/shared"
+import type { Notification } from "launch-options-core/adapters"
 import {
   downloadHttpError,
   fetchPresetResource,

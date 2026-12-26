@@ -7,11 +7,11 @@ import {
   defaultEnvironmentVariableMerges,
   importRecipeEventType,
   launchOptionFactory,
-} from "../src/core/shared.ts"
-import { normalizeSettings } from "../src/core/utils/settings.ts"
-import { createEnvironmentVariableMergeActions } from "../src/core/settings/environment-variable-merge-actions.ts"
+} from "launch-options-core/shared"
+import { normalizeSettings } from "launch-options-core/utils/settings"
+import { createEnvironmentVariableMergeActions } from "launch-options-core/settings/environment-variable-merge-actions"
 import { parseRecipes } from "../src/teams/recipe-store/recipes.ts"
-import { settle } from "./machine-fixture.mjs"
+import { settle } from "launch-options-core/testing/machine"
 import {
   fixture,
   dialog,

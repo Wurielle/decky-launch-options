@@ -1,9 +1,9 @@
-import { setup } from "./core-fixture.mjs"
-import { settle, startMachine } from "./machine-fixture.mjs"
+import { setup } from "launch-options-core/testing/core"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 import {
   connect,
   recipeImportMachine,
-} from "../src/core/machines/recipe-import.ts"
+} from "launch-options-core/machines/recipe-import"
 import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
@@ -11,12 +11,9 @@ import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 import { sourceModule } from "./source-module.mjs"
 
-const { launchOptionFactory } = await import(
-  await sourceModule("src/core/shared.ts")
-)
-const { createLaunchOptionActions } = await import(
-  await sourceModule("src/core/settings/launch-option-actions.ts")
-)
+const { launchOptionFactory } = await import("launch-options-core/shared")
+const { createLaunchOptionActions } =
+  await import("launch-options-core/settings/launch-option-actions")
 const {
   prepareRecipeImport,
   parsePreset,
@@ -30,7 +27,7 @@ const {
   getLaunchOptionState,
   getSelectedValueIdLaunchOptionId,
   normalizeSettings,
-} = await import(await sourceModule("src/core/utils/settings.ts"))
+} = await import("launch-options-core/utils/settings")
 const store = {
   url: "https://example.test/store.json",
   store: {

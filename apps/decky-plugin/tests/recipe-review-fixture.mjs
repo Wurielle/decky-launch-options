@@ -4,10 +4,10 @@ import { readFile } from "node:fs/promises"
 import ts from "typescript"
 import { produce } from "immer"
 import { sourceModule as graphModule } from "./source-module.mjs"
-import { defaultEnvironmentVariableMerges } from "../src/core/shared.ts"
+import { defaultEnvironmentVariableMerges } from "launch-options-core/shared"
 
 import { VanillaMachine } from "@zag-js/vanilla"
-import { settle } from "./machine-fixture.mjs"
+import { settle } from "launch-options-core/testing/machine"
 
 const fileURL = (name) => new URL(`../${name}`, import.meta.url)
 const dataURL = (source) =>
@@ -85,7 +85,8 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
 const { PluginProvider } = await import(provider)
 const dialog = await import(
   await sourceModule("src/components/batch-add-launch-options.tsx", {
-    "../core/machines": fileURL("src/core/machines/index.ts"),
+    "launch-options-core/machines": import.meta
+      .resolve("launch-options-core/machines"),
     "@zag-js/react": dataURL(
       `export const useMachine = (machine, props) => globalThis.__dloRecipeFixture.useMachine(machine, props);`,
     ),
@@ -104,7 +105,8 @@ const dialog = await import(
 const { StoreRecipes } = await import(
   await sourceModule("src/teams/recipe-store/store-recipes.tsx", {
     "./catalog": await graphModule("src/teams/recipe-store/catalog.ts"),
-    "../../core/shared": fileURL("src/core/shared.ts"),
+    "launch-options-core/shared": import.meta
+      .resolve("launch-options-core/shared"),
     "../../components/plugin-provider": provider,
     "@decky/api": dataURL(
       `export const fetchNoCors = () => { throw new Error('Unexpected network call'); };`,

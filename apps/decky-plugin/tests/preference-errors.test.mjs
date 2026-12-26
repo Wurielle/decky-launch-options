@@ -1,13 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createPreferencesStore } from "../src/core/preferences-store.ts"
+import { createPreferencesStore } from "launch-options-core/preferences-store"
 import { preferences } from "../src/adapters/decky/preferences.ts"
-import { appId, setup } from "./core-fixture.mjs"
-import { startMachine, settle } from "./machine-fixture.mjs"
+import { appId, setup } from "launch-options-core/testing/core"
+import { startMachine, settle } from "launch-options-core/testing/machine"
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
+} from "launch-options-core/machines/app-launch-options"
 
 test("invalid saved sorting falls back without losing valid display or management choices", async (t) => {
   const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage")

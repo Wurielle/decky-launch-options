@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { journey, resolveGame } from "./fixture.mjs"
 import { portal, hollow } from "./launches.mjs"
-import { settle } from "../machine-fixture.mjs"
+import { settle } from "launch-options-core/testing/machine"
 
 for (const method of ["edit", "import"]) {
   test(

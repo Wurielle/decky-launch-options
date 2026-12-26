@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { QueryObserver, onlineManager } from "@tanstack/query-core"
-import { createSettingsService } from "../../src/core/settings-service.ts"
-import { importRecipeEventType } from "../../src/core/shared.ts"
-import { settle } from "../machine-fixture.mjs"
+import { createSettingsService } from "launch-options-core/settings-service"
+import { importRecipeEventType } from "launch-options-core/shared"
+import { settle } from "launch-options-core/testing/machine"
 import { boundaries, harness } from "../preset-ui-fixture.mjs"
 import { dataURL, sourceModule } from "../source-module.mjs"
 

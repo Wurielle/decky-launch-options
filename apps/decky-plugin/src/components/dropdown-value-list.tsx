@@ -1,8 +1,8 @@
 import { DialogButton, Field, Focusable, Toggle } from "@decky/ui"
 import { useCallback, useState } from "react"
 import { FaArrowDown, FaArrowUp } from "react-icons/fa"
-import type { connectLaunchOptionEditor } from "../core/machines"
-import { valueLabel } from "../core/machines/launch-option-editor"
+import type { connectLaunchOptionEditor } from "launch-options-core/machines"
+import { valueLabel } from "launch-options-core/machines/launch-option-editor"
 import { LaunchOptionActionButton } from "./launch-option-action-button"
 import {
   LaunchOptionControl,

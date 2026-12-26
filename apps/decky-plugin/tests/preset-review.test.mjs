@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { setup } from "./core-fixture.mjs"
+import { setup } from "launch-options-core/testing/core"
 import { sourceModule } from "./source-module.mjs"
-import { settle } from "./machine-fixture.mjs"
+import { settle } from "launch-options-core/testing/machine"
 import {
   fixture,
   dialog,

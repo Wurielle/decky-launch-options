@@ -3,11 +3,11 @@ import test from "node:test"
 import {
   defaultEnvironmentVariableMerges,
   launchOptionFactory,
-} from "../src/core/shared.ts"
+} from "../src/shared.ts"
 import {
   recipeImportMachine,
   connect,
-} from "../src/core/machines/recipe-import.ts"
+} from "../src/machines/recipe-import.ts"
 import { setup, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 

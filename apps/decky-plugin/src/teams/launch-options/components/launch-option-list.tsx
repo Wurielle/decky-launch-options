@@ -5,7 +5,7 @@ import {
   LaunchOptionControl,
   LaunchOptionControls,
 } from "../../../components/launch-option-focus"
-import type { connectAppLaunchOptions } from "../../../core/machines"
+import type { connectAppLaunchOptions } from "launch-options-core/machines"
 
 type AppApi = ReturnType<typeof connectAppLaunchOptions>
 type Row = AppApi["localItems"][number]

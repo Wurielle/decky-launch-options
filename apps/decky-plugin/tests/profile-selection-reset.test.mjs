@@ -2,22 +2,15 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { produce } from "immer"
 import { dataURL, sourceModule } from "./source-module.mjs"
-import { setup, profileKey, appId } from "./core-fixture.mjs"
-import { startMachine, settle } from "./machine-fixture.mjs"
+import { setup, profileKey, appId } from "launch-options-core/testing/core"
+import { startMachine, settle } from "launch-options-core/testing/machine"
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
-
-const utils = await sourceModule("src/core/utils/settings.ts")
-const { createProfileActions } = await import(
-  await sourceModule("src/core/settings/profile-actions.ts", {
-    "../utils": utils,
-  })
-)
-const { getLaunchOptionState } = await import(utils)
-const { launchOptionFactory, profileFactory } =
-  await import("../src/core/shared.ts")
+} from "launch-options-core/machines/app-launch-options"
+import { createProfileActions } from "launch-options-core/settings/profile-actions"
+import { getLaunchOptionState } from "launch-options-core/utils/settings"
+import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
 
 test("preset Off commands count and sort as active only after explicit selection", async (t) => {
   const { LaunchOptionList } = await import(

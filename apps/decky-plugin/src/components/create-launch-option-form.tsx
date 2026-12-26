@@ -3,8 +3,8 @@ import { useMachine } from "@zag-js/react"
 import {
   connectLaunchOptionEditor,
   launchOptionEditorMachine,
-} from "../core/machines"
-import type { LaunchOption } from "../core/shared"
+} from "launch-options-core/machines"
+import type { LaunchOption } from "launch-options-core/shared"
 import { LaunchOptionFields } from "./launch-option-fields"
 import { usePlugin } from "./plugin-provider"
 

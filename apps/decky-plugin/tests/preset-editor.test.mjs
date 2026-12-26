@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
+import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
 import {
   connect,
   launchOptionEditorMachine,
-} from "../src/core/machines/launch-option-editor.ts"
-import { setup, profileKey } from "./core-fixture.mjs"
-import { startMachine, settle } from "./machine-fixture.mjs"
+} from "launch-options-core/machines/launch-option-editor"
+import { setup, profileKey } from "launch-options-core/testing/core"
+import { startMachine, settle } from "launch-options-core/testing/machine"
 import { dataURL, sourceModule } from "./source-module.mjs"
 
 const controls = {
@@ -32,8 +32,8 @@ const controls = {
   "./plugin-provider": dataURL(
     "export const useConfirmation=()=>{},usePlugin=()=>{}",
   ),
-  "../core/machines/launch-option-editor": import.meta
-    .resolve("../src/core/machines/launch-option-editor.ts"),
+  "launch-options-core/machines/launch-option-editor": import.meta
+    .resolve("launch-options-core/machines/launch-option-editor"),
 }
 const { DropdownValueList } = await import(
   await sourceModule("src/components/dropdown-value-list.tsx", controls)

@@ -1,16 +1,16 @@
 import { original } from "immer"
-import type { StoreAdapter } from "../../core/adapters"
-import { createLaunchOptionActions } from "../../core/settings/launch-option-actions"
+import type { StoreAdapter } from "launch-options-core/adapters"
+import { createLaunchOptionActions } from "launch-options-core/settings/launch-option-actions"
 import type {
   EnvironmentVariableMerge,
   LaunchOption,
   Settings,
-} from "../../core/shared"
+} from "launch-options-core/shared"
 import {
   canBeFallback,
   normalizeFallbackValues,
   ownValue,
-} from "../../core/utils/settings"
+} from "launch-options-core/utils/settings"
 import {
   applyPreset,
   getGlobalPreference,
@@ -18,7 +18,7 @@ import {
   reviewPresetRecipe,
 } from "./model"
 import type { AppPreset } from "./model"
-import type { SettingsService } from "../../core/settings-service"
+import type { SettingsService } from "launch-options-core/settings-service"
 
 // The shared batch can see a mix of old and new siblings as it processes
 // rows. Only the final membership distinguishes a rename from a real join.

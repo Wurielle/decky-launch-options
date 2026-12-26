@@ -8,6 +8,8 @@
       "cache": true,
       "inputs": [
         "default",
+        "^default",
+        "{workspaceRoot}/tsconfig.base.json",
         "{workspaceRoot}/package.json",
         "{workspaceRoot}/plugin.json",
         "{workspaceRoot}/pnpm-lock.yaml",
@@ -17,7 +19,12 @@
     },
     "typecheck": {
       "cache": true,
-      "inputs": ["default", "{workspaceRoot}/pnpm-lock.yaml"]
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/tsconfig.base.json",
+        "{workspaceRoot}/pnpm-lock.yaml"
+      ]
     }
   }
 }

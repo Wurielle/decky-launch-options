@@ -5,7 +5,7 @@ import {
   connectAppLaunchOptions,
   connectMasterDetail,
   masterDetailMachine,
-} from "../src/core/machines/index.ts"
+} from "../src/machines/index.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

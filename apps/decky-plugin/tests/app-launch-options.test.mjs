@@ -9,14 +9,14 @@ import {
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
+} from "launch-options-core/machines/app-launch-options"
 import {
   launchOptionEditorMachine,
   connect as connectEditor,
-} from "../src/core/machines/launch-option-editor.ts"
-import { launchOptionFactory } from "../src/core/shared.ts"
-import { appId, profileKey, setup } from "./core-fixture.mjs"
-import { settle, startMachine } from "./machine-fixture.mjs"
+} from "launch-options-core/machines/launch-option-editor"
+import { launchOptionFactory } from "launch-options-core/shared"
+import { appId, profileKey, setup } from "launch-options-core/testing/core"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 
 async function appMachine(t, options = [], configure = () => {}) {
   const fixture = setup(t)

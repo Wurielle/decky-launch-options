@@ -30,7 +30,7 @@ import { usePresetSettings } from "./use-preset-settings"
 import { PluginProvider } from "../../components/plugin-provider"
 import { presetPersistence } from "../../stores"
 import { presetRestorationKey } from "../../queries/preset-persistence"
-import { routes } from "../../core/shared"
+import { routes } from "launch-options-core/shared"
 import { recipeStores } from "../../adapters/decky/recipe-store"
 import {
   createPresetController,

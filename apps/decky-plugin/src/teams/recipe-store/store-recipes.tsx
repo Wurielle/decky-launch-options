@@ -13,7 +13,7 @@ import { useState } from "react"
 import { StateMessage } from "../../components/state-message"
 import { TabLoading } from "../../components/tab-loading"
 import { FaSyncAlt } from "react-icons/fa"
-import { importRecipeEventType } from "../../core/shared"
+import { importRecipeEventType } from "launch-options-core/shared"
 import {
   LaunchOptionControl,
   LaunchOptionControls,

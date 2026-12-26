@@ -7,7 +7,7 @@ import {
   LaunchOption,
   Recipe,
   routes,
-} from "./core/shared"
+} from "launch-options-core/shared"
 import { LaunchOptionsPage } from "./teams/launch-options/views"
 import { AppLaunchOptionsPage } from "./teams/launch-options/views/[_appid]"
 import { EnvironmentVariableMergesPage } from "./teams/environment-variable-merges/views"
