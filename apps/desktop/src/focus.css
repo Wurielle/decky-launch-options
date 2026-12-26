@@ -1,0 +1,21 @@
+/* Keep both edges of the ring inside clipped cards and scroll containers. */
+:is(button, input, textarea, select, [tabindex]):focus-visible,
+[data-scope="listbox"][data-part="item"][data-highlighted],
+[data-scope="menu"][data-part="item"][data-highlighted] {
+  outline: 3px solid #8cdaff !important;
+  outline-offset: -4px !important;
+  box-shadow: inset 0 0 0 6px #051423 !important;
+  scroll-margin-block: 8px;
+}
+
+button[data-app-id]:focus-visible {
+  outline-color: #fff !important;
+  box-shadow: inset 0 0 0 7px #007bca !important;
+}
+
+[data-scope="switch"][data-part="root"]:has(input:focus-visible)
+  [data-part="control"] {
+  outline: 3px solid #8cdaff !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 2px #051423 !important;
+}

@@ -1,4 +1,6 @@
+import "./focus.css"
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react"
+import "@fontsource-variable/inter"
 import { StrictMode } from "react"
 import * as ReactDOM from "react-dom/client"
 import App from "./app/app"

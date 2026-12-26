@@ -1,98 +1,110 @@
 import { useEffect, useRef, useState } from "react"
-import {
-  getLibrary,
-  readOptions,
-  saveOptions,
-  type LibrarySnapshot,
-} from "./steam"
-
-type Operation = "refresh" | "read" | "save" | "idle"
-type Notice = { status: "success" | "error"; message: string }
-type PendingDiscard = { action: () => void; exit?: boolean }
+import { openCore, type DesktopCore } from "./desktop-core"
+import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
+import type { Notification } from "launch-options-core/adapters"
 
 export function useLibrary() {
   const [library, setLibrary] = useState<LibrarySnapshot>()
+  const [showRedists, setShowRedists] = useState(false)
   const [selectedId, setSelectedId] = useState<number>()
-  const [draft, setDraft] = useState<string>()
-  const [operation, setOperation] = useState<Operation>("refresh")
-  const [notice, setNotice] = useState<Notice>()
+  const [operation, setOperation] = useState<"refresh" | "read" | "idle">(
+    "refresh",
+  )
+  const [notice, setNotice] = useState<string>()
   const [libraryError, setLibraryError] = useState<string>()
-  const [readFailed, setReadFailed] = useState(false)
-  const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard>()
+  const [session, setSession] = useState<DesktopCore>()
+  const active = useRef<DesktopCore>()
   const request = useRef(0)
-
   const game = library?.games.find((item) => item.appId === selectedId)
-  const value = draft ?? game?.launchOptions ?? ""
-  const dirty = Boolean(game && value !== game.launchOptions)
-  const locked = operation === "refresh" || operation === "save"
-  const editable = Boolean(
+  const locked = operation === "refresh"
+  const editable = !!(
+    session &&
     library?.canWrite &&
     library.activeUser &&
     !libraryError &&
-    !readFailed &&
-    operation === "idle",
+    operation === "idle"
   )
 
-  function confirmDiscard(action: () => void) {
-    if (locked) return
-    if (dirty) setPendingDiscard({ action })
-    else action()
-  }
-
-  function updateOptions(appId: number, launchOptions: string) {
+  function update(appId: number, launchOptions: string) {
     setLibrary(
-      (previous) =>
-        previous && {
-          ...previous,
-          games: previous.games.map((item) =>
+      (prev) =>
+        prev && {
+          ...prev,
+          games: prev.games.map((item) =>
             item.appId === appId ? { ...item, launchOptions } : item,
           ),
         },
     )
-    setDraft(undefined)
   }
-
-  async function read(appId: number, activeUser: number) {
-    // A second selection or a library refresh can supersede an in-flight read.
+  async function leave(reload = false) {
+    const previous = active.current
     const id = ++request.current
-    setNotice(undefined)
-    setReadFailed(false)
-    if (selectedId !== appId) setDraft(undefined)
-    setSelectedId(appId)
-    if (!activeUser) {
-      setOperation("idle")
-      return
-    }
-    setOperation("read")
     try {
-      const current = await readOptions(appId, activeUser)
-      if (id === request.current) updateOptions(appId, current)
+      await previous?.flush()
     } catch (error) {
+      if (!reload) {
+        setNotice("Could not update Steam. " + String(error))
+        return false
+      }
+    }
+    if (id !== request.current) return false
+    previous?.dispose()
+    active.current = undefined
+    setSession(undefined)
+    setNotice(undefined)
+    return true
+  }
+  async function read(appId: number, snapshot: LibrarySnapshot) {
+    if (!(await leave(true))) return
+    const id = request.current
+    setSelectedId(appId)
+    setOperation("read")
+    const app = snapshot.games.find((item) => item.appId === appId)!
+    const { activeUser, canWrite } = snapshot
+    try {
+      const current = activeUser
+        ? await readOptions(appId, activeUser)
+        : app.launchOptions
       if (id !== request.current) return
-      setReadFailed(true)
-      setNotice({
-        status: "error",
-        message: `Could not reload launch options. ${error}`,
-      })
+      update(appId, current)
+      const core = await openCore(
+        activeUser,
+        appId,
+        current,
+        canWrite && !!activeUser,
+        {
+          updated: (value) => update(appId, value),
+          synced: () => setNotice(undefined),
+          notify: ({ tone, title, body }: Notification) => {
+            if (tone === "error")
+              setNotice([title, body].filter(Boolean).join(". "))
+          },
+        },
+      )
+      if (id !== request.current) {
+        core.dispose()
+        return
+      }
+      active.current = core
+      setSession(core)
+    } catch (error) {
+      if (id === request.current)
+        setNotice("Could not reload launch options. " + String(error))
     } finally {
       if (id === request.current) setOperation("idle")
     }
   }
-
   async function refresh(preferredId?: number) {
+    if (active.current && !(await leave())) return
     const id = ++request.current
     setOperation("refresh")
     setLibraryError(undefined)
-    setNotice(undefined)
     try {
       const snapshot = await getLibrary()
       if (id !== request.current) return
       setLibrary(snapshot)
-      setDraft(undefined)
-      const next =
-        snapshot.games.find((item) => item.appId === preferredId) ??
-        snapshot.games.find((item) => !item.isRedist)
-      if (next) void read(next.appId, snapshot.activeUser)
+      const next = snapshot.games.find((item) => item.appId === preferredId)
+      if (next) void read(next.appId, snapshot)
       else {
         setSelectedId(undefined)
         setOperation("idle")
@@ -103,72 +115,55 @@ export function useLibrary() {
       setOperation("idle")
     }
   }
-
   useEffect(() => {
     void refresh()
     return () => {
       request.current++
+      active.current?.dispose()
     }
   }, [])
-
-  async function save() {
-    if (!editable || !dirty || !game || !library || pendingDiscard) return
-    setOperation("save")
-    setNotice(undefined)
-    try {
-      const result = await saveOptions(
-        game.appId,
-        library.activeUser,
-        value,
-        game.launchOptions,
-      )
-      if (result.appId !== game.appId || result.savedValue !== value) {
-        throw new Error(
-          "Steam returned a different value. Reload to check the saved options.",
-        )
+  useEffect(() => {
+    if (selectedId !== undefined || operation !== "idle") return
+    let refreshing = false
+    const onFocus = async () => {
+      if (refreshing) return
+      refreshing = true
+      try {
+        await refresh()
+      } finally {
+        refreshing = false
       }
-      updateOptions(result.appId, result.savedValue)
-      setNotice({
-        status: "success",
-        message: `${result.message} Verified by reading back the saved value.`,
-      })
-    } catch (error) {
-      setNotice({ status: "error", message: `Save failed. ${error}` })
-    } finally {
-      setOperation("idle")
     }
-  }
-
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [selectedId, operation])
   return {
     library,
-    libraryError,
     game,
-    value,
-    operation,
     notice,
-    dirty,
+    libraryError,
     editable,
     locked,
-    refresh: () => confirmDiscard(() => void refresh(selectedId)),
-    select: (appId: number) => {
-      if (library && appId !== selectedId)
-        confirmDiscard(() => void read(appId, library.activeUser))
+    operation,
+    session,
+    showRedists,
+    setShowRedists,
+    refresh: () => {
+      if (!locked) void refresh(selectedId)
     },
     reload: () => {
-      if (game && library)
-        confirmDiscard(() => void read(game.appId, library.activeUser))
+      if (!locked && game && library) void read(game.appId, library)
     },
-    edit: (text: string) => {
-      if (!editable) return
-      setDraft(text)
-      setNotice(undefined)
+    select: (appId: number) => {
+      if (library && !locked && appId !== selectedId) void read(appId, library)
     },
-    save,
-    pendingDiscard,
-    confirmExit: (action: () => void) =>
-      setPendingDiscard((pending) => pending ?? { action, exit: true }),
-    cancelDiscard: () => setPendingDiscard(undefined),
+    back: async (after?: () => void) => {
+      if (locked || !(await leave())) return
+      setSelectedId(undefined)
+      setOperation("idle")
+      after?.()
+    },
+    flush: () => active.current?.flush(),
   }
 }
-
 export type LibraryState = ReturnType<typeof useLibrary>

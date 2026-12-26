@@ -16,10 +16,15 @@
   "dependencies": {
     "@chakra-ui/react": "^3.38.0",
     "@emotion/react": "^11.14.0",
+    "@fontsource-variable/inter": "^6.0.0",
+    "@tanstack/react-store": "0.8.0",
     "@tauri-apps/api": "^2",
+    "@zag-js/react": "1.49.5",
+    "launch-options-core": "workspace:*",
     "lucide-react": "^1.96.0",
     "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react-dom": "18.3.1",
+    "react-icons": "^5.7.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

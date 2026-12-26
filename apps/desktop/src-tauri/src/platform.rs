@@ -223,3 +223,45 @@ pub fn steam_path() -> Result<PathBuf, String> {
 pub fn state() -> Result<State, String> {
     Err("Steam support requires Linux or Windows.".into())
 }
+
+#[cfg(target_os = "linux")]
+pub fn open_steam(uri: &str) -> Result<(), String> {
+    let status = std::process::Command::new("xdg-open")
+        .arg(uri)
+        .status()
+        .map_err(|e| format!("Cannot open Steam: {e}"))?;
+    if !status.success() {
+        return Err("Cannot open Steam. Check the steam:// handler for your installation.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn open_steam(uri: &str) -> Result<(), String> {
+    use std::ptr::null;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let uri: Vec<u16> = uri.encode_utf16().chain([0]).collect();
+    // The OS dispatches the fixed Steam URI. Only the numeric app ID is variable.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            null(),
+            uri.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(format!(
+            "Cannot open Steam (shell error {}).",
+            result as isize
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn open_steam(_: &str) -> Result<(), String> {
+    Err("Steam support requires Linux or Windows.".into())
+}

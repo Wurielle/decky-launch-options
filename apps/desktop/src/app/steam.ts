@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { convertFileSrc, invoke } from "@tauri-apps/api/core"
 
 export interface InstalledGame {
   appId: number
@@ -27,6 +27,11 @@ interface SaveResult {
 }
 
 export const getLibrary = () => invoke<LibrarySnapshot>("get_library")
+
+export const artworkUrl = (appId: number) =>
+  convertFileSrc(String(appId), "artwork")
+
+export const runApp = (appId: number) => invoke<void>("run_app", { appId })
 
 export const readOptions = (appId: number, activeUser: number) =>
   invoke<string>("get_live_launch_options", { appId, activeUser })

@@ -1,3 +1,4 @@
+mod artwork;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_ipc;
 mod offline;
@@ -8,6 +9,7 @@ mod steam_library;
 mod vdf;
 
 use steam_library::{LibrarySnapshot, SaveResult, Steam};
+use tauri::Manager;
 
 async fn with_steam<T: Send + 'static>(
     operation: impl FnOnce(Steam) -> Result<T, String> + Send + 'static,
@@ -18,8 +20,19 @@ async fn with_steam<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn get_library() -> Result<LibrarySnapshot, String> {
-    with_steam(|steam| steam.snapshot()).await
+async fn get_library(cache: tauri::State<'_, artwork::Cache>) -> Result<LibrarySnapshot, String> {
+    let snapshot = with_steam(|steam| steam.snapshot()).await?;
+    cache.set_root(&snapshot.steam_path);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn run_app(app_id: u32) -> Result<(), String> {
+    with_steam(move |steam| {
+        steam.validate_app(app_id)?;
+        platform::open_steam(&format!("steam://rungameid/{app_id}"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -40,8 +53,16 @@ async fn save_launch_options(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(artwork::Cache::default())
+        .register_asynchronous_uri_scheme_protocol("artwork", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(app.state::<artwork::Cache>().response(request.uri().path()));
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             get_library,
+            run_app,
             get_live_launch_options,
             save_launch_options
         ])

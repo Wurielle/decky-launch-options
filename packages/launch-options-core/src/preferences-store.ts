@@ -7,7 +7,7 @@ import { produce } from "immer"
 import { Store } from "@tanstack/store"
 
 export function createPreferencesStore(
-  platform: PlatformAdapter,
+  platform: Pick<PlatformAdapter, "preferences">,
   scopes: readonly StoreAutoManageScope[],
 ) {
   let saved: Partial<PreferencesState>

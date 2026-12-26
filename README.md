@@ -658,9 +658,20 @@ repository root, then run these commands from the same directory.
 
 The Tauri 2 app in `apps/desktop` adapts the Steam library editor from
 `desktop-launch-options-poc` (commit `2bcd9447`) with a React and Chakra UI frontend.
-Press **Ctrl+F** to search installed games by name or AppID. Select a game and edit its launch options.
-**Save changes** (**Ctrl+S**) replaces the entire string and reads it back to verify the result.
-To remove the options, choose **Clear** and save. Use **Reload** to read the current value again.
+**All apps** shows installed Steam apps in a grid or list. Press **Ctrl+F** to search by name or
+AppID, or sort by last played, name or size. Artwork comes from Steam's local cache. The badge
+counts active launch options, including the original command. **Settings** controls sorting,
+hierarchy, command visibility, automatic management and redistributables. **Run** uses the system's `steam://` handler.
+
+Select a card to edit its launch options. The **Launch options** sidebar shortcut opens the
+most recently played app. Use **Apps** to return to the same search and view.
+The desktop editor uses `launch-options-core` for option definitions, groups, dropdowns and
+per-app selections. **Settings → Show commands** controls the command descriptions and defaults
+to off. Desktop profiles and original command history are stored locally per Steam account.
+With automatic management enabled, edits update the open app’s Steam field after a short pause.
+The desktop app writes the combined command directly, without the Decky launcher. It does not
+rewrite the entire library when a shared option changes. **Advanced** includes the per-app
+automatic management switch and original launch options backups.
 
 **Windows x64 and Linux x86-64** support live edits while Steam is running and signed in.
 Changes apply immediately, though Steam's Properties window may display a cached value.

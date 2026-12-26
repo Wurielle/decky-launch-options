@@ -3,63 +3,45 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { LibraryState } from "./use-library"
 
-export function useWindowClose({
-  dirty,
-  operation,
-  confirmExit,
-}: Pick<LibraryState, "dirty" | "operation" | "confirmExit">) {
+export function useWindowClose(state: LibraryState) {
+  const latest = useRef(state)
   const [error, setError] = useState<string>()
-  const latest = useRef({ dirty, operation, confirmExit })
   useLayoutEffect(() => {
-    latest.current = { dirty, operation, confirmExit }
+    latest.current = state
   })
-
   useEffect(() => {
-    if (!isTauri()) {
-      function warnBeforeLeaving(event: BeforeUnloadEvent) {
-        if (!latest.current.dirty) return
-        event.preventDefault()
-        event.returnValue = true
-      }
-      window.addEventListener("beforeunload", warnBeforeLeaving)
-      return () => window.removeEventListener("beforeunload", warnBeforeLeaving)
-    }
-
+    setError(undefined)
+  }, [state.session])
+  useEffect(() => {
+    if (!isTauri()) return
     let disposed = false
+    let closing = false
     let unlisten: (() => void) | undefined
-    // Let StrictMode finish its setup/cleanup cycle before registering with Tauri.
     void Promise.resolve()
       .then(async () => {
         if (disposed) return
-        const appWindow = getCurrentWindow()
-        const stop = await appWindow.onCloseRequested((event) => {
-          const current = latest.current
-          if (disposed || current.operation === "save") {
-            event.preventDefault()
-            return
-          }
-          // Tauri destroys a clean window automatically unless we prevent it here.
-          if (!current.dirty) return
+        const win = getCurrentWindow()
+        const stop = await win.onCloseRequested(async (event) => {
+          if (disposed || !latest.current.session) return
           event.preventDefault()
-          current.confirmExit(() => {
-            void appWindow.destroy().catch((reason) => {
-              setError(`Could not close the window. ${reason}`)
-            })
-          })
+          if (closing) return
+          closing = true
+          try {
+            await latest.current.flush()
+            await win.destroy()
+          } catch (reason) {
+            setError("Could not finish saving. " + String(reason))
+            closing = false
+          }
         })
         if (disposed) stop()
         else unlisten = stop
       })
-      .catch((reason) => {
-        if (!disposed)
-          setError(`Could not protect unsaved changes on exit. ${reason}`)
-      })
-
+      .catch((reason) => setError(String(reason)))
     return () => {
       disposed = true
       unlisten?.()
     }
   }, [])
-
   return error
 }

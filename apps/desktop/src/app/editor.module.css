@@ -1,0 +1,48 @@
+.tree {
+  --indent: 28px;
+  --gap: 8px;
+  --branch: 1px solid #ffffff30;
+  flex-shrink: 0;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.tree > li + li,
+.tree .tree > li {
+  padding-top: var(--gap);
+}
+
+.tree .tree > li {
+  position: relative;
+  padding-left: var(--indent);
+}
+
+/* Each sibling owns the full vertical segment alongside its subtree. */
+.tree .tree > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--indent) / 2);
+  border-left: var(--branch);
+}
+
+.tree .tree > li > .content {
+  position: relative;
+}
+
+/* Anchor the branch to the middle of the card, independent of its children. */
+.tree .tree > li > .content::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  bottom: 50%;
+  width: calc(var(--indent) / 2);
+  border-bottom: var(--branch);
+}
+
+.tree .tree > li:last-child > .content::before {
+  top: calc(-1 * var(--gap));
+  border-left: var(--branch);
+  border-bottom-left-radius: 8px;
+}

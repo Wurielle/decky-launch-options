@@ -233,7 +233,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         Ok(())
     }
 
-    fn validate_app(&self, app: u32) -> Result<(), String> {
+    pub(crate) fn validate_app(&self, app: u32) -> Result<(), String> {
         if library_folders(&self.root)
             .iter()
             .any(|lib| manifest(lib, app).is_some())
