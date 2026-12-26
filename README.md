@@ -633,8 +633,8 @@ to play games on regardless of your GPU.
 
 ## Development
 
-The pnpm workspace uses Nx to run tasks for `@dlo/plugin`. The frontend lives in `apps/plugin/src`,
-including the headless core in `apps/plugin/src/core`. Plugin tests live in `apps/plugin/tests`.
+The pnpm workspace uses Nx to run tasks for `decky-plugin`. The frontend lives in `apps/decky-plugin/src`,
+including the headless core in `apps/decky-plugin/src/core`. Plugin tests live in `apps/decky-plugin/tests`.
 The workspace reserves `packages/` for future shared code.
 The repository root remains the Decky package, with `plugin.json`, the release version in `package.json`,
 the Python backend and the built frontend in `dist/`.
@@ -647,7 +647,7 @@ repository root, then run these commands from the same directory.
 - `pnpm format:check` checks formatting. Use `pnpm format` to apply fixes.
 - `pnpm test` runs the full regression suite, including `tests/release-changelog.test.mjs` at the root.
 - `pnpm test:e2e` runs the Portal, Hollow Knight and Google Chrome scenarios. See the
-  [test guide](apps/plugin/tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
+  [test guide](apps/decky-plugin/tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
 
 ### Steam Deck deployment
 
@@ -678,7 +678,7 @@ For packaging and deployment, also install the following tools.
    ```
 
 Run `just --list` to see the available commands. Use `just build` to build the plugin ZIP or
-`just builddeploy` to build and deploy it to the Deck. Both run setup, which updates `@decky/ui` in `@dlo/plugin`.
+`just builddeploy` to build and deploy it to the Deck. Both run setup, which updates `@decky/ui` in `decky-plugin`.
 
 ### Debugging
 

@@ -41,7 +41,7 @@ jobs:
       - name: Commit formatting changes
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          source_dir=apps/plugin/src
+          source_dir=apps/decky-plugin/src
           # Older branches still keep the plugin at the repository root.
           if [[ ! -d "$source_dir" ]]; then
             source_dir=src
