@@ -127,6 +127,7 @@ function mount({
     },
     "./utils": utilityExports,
     "./api": { has_shell_script: () => shellReady },
+    "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
       settingsStore: {
         state: {

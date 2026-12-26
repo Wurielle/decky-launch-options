@@ -5,6 +5,8 @@ interface Window {
       import("./utils/app-launch-options").RestoredAppLaunchOptions
     >
   >
+  /** Set while DLO is loaded; see the README's third-party integration section. */
+  deckyLaunchOptionsApiVersion?: number
 }
 
 declare module "*.svg" {

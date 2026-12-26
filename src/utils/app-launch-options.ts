@@ -118,6 +118,18 @@ function updateAppLaunchOptions(
   })
 }
 
+/** Reads an app's live launch options, or undefined if Steam does not answer. */
+export async function readAppLaunchOptions(
+  appid: number,
+): Promise<string | undefined> {
+  let launchOptions: string | undefined
+  await updateAppLaunchOptions(appid, (current) => {
+    launchOptions = current
+    return undefined
+  })
+  return launchOptions
+}
+
 export async function restoreAppLaunchOptions(
   appid: number,
   profile: Profile,
