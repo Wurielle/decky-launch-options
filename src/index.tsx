@@ -7,17 +7,12 @@ import {
   LaunchOption,
   Recipe,
   routes,
-} from "./shared"
+} from "./core/shared"
 import { LaunchOptionsPage } from "./teams/launch-options/views"
 import { AppLaunchOptionsPage } from "./teams/launch-options/views/[_appid]"
 import { EnvironmentVariableMergesPage } from "./teams/environment-variable-merges/views"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { PluginProvider } from "./components/plugin-provider"
 import contextMenuPatch from "./patches/context-menu"
-import {
-  getInfoQueryOptions,
-  getSettingsQueryOptions,
-  queryClient,
-} from "./query"
 import { libraryAppPatch } from "./patches/library-app"
 import { Content } from "./components/content"
 import {
@@ -27,78 +22,164 @@ import {
 import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
+  isSteamProfileKey,
   launchOptionsLifecycle,
+  platformAdapter,
   restoreAppLaunchOptions,
-} from "./utils"
-import { has_shell_script } from "./api"
-import { settingsStore } from "./stores"
+  resumeRestoration,
+  storeAdapter,
+} from "./adapters/decky"
+import {
+  launchOptionsSyncService,
+  preferencesStore,
+  settingsService,
+} from "./stores"
 
 export default definePlugin(() => {
+  settingsService.queryClient.mount()
   routerHook.addRoute(routes.appLaunchOptions(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <AppLaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.launchOptionsManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <LaunchOptionsPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   routerHook.addRoute(routes.environmentVariableMergesManagerItem(), () => {
     return (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <EnvironmentVariableMergesPage />
-      </QueryClientProvider>
+      </PluginProvider>
     )
   })
   const menuPatches = contextMenuPatch()
   const libraryAppPatchResult = libraryAppPatch()
   const previousRestoration = window.dloLaunchOptionsRestored
-  let pendingRestoration = previousRestoration
-  let startupWrites: Promise<unknown> = Promise.resolve()
+  const { retiredHandoffs } = launchOptionsLifecycle
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
     stopStartup = () => resolve(undefined)
   })
-  void Promise.race([
+  // Recovery also needs the bounded metadata retries when no view is open.
+  let stopMetadata: () => void
+  const metadata = new Promise<
+    Awaited<ReturnType<typeof platformAdapter.getInfo>>
+  >((resolve) => {
+    stopMetadata = platformAdapter.observeInfo(resolve)
+  })
+  // Let a delayed startup probe recover closed apps even after new Apply
+  // requests have stopped waiting for it. Never bypass the prior Steam writes.
+  let releaseTimer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<void>((resolve) => {
+    releaseTimer = setTimeout(resolve, 5000)
+  })
+  async function loadForRecovery() {
+    // The deadline releases callers while recovery continues for closed games.
+    // Never use a provisional read to authorize a Steam write.
+    while (launchOptionsLifecycle.active) {
+      if (settingsService.isWritePending?.()) {
+        if (!settingsService.whenWriteSettled) return
+        await Promise.race([settingsService.whenWriteSettled(), stopped])
+        if (!launchOptionsLifecycle.active) return
+      }
+      const settings = await settingsService.load()
+      if (!settingsService.isWritePending?.()) return settings
+    }
+    return undefined
+  }
+  const scheduled = Promise.race([
     Promise.all([
       previousRestoration,
-      queryClient.fetchQuery(getSettingsQueryOptions),
-      queryClient.fetchQuery(getInfoQueryOptions),
-      has_shell_script(),
+      loadForRecovery(),
+      metadata,
+      storeAdapter.isLauncherReady(),
     ]),
     stopped,
   ])
-    .then(async (ready) => {
+    .finally(() => {
+      clearTimeout(releaseTimer)
+      stopMetadata()
+    })
+    .then((ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [restored, settings, info, hasShellScript] = ready
       if (!settings || !hasShellScript) return
-      // Only Steam writes belong in the unload barrier. Backend requests can
-      // remain pending forever if Decky restarts their plugin process.
-      startupWrites = Promise.allSettled(
-        Object.entries(settings.profiles).map(([appid, profile]) =>
-          applyProfileLaunchOptions(
-            Number(appid),
-            profile,
-            info,
-            {
-              steam: settingsStore.state.autoManageLaunchOptions,
-              nonSteam: settingsStore.state.autoManageNonSteamLaunchOptions,
-            },
-            restored?.[appid],
-          ),
+      // Queue recovery before any page or API Apply can replace a wrapper
+      // left in the reload handoff with the bare launcher.
+      const appids = Object.keys(settings.profiles).filter(isSteamProfileKey)
+      void Promise.allSettled(
+        appids.map((appid) =>
+          launchOptionsSyncService.runForProfile(appid, async () => {
+            if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
+              return
+            const confirmed = await applyProfileLaunchOptions(
+              Number(appid),
+              () => {
+                // Recheck the confirmed original and pending user edits
+                // inside the Steam callback, not when it was registered.
+                const profile = settingsService.persisted()?.profiles[appid]
+                const visible = settingsService.store.state.profiles[appid]
+                if (
+                  settingsService.isWritePending?.() ||
+                  settingsService.hasOriginalConflict?.(appid) ||
+                  profile?.originalLaunchOptions !==
+                    visible?.originalLaunchOptions ||
+                  profile?.disableAutoManageLaunchOptions !==
+                    visible?.disableAutoManageLaunchOptions
+                )
+                  return
+                return profile
+              },
+              info,
+              () => preferencesStore.state.autoManageByScope,
+              restored?.[appid],
+              storeAdapter.refreshObservers,
+            )
+            // A later Reset must retire this handoff even if a different
+            // profile is still waiting for its turn in the queue.
+            if (confirmed && launchOptionsLifecycle.active && restored?.[appid])
+              retiredHandoffs.add(appid)
+          }),
         ),
       )
-      await startupWrites
-      if (launchOptionsLifecycle.active) pendingRestoration = undefined
     })
     .catch((error) => {
       console.error("DLO startup recovery failed", error)
     })
+  let handoffs: Awaited<typeof previousRestoration>
+  const ready = Promise.all([
+    previousRestoration,
+    Promise.race([scheduled, deadline]),
+  ]).then(([restored]) => {
+    handoffs = restored
+  })
+  launchOptionsSyncService.deferApplyUntil(
+    ready,
+    (appid, current, scope, explicit) => {
+      const restored = handoffs?.[appid]
+      if (!restored || retiredHandoffs.has(appid)) return undefined
+      const profile = settingsService.persisted()?.profiles[appid]
+      if (
+        profile?.originalLaunchOptions !==
+        settingsService.store.state.profiles[appid]?.originalLaunchOptions
+      )
+        return null
+      return resumeRestoration(
+        restored,
+        current,
+        scope,
+        profile,
+        platformAdapter.cachedInfo,
+        explicit,
+      )
+    },
+  )
 
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
@@ -121,9 +202,9 @@ export default definePlugin(() => {
     name: "Launch Options",
     titleView: <div className={staticClasses.Title}>Launch Options</div>,
     content: (
-      <QueryClientProvider client={queryClient}>
+      <PluginProvider>
         <Content />
-      </QueryClientProvider>
+      </PluginProvider>
     ),
     icon: <FaTerminal />,
     onDismount() {
@@ -134,28 +215,46 @@ export default definePlugin(() => {
       })
       menuPatches?.unpatch()
       routerHook.removePatch(...libraryAppPatchResult)
-      const settings = queryClient.getQueryData(
-        getSettingsQueryOptions.queryKey,
-      )
-      const info = queryClient.getQueryData(getInfoQueryOptions.queryKey)
+      const profiles = settingsService.restorableProfiles()
+      const issued = settingsService.inFlightSettings?.()
+      settingsService.dispose()
+      settingsService.queryClient.unmount()
+      const info = platformAdapter.cachedInfo
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
       window.dloLaunchOptionsRestored = Promise.all([
-        pendingRestoration,
-        startupWrites,
+        previousRestoration,
+        Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
         const restored = { ...pending }
+        for (const appid of retiredHandoffs) delete restored[appid]
+        // A missing-launcher recovery has already restored Steam. Preserve
+        // its provenance through reload if an edit has since reached disk.
+        for (const [appid, recovery] of launchOptionsSyncService.recoveries ??
+          []) {
+          const profile = profiles?.[appid]
+          // An opt-out suspends automatic resumption, but does not turn the
+          // restored field into fresh user input on a future manual Apply.
+          if (!profile || !isSteamProfileKey(appid)) continue
+          restored[appid] = {
+            ...recovery,
+            automaticRecovery: true,
+            pendingOriginalLaunchOptions:
+              issued?.profiles[appid]?.originalLaunchOptions ??
+              profile.originalLaunchOptions,
+          }
+        }
         await Promise.allSettled(
-          Object.entries(settings?.profiles ?? {}).map(
-            async ([appid, profile]) => {
-              const result = await restoreAppLaunchOptions(
-                Number(appid),
-                profile,
-                info,
-              )
-              if (result) restored[appid] = result
-            },
-          ),
+          Object.entries(profiles ?? {}).map(async ([appid, profile]) => {
+            if (!isSteamProfileKey(appid)) return
+            const result = await restoreAppLaunchOptions(
+              Number(appid),
+              profile,
+              info,
+              issued?.profiles[appid]?.originalLaunchOptions,
+            )
+            if (result) restored[appid] = result
+          }),
         )
         return restored
       })

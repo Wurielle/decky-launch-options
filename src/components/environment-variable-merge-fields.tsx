@@ -1,16 +1,15 @@
 import { Field, Focusable, TextField } from "@decky/ui"
-import { EnvironmentVariableMerge } from "../shared"
+import type { EnvironmentVariableMerge } from "../core/shared"
 
 interface EnvironmentVariableMergeFieldsProps {
   data: EnvironmentVariableMerge
-  onChange: <K extends keyof EnvironmentVariableMerge>(
-    field: K,
-    value: EnvironmentVariableMerge[K],
-  ) => void
+  disabled?: boolean
+  onChange: (field: "name" | "delimiter", value: string) => void
 }
 
 export function EnvironmentVariableMergeFields({
   data,
+  disabled,
   onChange,
 }: EnvironmentVariableMergeFieldsProps) {
   return (
@@ -21,6 +20,7 @@ export function EnvironmentVariableMergeFields({
             {...{ placeholder: "E.g.: WINEDLLOVERRIDES" }}
             style={{ width: "100%" }}
             value={data.name}
+            disabled={disabled}
             onChange={(e) => onChange("name", e.target.value)}
           />
         </Field>
@@ -40,6 +40,7 @@ export function EnvironmentVariableMergeFields({
             {...{ placeholder: "E.g.: ; or ," }}
             style={{ width: "100%" }}
             value={data.delimiter}
+            disabled={disabled}
             onChange={(e) => onChange("delimiter", e.target.value)}
           />
         </Field>

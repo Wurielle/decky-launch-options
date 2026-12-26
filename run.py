@@ -568,10 +568,9 @@ if __name__ == "__main__":
             # Logging failed, but continue execution
             pass
 
-        # Try to execute with computed args
-        if executable_args and len(executable_args) > 0:
-            executable = executable_args[0]
-            os.execvpe(executable, executable_args, os.environ)
+        # Keep Steam's executable intact in case launching the override fails.
+        if executable_args:
+            os.execvpe(executable_args[0], executable_args, os.environ)
 
     except Exception:
         # Any error in settings/appid detection, fall back to original command

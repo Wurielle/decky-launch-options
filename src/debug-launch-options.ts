@@ -1,4 +1,4 @@
-import { LaunchOption } from "./shared"
+import { LaunchOption } from "./core/shared"
 
 export const debugLaunchOptions: Partial<LaunchOption>[] = [
   {

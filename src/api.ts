@@ -1,5 +1,6 @@
+import type { OriginalLaunchOptionsBackup } from "./core/adapters"
 import { callable } from "@decky/api"
-import { Settings, StoredSettings } from "./shared"
+import { Settings, StoredSettings } from "./core/shared"
 
 export const get_info = callable<
   [],
@@ -41,9 +42,3 @@ export const delete_original_launch_options_backups = callable<
   [appid: string],
   void
 >("delete_original_launch_options_backups")
-
-export interface OriginalLaunchOptionsBackup {
-  id: string
-  date: string
-  command: string
-}
