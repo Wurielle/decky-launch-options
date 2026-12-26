@@ -30,7 +30,12 @@ with tempfile.TemporaryDirectory() as home:
         print(json.dumps([call.args[:2] for call in launch.call_args_list]))
 `,
     ],
-    { input: JSON.stringify(game), encoding: "utf8", timeout: 10000 },
+    {
+      cwd: new URL("../../../../", import.meta.url),
+      input: JSON.stringify(game),
+      encoding: "utf8",
+      timeout: 10000,
+    },
   )
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)

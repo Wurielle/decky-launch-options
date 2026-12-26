@@ -7,7 +7,7 @@ export const dataURL = (source) =>
 
 // Execute current production TypeScript with explicit host/rendering boundaries.
 export async function sourceModule(name, boundaries = {}, cache = new Map()) {
-  const file = path.resolve(name)
+  const file = path.resolve(import.meta.dirname, "..", name)
   if (cache.has(file)) return cache.get(file)
   let source = ts.transpileModule(await readFile(file, "utf8"), {
     compilerOptions: {

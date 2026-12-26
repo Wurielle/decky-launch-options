@@ -14,10 +14,7 @@ const shared = dataURL(`
   export const routes={appLaunchOptions:appid=>'/dlo/'+appid};
 `)
 const apply = dataURL(`export const ApplyLaunchOptions='ApplyLaunchOptions';`)
-const patcher = new URL(
-  "../node_modules/@decky/ui/dist/utils/patcher.js",
-  import.meta.url,
-).href
+const patcher = import.meta.resolve("@decky/ui/dist/utils/patcher.js")
 async function loadPatch(withScopes) {
   const ui = dataURL(`
     export {afterPatch} from ${JSON.stringify(patcher)};
@@ -29,7 +26,10 @@ async function loadPatch(withScopes) {
     ${withScopes ? "export const findVar=filter=>globalThis.__dloMenuFixture.scopes.find(filter);" : ""}
   `)
   let source = ts.transpileModule(
-    await readFile("src/patches/context-menu.tsx", "utf8"),
+    await readFile(
+      new URL("../src/patches/context-menu.tsx", import.meta.url),
+      "utf8",
+    ),
     {
       compilerOptions: {
         module: ts.ModuleKind.ESNext,

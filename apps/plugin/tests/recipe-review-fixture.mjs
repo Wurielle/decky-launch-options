@@ -1,8 +1,6 @@
 import assert from "node:assert/strict"
 import { beforeEach } from "node:test"
 import { readFile } from "node:fs/promises"
-import { pathToFileURL } from "node:url"
-import path from "node:path"
 import ts from "typescript"
 import { produce } from "immer"
 import { sourceModule as graphModule } from "./source-module.mjs"
@@ -11,11 +9,11 @@ import { defaultEnvironmentVariableMerges } from "../src/core/shared.ts"
 import { VanillaMachine } from "@zag-js/vanilla"
 import { settle } from "./machine-fixture.mjs"
 
-const fileURL = (name) => pathToFileURL(path.resolve(name)).href
+const fileURL = (name) => new URL(`../${name}`, import.meta.url)
 const dataURL = (source) =>
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 async function sourceModule(name, imports) {
-  let source = ts.transpileModule(await readFile(name, "utf8"), {
+  let source = ts.transpileModule(await readFile(fileURL(name), "utf8"), {
     compilerOptions: {
       module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022,

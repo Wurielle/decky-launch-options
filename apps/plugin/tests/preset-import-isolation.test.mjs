@@ -101,6 +101,7 @@ function runtime(settings, appid) {
       `import json, sys\nfrom run import get_final_args_details\nsettings, appid = json.load(sys.stdin)\nsys.argv = ['run.py', '/owned/game']\nprint(json.dumps(get_final_args_details(settings, appid)))`,
     ],
     {
+      cwd: new URL("../../../", import.meta.url),
       input: JSON.stringify([settings, appid]),
       encoding: "utf8",
       timeout: 10000,

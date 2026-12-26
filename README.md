@@ -700,14 +700,27 @@ to play games on regardless of your GPU.
 
 ## Development
 
-Run `pnpm test` for the regression suite or `pnpm test:e2e` for the Portal, Hollow Knight and Google Chrome scenarios. See the [test guide](tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
+The pnpm workspace uses Nx to run tasks for `@dlo/plugin`. The frontend lives in `apps/plugin/src`,
+including the headless core in `apps/plugin/src/core`. Plugin tests live in `apps/plugin/tests`.
+The workspace reserves `packages/` for future shared code.
+The repository root remains the Decky package, with `plugin.json`, the release version in `package.json`,
+the Python backend and the built frontend in `dist/`.
 
-This project uses [just](https://github.com/casey/just) as an IDE-agnostic task runner.
+Use Node.js 24 and [pnpm](https://pnpm.io/installation#using-npm) 10.34.4. Run `pnpm install` from the
+repository root, then run these commands from the same directory.
 
-### Pre-requisites:
+- `pnpm build` builds the frontend. Use `pnpm watch` to rebuild on changes.
+- `pnpm typecheck` checks the frontend. Use `pnpm check:core` to check just the core.
+- `pnpm format:check` checks formatting. Use `pnpm format` to apply fixes.
+- `pnpm test` runs the full regression suite, including `tests/release-changelog.test.mjs` at the root.
+- `pnpm test:e2e` runs the Portal, Hollow Knight and Google Chrome scenarios. See the
+  [test guide](apps/plugin/tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
+
+### Steam Deck deployment
+
+For packaging and deployment, also install the following tools.
 
 * [Docker Engine](https://docs.docker.com/engine/install/)
-* [pnpm](https://pnpm.io/installation#using-npm)
 * [just](https://github.com/casey/just)
 
 1. **Configure deployment settings**
@@ -731,9 +744,8 @@ This project uses [just](https://github.com/casey/just) as an IDE-agnostic task 
    ssh-add ~/.ssh/id_rsa
    ```
 
-### Available commands
-
-- `just` - List all available commands
+Run `just --list` to see the available commands. Use `just build` to build the plugin ZIP or
+`just builddeploy` to build and deploy it to the Deck. Both run setup, which updates `@decky/ui` in `@dlo/plugin`.
 
 ### Debugging
 
