@@ -15,7 +15,7 @@ pnpmsetup:
 
 # Update @decky/ui (Decky Frontend Library)
 updatefrontendlib:
-    pnpm update @decky/ui --latest
+    pnpm --filter decky-plugin update @decky/ui --latest
 
 # Complete setup - dependencies, pnpm, and update Decky Frontend Library
 setup:

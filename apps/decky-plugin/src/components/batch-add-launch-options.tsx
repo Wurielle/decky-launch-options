@@ -1,0 +1,373 @@
+import { useMachine } from "@zag-js/react"
+import {
+  connectRecipeImport,
+  recipeImportMachine,
+} from "launch-options-core/machines"
+import type { LaunchOption, Recipe } from "launch-options-core/shared"
+import { useRef } from "react"
+import {
+  DialogBody,
+  DialogButton,
+  DialogButtonPrimary,
+  DialogFooter,
+  DialogHeader,
+  Focusable,
+  ModalRoot,
+  showModal,
+} from "@decky/ui"
+import { FaGlobe } from "react-icons/fa"
+import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
+import { ModalScrollContent } from "./modal-scroll-content"
+
+export function BatchAddLaunchOptions({
+  data,
+  environmentVariableMerges: mergeData,
+  onSubmit,
+  onCancel,
+}: {
+  data: Partial<LaunchOption>[]
+  environmentVariableMerges?: Recipe["environmentVariableMerges"]
+  onSubmit: () => void
+  onCancel: () => void
+}) {
+  const { settings, onNotify } = usePlugin()
+  const api = connectRecipeImport(
+    useMachine(recipeImportMachine, {
+      settings,
+      onNotify,
+      initialRecipe: {
+        launchOptions: data,
+        environmentVariableMerges: mergeData,
+      },
+      onSubmit,
+      onCancel,
+    }),
+  )
+  const { launchOptions, environmentVariableMerges, importItems } = api
+  useConfirmation(
+    api,
+    api.pendingConfirmation
+      ? {
+          title: api.pendingConfirmation.title,
+          description: api.pendingConfirmation.description,
+          okText: "Add all",
+          cancelText: "Cancel",
+        }
+      : null,
+  )
+  const addButtonRef = useRef<HTMLDivElement>(null)
+  const addWithoutReviewButtonRef = useRef<HTMLDivElement>(null)
+
+  return (
+    <ModalRoot onCancel={api.cancel} bAllowFullSize>
+      <Focusable flow-children="column">
+        <DialogHeader>Decky Launch Options</DialogHeader>
+        <p style={{ margin: "0 0 12px", fontSize: 16 }}>
+          An application would like to add the following {importItems}. Please
+          review them carefully before accepting. {api.defaultWarning}
+        </p>
+        <DialogButton
+          ref={addWithoutReviewButtonRef}
+          preferredFocus
+          disabled={!api.canSubmit}
+          style={{ marginBottom: 12 }}
+          onClick={api.requestAddAllWithoutReview}
+        >
+          Add all without review
+        </DialogButton>
+        <ModalScrollContent
+          autoFocus={false}
+          onFocusPrevious={() => addWithoutReviewButtonRef.current?.focus()}
+          onFocusNext={() => addButtonRef.current?.focus()}
+        >
+          <DialogBody>
+            {launchOptions.length > 0 && (
+              <>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 16,
+                    marginBottom: 0,
+                  }}
+                >
+                  <h3 style={{ margin: 0, fontSize: 16, flexShrink: 0 }}>
+                    Launch options
+                  </h3>
+                  <hr
+                    style={{
+                      flex: 1,
+                      minWidth: 16,
+                      margin: 0,
+                      border: 0,
+                      borderTop: "1px solid #3d4450",
+                    }}
+                  />
+                  {api.hasGlobalOptions && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexShrink: 0,
+                        fontSize: 14,
+                        color: "#b8bcbf",
+                      }}
+                    >
+                      <FaGlobe
+                        aria-hidden="true"
+                        style={{ color: "#66c0f4" }}
+                      />
+                      Enabled globally
+                    </div>
+                  )}
+                </div>
+                <div role="list" aria-label="Launch options to add">
+                  {launchOptions.map((launchOption, index) => (
+                    <div
+                      key={index}
+                      role="listitem"
+                      style={{
+                        padding: "10px 0",
+                        borderBottom:
+                          index < launchOptions.length - 1
+                            ? "1px solid #3d4450"
+                            : undefined,
+                        minWidth: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "baseline",
+                          gap: 8,
+                          fontSize: 18,
+                          fontWeight: 600,
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          {launchOption.name}
+                          {launchOption.valueName
+                            ? ` (${launchOption.valueName})`
+                            : ""}
+                        </span>
+                        {launchOption.enableGlobally && (
+                          <FaGlobe
+                            role="img"
+                            aria-label="Enable globally"
+                            title="Enable globally"
+                            style={{ flexShrink: 0, color: "#66c0f4" }}
+                          />
+                        )}
+                      </div>
+                      {launchOption.on || launchOption.off ? (
+                        <dl
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "minmax(0, 1fr)",
+                            gap: 4,
+                            margin: "6px 0 0",
+                            fontSize: 16,
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          {(["on", "off"] as const).map((state) =>
+                            launchOption[state] ? (
+                              <Command
+                                key={state}
+                                label={
+                                  state === "on" ? "On command" : "Off command"
+                                }
+                                value={launchOption[state]}
+                                marginTop={
+                                  state === "off" && launchOption.on ? 8 : 0
+                                }
+                              />
+                            ) : null,
+                          )}
+                        </dl>
+                      ) : (
+                        <div
+                          style={{
+                            marginTop: 6,
+                            fontSize: 16,
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <CommandCode value="(Empty)" />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            {environmentVariableMerges.length > 0 && (
+              <section style={{ marginTop: launchOptions.length ? 16 : 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 16,
+                    marginBottom: 0,
+                  }}
+                >
+                  <h3 style={{ margin: 0, fontSize: 16, flexShrink: 0 }}>
+                    Environment variable merges
+                  </h3>
+                  <hr
+                    style={{
+                      flex: 1,
+                      minWidth: 16,
+                      margin: 0,
+                      border: 0,
+                      borderTop: "1px solid #3d4450",
+                    }}
+                  />
+                </div>
+                <div
+                  role="list"
+                  aria-label="Environment variable merges to add"
+                >
+                  {environmentVariableMerges.map((merge, index) => (
+                    <div
+                      key={index}
+                      role="listitem"
+                      style={{
+                        padding: "10px 0",
+                        borderBottom:
+                          index < environmentVariableMerges.length - 1
+                            ? "1px solid #3d4450"
+                            : undefined,
+                        minWidth: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 18,
+                          fontWeight: 600,
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {merge.name}
+                      </div>
+                      <dl
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "minmax(0, 1fr)",
+                          gap: 4,
+                          margin: "6px 0 0",
+                          fontSize: 16,
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        <Command
+                          label="Delimiter"
+                          value={JSON.stringify(merge.delimiter)}
+                        />
+                      </dl>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </DialogBody>
+        </ModalScrollContent>
+        <DialogFooter>
+          <Focusable
+            flow-children="column"
+            style={{ display: "flex", flexDirection: "column", gap: 10 }}
+          >
+            <DialogButtonPrimary
+              ref={addButtonRef}
+              style={{ flex: 1 }}
+              disabled={!api.canSubmit}
+              onClick={api.submit}
+            >
+              Add to Decky Launch Options
+            </DialogButtonPrimary>
+            <DialogButton
+              style={{ flex: 1 }}
+              disabled={
+                api.state !== "reviewing" && api.state !== "awaitingSave"
+              }
+              onClick={api.cancel}
+            >
+              Cancel
+            </DialogButton>
+          </Focusable>
+        </DialogFooter>
+      </Focusable>
+    </ModalRoot>
+  )
+}
+
+function Command({
+  label,
+  value,
+  marginTop = 0,
+}: {
+  label: string
+  value: string
+  marginTop?: number
+}) {
+  return (
+    <>
+      <dt style={{ color: "#b8bcbf", whiteSpace: "nowrap", marginTop }}>
+        {label}
+      </dt>
+      <dd style={{ margin: 0, minWidth: 0 }}>
+        <CommandCode value={value} />
+      </dd>
+    </>
+  )
+}
+
+function CommandCode({ value }: { value: string }) {
+  return (
+    <pre
+      style={{
+        margin: 0,
+        padding: "8px 10px",
+        background: "#171a21",
+        border: "1px solid #3d4450",
+        borderRadius: 4,
+        fontSize: "inherit",
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+      }}
+    >
+      <code>{value}</code>
+    </pre>
+  )
+}
+
+export function batchCreateLaunchOptions(
+  launchOptions: Partial<LaunchOption>[],
+) {
+  showImportDialog({ data: launchOptions })
+}
+
+export function importRecipe(recipe: Recipe) {
+  showImportDialog({
+    data: recipe.launchOptions ?? [],
+    environmentVariableMerges: recipe.environmentVariableMerges,
+  })
+}
+
+function showImportDialog(data: {
+  data: Partial<LaunchOption>[]
+  environmentVariableMerges?: Recipe["environmentVariableMerges"]
+}) {
+  const modalResult = showModal(
+    <PluginProvider>
+      <BatchAddLaunchOptions
+        {...data}
+        onSubmit={() => modalResult.Close()}
+        onCancel={() => modalResult.Close()}
+      />
+    </PluginProvider>,
+  )
+}

@@ -126,7 +126,7 @@
             "type": "shell",
             "group": "build",
             "detail": "Update @decky/ui aka DFL",
-            "command": "pnpm update @decky/ui --latest",
+            "command": "pnpm --filter decky-plugin update @decky/ui --latest",
             "problemMatcher": []
         },
         //Used chmod plugins folder to allow copy-over of files
