@@ -1,5 +1,5 @@
 {
-  "name": "@dlo/plugin",
+  "name": "decky-plugin",
   "private": true,
   "type": "module",
   "scripts": {

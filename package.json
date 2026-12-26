@@ -5,14 +5,14 @@
   "type": "module",
   "packageManager": "pnpm@10.34.4",
   "scripts": {
-    "check:core": "pnpm --filter @dlo/plugin run check:core",
-    "build": "nx build @dlo/plugin --output-style=static",
-    "format": "pnpm --filter @dlo/plugin run format",
-    "format:check": "pnpm --filter @dlo/plugin run format:check",
-    "watch": "pnpm --filter @dlo/plugin run watch",
-    "test": "nx test @dlo/plugin --output-style=static && node --test tests/release-changelog.test.mjs",
-    "test:e2e": "pnpm --filter @dlo/plugin run test:e2e",
-    "typecheck": "nx typecheck @dlo/plugin"
+    "check:core": "pnpm --filter decky-plugin run check:core",
+    "build": "nx build decky-plugin --output-style=static",
+    "format": "pnpm --filter decky-plugin run format",
+    "format:check": "pnpm --filter decky-plugin run format:check",
+    "watch": "pnpm --filter decky-plugin run watch",
+    "test": "nx test decky-plugin --output-style=static && node --test tests/release-changelog.test.mjs",
+    "test:e2e": "pnpm --filter decky-plugin run test:e2e",
+    "typecheck": "nx typecheck decky-plugin"
   },
   "repository": {
     "type": "git",
