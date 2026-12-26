@@ -1,0 +1,412 @@
+use super::*;
+use std::cell::Cell;
+use tempfile::{TempDir, tempdir};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a running, signed-in Steam client, reads only"]
+fn live_linux_read() {
+    let steam = Steam::discover().unwrap();
+    let snapshot = steam.snapshot().unwrap();
+    assert!(
+        snapshot.ipc_connected && snapshot.can_write,
+        "{}",
+        snapshot.ipc_status
+    );
+    assert_ne!(snapshot.active_user, 0);
+    if let Some(game) = snapshot.games.first() {
+        let current = steam.options(game.app_id, snapshot.active_user).unwrap();
+        assert!(
+            current == game.launch_options,
+            "Read changed after snapshot"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
+    use crate::linux_ipc::Session;
+    use std::{os::unix::fs::symlink, process::Command};
+
+    let (_dir, fixture) = fixture();
+    let root = fixture.root;
+    let process = root.join("proc/123");
+    fs::create_dir_all(&process).unwrap();
+    fs::create_dir(root.join(".steam")).unwrap();
+    symlink(&root, root.join(".steam/root")).unwrap();
+    symlink(root.join("steamrt64/steam"), process.join("exe")).unwrap();
+    fs::write(root.join(".steam/steam.pid"), "123\n").unwrap();
+    fs::create_dir(root.join("linux64")).unwrap();
+    let lib = root.join("linux64/steamclient.so");
+    assert!(
+        Command::new("cc")
+            .args(["-shared", "-fPIC", "linux/mock.c", "-o"])
+            .arg(&lib)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let steam = Steam {
+        root: root.clone(),
+        inspect: || Ok(State::Linux(Session::detect(&process, &root).unwrap())),
+    };
+    let snapshot = steam.snapshot().unwrap();
+    assert!(
+        snapshot.ipc_connected && snapshot.can_write,
+        "{}",
+        snapshot.ipc_status
+    );
+    assert_eq!(snapshot.active_user, 42);
+    assert_eq!(snapshot.games[0].launch_options, "live");
+    assert_eq!(steam.options(7, 42).unwrap(), "live");
+    assert!(steam.options(7, 43).is_err());
+    assert!(steam.save(7, 43, "new", "live").is_err());
+    assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), STALE);
+    for next in ["env MSG=\"日本語\" %command%\n", "", "live"] {
+        assert_eq!(steam.save(7, 42, next, "live").unwrap().saved_value, next);
+    }
+    assert!(
+        steam
+            .save(7, 42, "fail", "live")
+            .unwrap_err()
+            .contains("flush")
+    );
+    assert!(
+        steam
+            .save(7, 42, "mismatch", "live")
+            .unwrap_err()
+            .contains("different")
+    );
+    fs::remove_file(lib).unwrap();
+    let snapshot = steam.snapshot().unwrap();
+    assert!(!snapshot.can_write && !snapshot.ipc_connected);
+    assert_eq!(snapshot.games[0].launch_options, "old");
+    assert!(steam.save(7, 42, "new", "old").is_err());
+    assert_eq!(fs::read_to_string(root.join(CONFIG)).unwrap(), SOURCE);
+    assert!(!root.join(CONFIG).with_extension("vdf.bak").exists());
+    assert_eq!(fs::read_dir(root.join(".cache")).unwrap().count(), 0);
+}
+
+const CONFIG: &str = "userdata/42/config/localconfig.vdf";
+const LOGIN: &str = "config/loginusers.vdf";
+const SOURCE: &str = concat!(
+    "\u{feff}\"UserLocalConfigStore\"\r\n{\r\n",
+    "// 日本語 { }\r\n\"Other\" \"LaunchOptions\"\r\n",
+    "Software { Valve { Steam { Apps {\r\n",
+    "7 { \"launchOPTIONS\" // notes\r\n \"old\" \"data\" \"}\" }\r\n",
+    "8 { \"LaunchOptions\" \"keep\" }\r\n",
+    "} } } } }\r\n"
+);
+
+fn fixture() -> (TempDir, Steam) {
+    let dir = tempdir().unwrap();
+    let root = dir.path().to_owned();
+    for path in ["userdata/42/config", "config", "steamapps"] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    fs::write(root.join(CONFIG), SOURCE).unwrap();
+    fs::write(
+        root.join("steamapps/appmanifest_7.acf"),
+        r#"AppState { AppID 7 name "Ω Game" installdir A SizeOnDisk 12 LastPlayed 10 }"#,
+    )
+    .unwrap();
+    (
+        dir,
+        Steam {
+            root,
+            inspect: || Ok(State::Closed),
+        },
+    )
+}
+
+#[test]
+fn scans_both_library_formats_deduplicates_and_checks_ids() {
+    let (_dir, steam) = fixture();
+    let other = steam.root.join("ゲーム Library");
+    fs::create_dir_all(other.join("steamapps")).unwrap();
+    for (id, actual) in [(7, 7), (8, 8), (9, 10), (228980, 228980)] {
+        fs::write(
+            other.join(format!("steamapps/appmanifest_{id}.acf")),
+            format!("AppState {{ appid {actual} name A }}"),
+        )
+        .unwrap();
+    }
+    let path = other.to_string_lossy().replace('\\', "\\\\");
+    for entry in [format!("\"{path}\""), format!("{{ path \"{path}\" }}")] {
+        fs::write(
+            steam.root.join("steamapps/libraryfolders.vdf"),
+            format!("LibraryFolders {{ 1 {entry} }}"),
+        )
+        .unwrap();
+        let snap = steam.snapshot().unwrap();
+        assert_eq!(snap.active_user, 42);
+        assert!(snap.can_write && !snap.ipc_connected && !snap.ipc_status.is_empty());
+        assert_eq!(
+            snap.games.iter().map(|g| g.app_id).collect::<Vec<_>>(),
+            [8, 7, 228980]
+        );
+        let game = &snap.games[1];
+        assert_eq!(
+            (&game.name[..], game.size_on_disk, game.last_played),
+            ("Ω Game", 12, 10)
+        );
+        assert_eq!(snap.games[0].launch_options, "keep");
+        assert_eq!(steam.options(8, 42).unwrap(), "keep");
+        assert!(steam.options(9, 42).is_err());
+    }
+}
+
+#[test]
+fn round_trip_unicode_escaping_backup_and_clear_preserve_unrelated_bytes() {
+    let (_dir, steam) = fixture();
+    let path = steam.root.join(CONFIG);
+    let value = "  \"C:\\ゲーム\\bin\" %command% 😺\n\t\r ";
+    let saved = steam.save(7, 42, value, "old").unwrap();
+    assert_eq!(saved.app_id, 7);
+    assert_eq!(saved.saved_value, value);
+    assert_eq!(steam.options(7, 42).unwrap(), value);
+    let edited = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        edited,
+        SOURCE.replace("\"old\"", r#""  \"C:\\ゲーム\\bin\" %command% 😺\n\t\r ""#)
+    );
+    assert_eq!(
+        fs::read_to_string(path.with_extension("vdf.bak")).unwrap(),
+        SOURCE
+    );
+    assert_eq!(steam.save(7, 42, "", value).unwrap().saved_value, "");
+    assert_eq!(steam.options(7, 42).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        SOURCE
+            .replace("\"launchOPTIONS\"", "")
+            .replace("\"old\"", "")
+    );
+    assert_eq!(
+        fs::read_to_string(path.with_extension("vdf.bak")).unwrap(),
+        edited
+    );
+}
+
+#[test]
+fn inserts_missing_setting_app_and_ancestors() {
+    let (_dir, steam) = fixture();
+    for input in [
+        "UserLocalConfigStore {}",
+        "UserLocalConfigStore {Software {Valve {Steam {apps {}}}}}",
+        "UserLocalConfigStore { Software { Valve { Steam { apps {7 { other yes }} } } } }",
+    ] {
+        fs::write(steam.root.join(CONFIG), input).unwrap();
+        assert_eq!(steam.options(7, 42).unwrap(), "");
+        steam.save(7, 42, "--test", "").unwrap();
+        assert_eq!(steam.options(7, 42).unwrap(), "--test");
+    }
+}
+
+#[test]
+fn malformed_or_ambiguous_documents_are_never_rewritten() {
+    let (_dir, steam) = fixture();
+    for input in [
+        "".to_string(),
+        "Other {}".to_string(),
+        "UserLocalConfigStore {foo}".to_string(),
+        "UserLocalConfigStore {Software invalid}".to_string(),
+        SOURCE.replace("\"old\"", "\"old"),
+        SOURCE.replace("\"old\"", r#""old" "LaunchOptions" "two""#),
+        SOURCE.replace("7 {", "7 {} 7 {"),
+        SOURCE.replace("7 {", "7 { {"),
+        SOURCE.replace("\"old\"", "{}"),
+        format!("{SOURCE}}}"),
+        format!("{SOURCE}\0"),
+    ] {
+        let path = steam.root.join(CONFIG);
+        fs::write(&path, &input).unwrap();
+        assert!(!steam.snapshot().unwrap().can_write, "{input}");
+        assert!(steam.options(7, 42).is_err());
+        assert!(steam.save(7, 42, "--new", "old").is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), input);
+    }
+    fs::write(steam.root.join(CONFIG), [0xff]).unwrap();
+    assert!(steam.save(7, 42, "--new", "").is_err());
+    fs::remove_file(steam.root.join(CONFIG)).unwrap();
+    assert!(!steam.snapshot().unwrap().can_write);
+}
+
+#[test]
+fn requires_unambiguous_account_and_detects_changes() {
+    let (_dir, steam) = fixture();
+    fs::create_dir_all(steam.root.join("userdata/43/config")).unwrap();
+    let login = steam.root.join(LOGIN);
+    assert_eq!(steam.snapshot().unwrap().active_user, 0);
+    for input in [
+        "users {76561197960265770 {} 76561197960265771 {}}",
+        "users {76561197960265770 {MostRecent 1} 76561197960265771 {MostRecent 1}}",
+        "users {broken {MostRecent 1}}",
+    ] {
+        fs::write(&login, input).unwrap();
+        let snap = steam.snapshot().unwrap();
+        assert!(!snap.can_write && snap.ipc_status.contains("Sign in"));
+        assert!(steam.save(7, 42, "new", "old").is_err());
+    }
+    fs::write(
+        &login,
+        "users {76561197960265770 {mostrecent 1} 76561197960265771 {MostRecent 0}}",
+    )
+    .unwrap();
+    assert_eq!(steam.snapshot().unwrap().active_user, 42);
+    fs::write(&login, "users {76561197960265771 {}}").unwrap();
+    assert_eq!(steam.snapshot().unwrap().active_user, 43);
+    assert!(steam.options(7, 42).is_err());
+    assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), CHANGED);
+}
+
+#[test]
+fn rejects_stale_values_bad_ids_and_nul() {
+    let (_dir, steam) = fixture();
+    assert_eq!(steam.save(7, 42, "new", "stale").unwrap_err(), STALE);
+    for (app, user) in [(0, 42), (99, 42), (7, 0), (7, 43)] {
+        assert!(steam.options(app, user).is_err());
+        assert!(steam.save(app, user, "new", "old").is_err());
+    }
+    assert!(steam.save(7, 42, "bad\0option", "old").is_err());
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
+#[test]
+fn refuses_running_unknown_and_starting_steam() {
+    let (_dir, mut steam) = fixture();
+    steam.inspect = || Ok(State::Running);
+    let snap = steam.snapshot().unwrap();
+    assert!(!snap.can_write && !snap.ipc_connected && snap.ipc_status.contains("Exit Steam"));
+    assert_eq!(steam.options(7, 42).unwrap(), "old");
+    assert!(steam.save(7, 42, "new", "old").is_err());
+    steam.inspect = || Err("unknown".into());
+    assert!(!steam.snapshot().unwrap().can_write);
+    assert!(steam.save(7, 42, "new", "old").is_err());
+    let started = Cell::new(false);
+    let steam = Steam {
+        root: steam.root,
+        inspect: || {
+            if started.replace(true) {
+                Ok(State::Running)
+            } else {
+                Ok(State::Closed)
+            }
+        },
+    };
+    assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), EXIT_STEAM);
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
+#[test]
+fn refuses_concurrent_change_to_unrelated_content_or_backup_error() {
+    let (_dir, steam) = fixture();
+    let path = steam.root.join(CONFIG);
+    let config = LocalConfig::read(&steam.root, 42).unwrap();
+    let external = SOURCE.replace("keep", "external");
+    assert!(
+        config
+            .save(7, "new", || {
+                fs::write(&path, &external).unwrap();
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    let backup = path.with_extension("vdf.bak");
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir(backup).unwrap();
+    assert!(
+        steam
+            .save(7, 42, "new", "old")
+            .unwrap_err()
+            .contains("back up")
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), external);
+}
+
+#[test]
+fn simultaneous_saves_cannot_both_overwrite_the_same_value() {
+    let (_dir, steam) = fixture();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| steam.save(7, 42, "first", "old"));
+        let second = scope.spawn(|| steam.save(7, 42, "second", "old"));
+        let results = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results.iter().find_map(|r| r.as_ref().err()).unwrap(),
+            STALE
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn finds_native_xdg_flatpak_and_detects_processes() {
+    for sub in [
+        ".steam/steam",
+        ".steam/root",
+        ".local/share/Steam",
+        "xdg/Steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ] {
+        let home = tempdir().unwrap();
+        let path = home.path().join(sub);
+        fs::create_dir_all(path.join("steamapps")).unwrap();
+        fs::create_dir_all(path.join("userdata")).unwrap();
+        assert_eq!(
+            platform::linux_path(home.path(), Some(&home.path().join("xdg"))).unwrap(),
+            path
+        );
+    }
+    let proc = tempdir().unwrap();
+    fs::create_dir(proc.path().join("123")).unwrap();
+    for (name, running) in [
+        ("launch-options", false),
+        ("steam\n", true),
+        ("steamwebhelper", true),
+    ] {
+        fs::write(proc.path().join("123/comm"), name).unwrap();
+        assert_eq!(
+            matches!(platform::linux_state(proc.path()).unwrap(), State::Running),
+            running
+        );
+    }
+}
+
+#[test]
+fn respects_other_instances_lock() {
+    let (_dir, steam) = fixture();
+    let path = steam.root.join(CONFIG);
+    let lock = fs::File::create(path.with_extension("vdf.launch-options.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(
+        steam
+            .save(7, 42, "new", "old")
+            .unwrap_err()
+            .contains("progress")
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), SOURCE);
+}
+
+#[cfg(unix)]
+#[test]
+fn respects_file_permissions_and_refuses_symlink_replacement() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_dir, steam) = fixture();
+    let path = steam.root.join(CONFIG);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(!steam.snapshot().unwrap().can_write);
+    assert!(steam.save(7, 42, "new", "old").is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    steam.save(7, 42, "new", "old").unwrap();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    let moved = path.with_extension("original");
+    fs::rename(&path, &moved).unwrap();
+    symlink(&moved, &path).unwrap();
+    assert!(!steam.snapshot().unwrap().can_write);
+    assert!(steam.save(7, 42, "again", "new").is_err());
+    assert!(path.is_symlink());
+}

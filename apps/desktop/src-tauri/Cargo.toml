@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 tauri = { version = "2", features = [] }
 
 [profile.release]
@@ -20,3 +22,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem"] }
+winreg = "0.56"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+libloading = "0.9"

@@ -1,0 +1,351 @@
+#[cfg(all(windows, target_arch = "x86_64"))]
+use crate::steam_ipc::with_steam_ipc;
+use crate::{
+    offline::{self, LocalConfig},
+    platform::{self, State},
+    vdf,
+};
+
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledGame {
+    pub app_id: u32,
+    pub name: String,
+    pub install_dir: String,
+    pub library_path: String,
+    pub size_on_disk: u64,
+    pub last_played: u64,
+    pub launch_options: String,
+    pub is_redist: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySnapshot {
+    pub steam_path: String,
+    pub active_user: u32,
+    pub ipc_connected: bool,
+    pub ipc_status: String,
+    pub games: Vec<InstalledGame>,
+    pub can_write: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    pub app_id: u32,
+    pub saved_value: String,
+    pub message: String,
+}
+
+fn library_folders(root: &Path) -> Vec<PathBuf> {
+    let mut libraries = vec![root.to_owned()];
+    for path in ["steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"] {
+        let Ok(content) = fs::read_to_string(root.join(path)) else {
+            continue;
+        };
+        let Ok(doc) = vdf::parse(&content) else {
+            continue;
+        };
+        let Ok(folders) = doc.section("libraryfolders") else {
+            continue;
+        };
+        for entry in &folders.entries {
+            if entry.key.parse::<u32>().is_err() {
+                continue;
+            }
+            let Some(path) = entry.text().or_else(|| entry.object().ok()?.text("path")) else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            if path.is_absolute() && path.join("steamapps").is_dir() && !libraries.contains(&path) {
+                libraries.push(path);
+            }
+        }
+        break;
+    }
+    libraries
+}
+
+fn manifest(lib: &Path, app_id: u32) -> Option<InstalledGame> {
+    if app_id == 0 {
+        return None;
+    }
+    let path = lib
+        .join("steamapps")
+        .join(format!("appmanifest_{app_id}.acf"));
+    let doc = vdf::parse(&fs::read_to_string(path).ok()?).ok()?;
+    let state = doc.section("AppState").ok()?;
+    if state.text("appid")?.parse::<u32>().ok()? != app_id {
+        return None;
+    }
+    let name = state
+        .text("name")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("App {app_id}"));
+    let is_redist = app_id == 228980 || name.to_ascii_lowercase().contains("redistributables");
+    Some(InstalledGame {
+        app_id,
+        name,
+        is_redist,
+        install_dir: state.text("installdir").unwrap_or_default().into(),
+        library_path: lib.to_string_lossy().into_owned(),
+        size_on_disk: state
+            .text("SizeOnDisk")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        last_played: state
+            .text("LastPlayed")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        launch_options: String::new(),
+    })
+}
+
+fn games(root: &Path) -> Result<Vec<InstalledGame>, String> {
+    let mut installed = BTreeMap::new();
+    for lib in library_folders(root) {
+        let entries = match fs::read_dir(lib.join("steamapps")) {
+            Ok(entries) => entries,
+            Err(e) if lib == root => return Err(format!("Cannot read Steam library: {e}")),
+            Err(_) => continue,
+        };
+        for file in entries.flatten() {
+            let name = file.file_name();
+            if let Some(id) = name
+                .to_string_lossy()
+                .strip_prefix("appmanifest_")
+                .and_then(|s| s.strip_suffix(".acf"))
+                .and_then(|s| s.parse().ok())
+                && let Some(game) = manifest(&lib, id)
+            {
+                installed.entry(id).or_insert(game);
+            }
+        }
+    }
+    let mut games: Vec<_> = installed.into_values().collect();
+    games.sort_by_cached_key(|g| (g.is_redist, g.name.to_lowercase()));
+    Ok(games)
+}
+
+const CHANGED: &str = "The Steam account changed. Refresh and select the game again.";
+const EXIT_STEAM: &str = "Exit Steam fully and refresh to enable saving.";
+const STALE: &str = "Launch options changed. Refresh before saving.";
+
+pub struct Steam<F = fn() -> Result<State, String>> {
+    root: PathBuf,
+    inspect: F,
+}
+
+impl Steam {
+    pub fn discover() -> Result<Self, String> {
+        Ok(Self {
+            root: platform::steam_path()?,
+            inspect: platform::state,
+        })
+    }
+}
+
+impl<F: Fn() -> Result<State, String>> Steam<F> {
+    pub fn snapshot(&self) -> Result<LibrarySnapshot, String> {
+        let mut snapshot = LibrarySnapshot {
+            steam_path: self.root.to_string_lossy().into_owned(),
+            active_user: 0,
+            ipc_connected: false,
+            ipc_status: String::new(),
+            can_write: false,
+            games: games(&self.root)?,
+        };
+        if let Err(message) = self.populate(&mut snapshot) {
+            snapshot.ipc_status = format!("Read only. {message}");
+        }
+        Ok(snapshot)
+    }
+
+    fn populate(&self, snapshot: &mut LibrarySnapshot) -> Result<(), String> {
+        let reason = match (self.inspect)() {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Ok(State::Linux(session)) => {
+                let apps = snapshot.games.iter().map(|g| g.app_id).collect::<Vec<_>>();
+                match session.read(&self.root, &apps, None) {
+                    Ok((user, options)) => {
+                        snapshot.active_user = user;
+                        for (game, value) in snapshot.games.iter_mut().zip(options) {
+                            game.launch_options = value;
+                        }
+                        snapshot.ipc_connected = true;
+                        snapshot.can_write = true;
+                        snapshot.ipc_status =
+                            "Connected to Steam. Changes apply immediately.".into();
+                        return Ok(());
+                    }
+                    Err(e) => Some(format!("Steam IPC unavailable. {e} {EXIT_STEAM}")),
+                }
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Ok(State::Live { pid, user }) => {
+                snapshot.active_user = user;
+                match with_steam_ipc(pid, user, |client| {
+                    for game in &mut snapshot.games {
+                        game.launch_options = client.get_launch_options(game.app_id)?;
+                    }
+                    Ok(())
+                }) {
+                    Ok(()) => {
+                        snapshot.ipc_connected = true;
+                        snapshot.can_write = true;
+                        snapshot.ipc_status =
+                            "Connected to Steam. Changes apply immediately.".into();
+                        return Ok(());
+                    }
+                    Err(e) => Some(format!("Steam IPC unavailable. {e} {EXIT_STEAM}")),
+                }
+            }
+            Ok(State::Running) => Some(format!("Steam is running. {EXIT_STEAM}")),
+            Err(e) => Some(format!("{e} {EXIT_STEAM}")),
+            Ok(State::Closed) => None,
+        };
+        if snapshot.active_user == 0 {
+            snapshot.active_user = offline::account(&self.root)?;
+        }
+        let config = LocalConfig::read(&self.root, snapshot.active_user)
+            .map_err(|e| format!("{e} Sign in, exit Steam fully and refresh."))?;
+        for game in &mut snapshot.games {
+            game.launch_options = config
+                .options(game.app_id)
+                .map_err(|e| format!("{e} Repair localconfig.vdf and refresh."))?
+                .into();
+        }
+        if let Some(message) = reason {
+            return Err(message);
+        }
+        config
+            .check_writable()
+            .map_err(|e| format!("{e} Check file permissions and refresh."))?;
+        snapshot.can_write = true;
+        snapshot.ipc_status =
+            "Steam is closed. Changes will apply the next time Steam starts.".into();
+        Ok(())
+    }
+
+    fn validate_app(&self, app: u32) -> Result<(), String> {
+        if library_folders(&self.root)
+            .iter()
+            .any(|lib| manifest(lib, app).is_some())
+        {
+            Ok(())
+        } else {
+            Err("Game is no longer installed. Refresh the library.".into())
+        }
+    }
+
+    fn validate_user(&self, user: u32) -> Result<(), String> {
+        if user == 0 || offline::account(&self.root)? != user {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    pub fn options(&self, app: u32, user: u32) -> Result<String, String> {
+        self.validate_app(app)?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Ok(State::Linux(session)) = (self.inspect)() {
+            let (_, mut values) = session.read(&self.root, &[app], Some(user))?;
+            return Ok(values.remove(0));
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Ok(State::Live { pid, user: active }) = (self.inspect)() {
+            if user != active {
+                return Err(CHANGED.into());
+            }
+            if let Ok(value) = with_steam_ipc(pid, user, |client| client.get_launch_options(app)) {
+                return Ok(value);
+            }
+        } else {
+            self.validate_user(user)?;
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        self.validate_user(user)?;
+        Ok(LocalConfig::read(&self.root, user)?.options(app)?.into())
+    }
+
+    pub fn save(
+        &self,
+        app: u32,
+        user: u32,
+        value: &str,
+        expected: &str,
+    ) -> Result<SaveResult, String> {
+        static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SAVES
+            .lock()
+            .map_err(|_| "Restart Launch Options before saving.")?;
+        if value.contains('\0') {
+            return Err("Launch options contain a NUL character.".into());
+        }
+        self.validate_app(app)?;
+        let (saved_value, target) = match (self.inspect)()? {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            State::Linux(session) => (
+                session.save(&self.root, app, user, expected, value)?,
+                "in Steam",
+            ),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            State::Live { pid, user: active } => {
+                if active != user {
+                    return Err(CHANGED.into());
+                }
+                let saved = with_steam_ipc(pid, user, |client| {
+                    let current = client.get_launch_options(app)?;
+                    if current != expected {
+                        return Err(STALE.into());
+                    }
+                    if current == value {
+                        return Ok(current);
+                    }
+                    client.set_launch_options(app, value)
+                })?;
+                (saved, "in Steam")
+            }
+            State::Running => return Err(EXIT_STEAM.into()),
+            State::Closed => {
+                self.validate_user(user)?;
+                let config = LocalConfig::read(&self.root, user)?;
+                if config.options(app)? != expected {
+                    return Err(STALE.into());
+                }
+                let saved = if value == expected {
+                    value.to_owned()
+                } else {
+                    config.save(app, value, || {
+                        self.validate_app(app)?;
+                        self.validate_user(user)?;
+                        if !matches!((self.inspect)()?, State::Closed) {
+                            return Err(EXIT_STEAM.into());
+                        }
+                        Ok(())
+                    })?
+                };
+                (saved, "for the next Steam session")
+            }
+        };
+        let action = if saved_value.is_empty() {
+            "Cleared"
+        } else {
+            "Saved"
+        };
+        Ok(SaveResult {
+            app_id: app,
+            saved_value,
+            message: format!("{action} launch options {target}."),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

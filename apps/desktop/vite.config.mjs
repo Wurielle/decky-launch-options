@@ -7,6 +7,17 @@ export default defineConfig({
   root: import.meta.dirname,
   cacheDir: "../../node_modules/.vite/apps/desktop",
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[/\\]react(-dom)?[/\\]/ },
+          ],
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

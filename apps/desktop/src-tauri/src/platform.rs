@@ -1,0 +1,225 @@
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
+
+pub enum State {
+    Closed,
+    Running,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Linux(crate::linux_ipc::Session),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Live {
+        pid: u32,
+        user: u32,
+    },
+}
+
+#[cfg(target_os = "linux")]
+pub fn steam_path() -> Result<PathBuf, String> {
+    #[cfg(target_arch = "x86_64")]
+    if let Ok(State::Linux(session)) = state() {
+        return Ok(session.root);
+    }
+    let home = std::env::home_dir().ok_or("Cannot find your home directory.")?;
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    linux_path(&home, data.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_path(home: &Path, data: Option<&Path>) -> Result<PathBuf, String> {
+    let flatpak = home.join(".var/app/com.valvesoftware.Steam");
+    let mut roots = vec![
+        home.join(".steam/steam"),
+        home.join(".steam/root"),
+        home.join(".local/share/Steam"),
+        home.join(".steam/debian-installation"),
+        flatpak.join(".local/share/Steam"),
+        flatpak.join(".steam/steam"),
+        flatpak.join("data/Steam"),
+    ];
+    if let Some(data) = data.filter(|p| p.is_absolute()) {
+        roots.insert(0, data.join("Steam"));
+    }
+    for path in roots {
+        if path.join("steamapps").is_dir() && path.join("userdata").is_dir() {
+            return path
+                .canonicalize()
+                .map_err(|e| format!("Cannot open Steam folder: {e}"));
+        }
+    }
+    Err("Cannot find Steam. Install Steam and sign in first.".into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn state() -> Result<State, String> {
+    linux_state(Path::new("/proc")).map_err(|e| format!("Cannot check Steam processes: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_state(proc: &Path) -> std::io::Result<State> {
+    use std::{fs, io};
+    let mut running = false;
+    #[cfg(target_arch = "x86_64")]
+    let mut live = None;
+    for entry in fs::read_dir(proc)? {
+        let process = entry?;
+        if process
+            .file_name()
+            .to_string_lossy()
+            .parse::<u32>()
+            .is_err()
+        {
+            continue;
+        }
+        let name = match fs::read(process.path().join("comm")) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound || !process.path().try_exists()? => {
+                continue;
+            } // process exited
+            Err(e) => return Err(e),
+        };
+        let name = name.trim_ascii().to_ascii_lowercase();
+        if matches!(
+            name.as_slice(),
+            b"steam" | b"steam.sh" | b"steamwebhelper" | b"steam-runtime-l"
+        ) {
+            running = true;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if name == b"steam"
+            && let Some(home) = std::env::home_dir()
+            && let Some(session) = crate::linux_ipc::Session::detect(&process.path(), &home)
+        {
+            if live.is_some() {
+                // More than one active installation. Never guess which to change.
+                return Ok(State::Running);
+            }
+            live = Some(session);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(session) = live {
+        return Ok(State::Linux(session));
+    }
+    Ok(if running {
+        State::Running
+    } else {
+        State::Closed
+    })
+}
+
+#[cfg(windows)]
+fn steam_key() -> Result<winreg::RegKey, String> {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Valve\Steam")
+        .map_err(|e| format!("Cannot read Steam registry: {e}"))
+}
+
+#[cfg(windows)]
+pub fn steam_path() -> Result<PathBuf, String> {
+    let root = steam_key()
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("SteamPath").ok())
+        .map(|path| PathBuf::from(path.replace('/', "\\")))
+        .filter(|root| root.is_absolute() && root.is_dir())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Steam"));
+    if !root.is_dir() {
+        return Err("Cannot locate Steam. Install Steam and sign in first.".into());
+    }
+    Ok(root)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn client_dll() -> Result<PathBuf, String> {
+    let root = steam_path()?;
+    let registered = steam_key()?
+        .open_subkey("ActiveProcess")
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("SteamClientDll64").ok())
+        .map(PathBuf::from);
+    // Only load the named client DLL from this installation.
+    if let Some(path) = registered
+        && path.is_absolute()
+        && path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("steamclient64.dll"))
+        && path
+            .parent()
+            .is_some_and(|parent| parent.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+        && path.is_file()
+    {
+        return Ok(path);
+    }
+    Ok(root.join("steamclient64.dll"))
+}
+
+#[cfg(windows)]
+pub fn state() -> Result<State, String> {
+    use std::io;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let active = steam_key()?.open_subkey("ActiveProcess").ok();
+    let pid: u32 = active
+        .as_ref()
+        .and_then(|k| k.get_value("pid").ok())
+        .unwrap_or_default();
+    let mut state = State::Closed;
+    // Inspect processes independently of ActiveProcess: the registry can be
+    // missing during startup, or stale after an unclean exit.
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "Cannot inspect processes: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(handle, &mut entry);
+        while ok != 0 {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|v| *v == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if name.eq_ignore_ascii_case("steam.exe")
+                || name.eq_ignore_ascii_case("steamwebhelper.exe")
+                || entry.th32ProcessID == pid && pid != 0
+            {
+                state = State::Running;
+                #[cfg(target_arch = "x86_64")]
+                if name.eq_ignore_ascii_case("steam.exe")
+                    && entry.th32ProcessID == pid
+                    && let Some(user) = active
+                        .as_ref()
+                        .and_then(|k| k.get_value::<u32, _>("ActiveUser").ok())
+                        .filter(|u| *u != 0)
+                {
+                    CloseHandle(handle);
+                    return Ok(State::Live { pid, user });
+                }
+            }
+            ok = Process32NextW(handle, &mut entry);
+        }
+        let error = io::Error::last_os_error();
+        CloseHandle(handle);
+        if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+            return Err(format!("Cannot inspect processes: {error}"));
+        }
+    }
+    Ok(state)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn steam_path() -> Result<PathBuf, String> {
+    Err("Steam support requires Linux or Windows.".into())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn state() -> Result<State, String> {
+    Err("Steam support requires Linux or Windows.".into())
+}

@@ -656,13 +656,76 @@ repository root, then run these commands from the same directory.
 
 ### Desktop development
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform
-to run or package the native app. From the repository root, run one of these commands.
+The Tauri 2 app in `apps/desktop` adapts the Steam library editor from
+`desktop-launch-options-poc` (commit `2bcd9447`) with a React and Chakra UI frontend.
+Press **Ctrl+F** to search installed games by name or AppID. Select a game and edit its launch options.
+**Save changes** (**Ctrl+S**) replaces the entire string and reads it back to verify the result.
+To remove the options, choose **Clear** and save. Use **Reload** to read the current value again.
 
-- `pnpm exec nx run desktop:tauri-dev` opens the desktop app and starts Vite on port 1420.
-- `pnpm exec nx run desktop:tauri-build` builds the native app and installers under `apps/desktop/src-tauri/target/release/`.
-- `pnpm exec nx dev desktop` starts the frontend alone at `http://localhost:1420`.
-- `pnpm exec nx build desktop` builds just the frontend into `apps/desktop/dist/`.
+**Windows x64 and Linux x86-64** support live edits while Steam is running and signed in.
+Changes apply immediately, though Steam's Properties window may display a cached value.
+The app checks the account and previous options before saving through Steam. The private IPC
+interfaces in `steamclient64.dll` and `linux64/steamclient.so` can change with Steam updates.
+
+On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
+For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
+to run inside the matching Steam instance. The host needs the `flatpak` command and an executable
+per-app cache directory. No persistent permission overrides are required.
+
+If the status shows **Read-only**, verify that you're signed in to a single Steam client and choose
+**Refresh library**. If IPC remains unavailable, fully exit Steam and refresh again to edit offline.
+Closing Steam's window or switching to Offline Mode can leave the client running.
+
+On either platform, offline saves update `userdata/<account-id>/config/localconfig.vdf` and keep the previous
+version alongside it as `localconfig.vdf.bak`. If the app cannot identify one account, it blocks the save.
+Sign in to the intended account, exit Steam fully and refresh the library.
+
+#### Run the app
+
+Install Node.js 24, pnpm 10.34.4, stable Rust via rustup and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
+
+- **Windows x64** requires the MSVC Rust toolchain, Visual Studio Build Tools with **Desktop development with C++**,
+  the Windows SDK and the Microsoft Edge WebView2 Runtime.
+- **Linux** requires WebKitGTK 4.1 and the native build dependencies. On Ubuntu 24.04, run
+
+  ```sh
+  sudo apt-get update
+  sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev \
+    libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+  ```
+
+From the repository root in PowerShell or a Linux shell, run
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec nx run desktop:tauri-dev
+```
+
+The native app starts Vite on port 1420. Use `pnpm exec nx dev desktop` for a browser preview at
+`http://localhost:1420`. Steam access requires the native app.
+
+#### Test and build
+
+Run the [desktop CI](.github/workflows/desktop.yml) checks from the same directory on either platform.
+The tests use fixtures and the build does not open the app. No Steam installation or account is required.
+
+```sh
+pnpm exec nx test desktop
+pnpm exec nx run desktop:tauri-build --args="--debug --no-bundle -- --locked"
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+```
+
+The Tauri build runs `tsc --noEmit` and Vite before compiling the native executable into
+`apps/desktop/src-tauri/target/debug/`. Use `pnpm exec nx build desktop` to check and build only the frontend
+into `apps/desktop/dist/`. To build release installers locally, run `pnpm exec nx run desktop:tauri-build`.
+CI skips packaging and publishing. The Windows build and tests need a Windows runner. On Linux x86-64,
+the tests compile a mock Steam library with `cc` to exercise live saves and clears. To check discovery
+and reads against a running, signed-in native or Flatpak Steam client, run this optional test locally.
+
+```sh
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml live_linux_read -- --ignored
+```
 
 ### Steam Deck deployment
 
