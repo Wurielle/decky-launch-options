@@ -11,7 +11,7 @@ const { presetQueryOptions } = await import(
 const { bindPresetToApp, prepareRecipeImport, applyPreset } = await import(
   await sourceModule("src/teams/app-presets/model.ts")
 )
-const { launchOptionFactory } = await import("../src/shared.ts")
+const { launchOptionFactory } = await import("../src/core/shared.ts")
 const store = {
   url: "https://example.test/store.json",
   store: {
@@ -183,7 +183,7 @@ test("empty game and global results stay cached while fresh", async () => {
   }
 })
 
-test("preset files download concurrently within the shared four-request limit and retain directory order", async () => {
+test("preset files download concurrently, reserving one of four slots for catalogs, and retain directory order", async () => {
   let active = 0,
     peak = 0
   const ids = Array.from({ length: 7 }, (_, i) => `preset-${i}`)
@@ -200,7 +200,7 @@ test("preset files download concurrently within the shared four-request limit an
     return response({ ...definition, id })
   })
   const result = await options.queryFn({ signal: new AbortController().signal })
-  assert.equal(peak, 4)
+  assert.equal(peak, 3)
   assert.deepEqual(
     result.presets.map((preset) => preset.id),
     ids,

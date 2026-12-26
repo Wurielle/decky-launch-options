@@ -30,7 +30,10 @@ export const defaultRecipeStore: SavedStore = {
   },
 }
 
-type StoreStorage = Pick<Storage, "getItem" | "setItem">
+export interface StoreStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
 
 export function parseStore(value: unknown): GithubStore {
   const data = value as Partial<GithubStore> | null
@@ -59,7 +62,7 @@ export function parseStore(value: unknown): GithubStore {
   }
 }
 
-export function getStores(storage: StoreStorage = localStorage): SavedStore[] {
+export function getStores(storage: StoreStorage): SavedStore[] {
   const saved: SavedStore[] = JSON.parse(
     storage.getItem(recipeStoresStorageKey) ?? "[]",
   )
@@ -84,7 +87,7 @@ export function getStores(storage: StoreStorage = localStorage): SavedStore[] {
 export function saveStore(
   url: string,
   store: GithubStore,
-  storage: StoreStorage = localStorage,
+  storage: StoreStorage,
 ) {
   const saved = getStores(storage)
   const stores = saved.filter((item) => item.url !== url)
@@ -92,7 +95,7 @@ export function saveStore(
   storage.setItem(recipeStoresStorageKey, JSON.stringify(stores))
 }
 
-export function deleteStore(url: string, storage: StoreStorage = localStorage) {
+export function deleteStore(url: string, storage: StoreStorage) {
   const stores = getStores(storage).filter((item) => item.url !== url)
   if (url === defaultRecipeStore.url)
     storage.setItem(defaultStoreRemovedStorageKey, "true")
@@ -103,7 +106,7 @@ export function deleteStore(url: string, storage: StoreStorage = localStorage) {
 export function updateStore(
   url: string,
   store: GithubStore,
-  storage: StoreStorage = localStorage,
+  storage: StoreStorage,
 ) {
   const stores = getStores(storage).map((item) =>
     item.url === url ? { ...item, store } : item,
@@ -115,7 +118,7 @@ export function updateStore(
 export function moveStore(
   url: string,
   direction: -1 | 1,
-  storage: StoreStorage = localStorage,
+  storage: StoreStorage,
 ) {
   const stores = getStores(storage)
   const index = stores.findIndex((item) => item.url === url)

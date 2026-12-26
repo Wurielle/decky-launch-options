@@ -1,7 +1,8 @@
-import { launchOptionFactory, profileFactory } from "../../shared"
+import { isEqual } from "es-toolkit"
+import { launchOptionFactory, profileFactory } from "../../core/shared"
 import { parseRecipes } from "../recipe-store/recipes"
-import type { LaunchOption, Recipe, Settings } from "../../shared"
-import { getLaunchOptionState } from "../../utils/settings"
+import type { LaunchOption, Recipe, Settings } from "../../core/shared"
+import { getLaunchOptionState, ownValue } from "../../core/utils/settings"
 import type { SavedStore } from "../recipe-store/store"
 
 export interface PresetReference {
@@ -231,17 +232,21 @@ export function resolvePreset(
 export function isPresetSelected(
   preset: AppPreset,
   settings: Settings,
+  profileKey = preset.appid,
 ): boolean {
   const { selected, missing } = resolvePreset(preset, settings)
   return (
     !missing.length &&
     selected.every((option) =>
-      getLaunchOptionState(settings, preset.appid, option.id),
+      getLaunchOptionState(settings, profileKey, option.id),
     )
   )
 }
 
-export function getGlobalPreference(settings: Settings, option: LaunchOption) {
+export function getGlobalPreference(
+  settings: Settings,
+  option: Pick<LaunchOption, "id" | "valueId">,
+) {
   const existing = settings.launchOptions.find((item) => item.id === option.id)
   return settings.launchOptions.find(
     (item) =>
@@ -253,29 +258,63 @@ export function getGlobalPreference(settings: Settings, option: LaunchOption) {
   )
 }
 
+// A protected preview can display an existing definition in place of the
+// catalog entry. Keep the original Value ID for protection checks even when
+// that substitution changed the dropdown shown in the preview.
+export function reviewPresetRecipe(
+  options: Recipe["launchOptions"],
+  settings: Settings,
+) {
+  const targets = (options ?? []).map(({ id = "", valueId = "" }) => ({
+    id,
+    valueId,
+  }))
+  const resolve = (current: Settings) =>
+    targets.map((target) => ({
+      existing: current.launchOptions.find((item) => item.id === target.id),
+      global: getGlobalPreference(current, target),
+    }))
+  const reviewed = resolve(settings)
+  const protectedIds = new Set(
+    targets.filter((_, index) => reviewed[index].global).map(({ id }) => id),
+  )
+  let stale = false
+  return (current: Settings) => {
+    if (stale || !isEqual(resolve(current), reviewed)) {
+      stale = true
+      throw new Error(
+        "Launch options changed. Close and reopen the recipe to review it again.",
+      )
+    }
+    return protectedIds
+  }
+}
+
 export function applyPreset(
   settings: Settings,
   preset: AppPreset,
   previews: LaunchOption[] = [],
+  profileKey = preset.appid,
+  reviewed?: ReturnType<typeof resolvePreset>,
 ) {
-  const { selected, missing, protectedOptions } = resolvePreset(
-    preset,
-    settings,
-    previews,
-  )
+  const current = resolvePreset(preset, settings, previews)
+  // A rollback can restore a missing choice, lift global protection, or
+  // replace a command under the same ID. Require review before any mutation.
+  if (reviewed && !isEqual(current, reviewed))
+    throw new Error("Launch options changed. Review the preset again.")
+  const { selected, missing, protectedOptions } = current
   const skipped: PresetSkip[] = [
     ...missing,
     ...protectedOptions
       .filter(
-        ({ option }) =>
-          !getLaunchOptionState(settings, preset.appid, option.id),
+        ({ option }) => !getLaunchOptionState(settings, profileKey, option.id),
       )
       .map(({ reference }) => ({
         ...reference,
         reason: "global-preference" as const,
       })),
   ]
-  const profile = profileFactory(settings.profiles[preset.appid])
+  const profile = profileFactory(ownValue(settings.profiles, profileKey))
   profile.state = { ...profile.state }
   let changed = false
   for (const option of selected) {
@@ -290,9 +329,10 @@ export function applyPreset(
         if (sibling.valueId === option.valueId) delete profile.state[sibling.id]
       }
     }
-    profile.state[option.id] = true
+    profile.state = { ...profile.state, [option.id]: true }
   }
-  if (changed) settings.profiles[preset.appid] = profile
+  if (changed)
+    settings.profiles = { ...settings.profiles, [profileKey]: profile }
   return {
     selected: selected.filter(
       (option) => !getGlobalPreference(settings, option),

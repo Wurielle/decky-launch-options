@@ -1,4 +1,4 @@
-import type { Recipe } from "../../shared"
+import type { Recipe } from "../../core/shared"
 import type { GithubStore } from "./store"
 
 export function getRecipesUrl(store: GithubStore): string {

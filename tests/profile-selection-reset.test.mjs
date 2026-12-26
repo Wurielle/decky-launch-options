@@ -1,14 +1,105 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { produce } from "immer"
-import { sourceModule } from "./source-module.mjs"
+import { dataURL, sourceModule } from "./source-module.mjs"
+import { setup, profileKey, appId } from "./core-fixture.mjs"
+import { startMachine, settle } from "./machine-fixture.mjs"
+import {
+  appLaunchOptionsMachine,
+  connect,
+} from "../src/core/machines/app-launch-options.ts"
 
-const utils = await sourceModule("src/utils/settings.ts")
+const utils = await sourceModule("src/core/utils/settings.ts")
 const { createProfileActions } = await import(
-  await sourceModule("src/settings/profile-actions.ts", { "../utils": utils })
+  await sourceModule("src/core/settings/profile-actions.ts", {
+    "../utils": utils,
+  })
 )
 const { getLaunchOptionState } = await import(utils)
-const { launchOptionFactory, profileFactory } = await import("../src/shared.ts")
+const { launchOptionFactory, profileFactory } =
+  await import("../src/core/shared.ts")
+
+test("preset Off commands count and sort as active only after explicit selection", async (t) => {
+  const { LaunchOptionList } = await import(
+    await sourceModule(
+      "src/teams/launch-options/components/launch-option-list.tsx",
+      {
+        "react/jsx-runtime": dataURL(
+          "export const jsx=(type,props)=>({type,props}),jsxs=jsx,Fragment='Fragment'",
+        ),
+        "@decky/ui": dataURL(
+          "export const Dropdown='Dropdown',Field='Field',Toggle='Toggle'",
+        ),
+        "../../../components/launch-option-focus": dataURL(
+          "export const LaunchOptionControls='Controls',LaunchOptionControl='Control'",
+        ),
+        "../../../components/launch-option-action-button": dataURL(
+          "export const LaunchOptionActionButton='Actions'",
+        ),
+      },
+    )
+  )
+  const fixture = setup(t)
+  const { settings, platform, preferences } = fixture
+  platform.data.launchOptions = [
+    { id: "ordinary", name: "Z", off: "--ordinary" },
+    {
+      id: "preset",
+      name: "A",
+      on: "--on",
+      off: "--off",
+      requireExplicitSelection: true,
+    },
+  ]
+  platform.data.profiles = { other: { state: { preset: false } } }
+  await settings.load()
+  preferences.setState((draft) => {
+    draft.launchOptionSort = "local-active"
+  })
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  const active = (key) =>
+    settings.actions.getAppActiveLocalLaunchOptions(key).map((item) => item.id)
+  const check = (selected) => {
+    assert.equal(api().tabCounts.local, selected ? 2 : 1)
+    assert.deepEqual(
+      active(profileKey),
+      selected ? ["ordinary", "preset"] : ["ordinary"],
+    )
+    assert.equal(
+      api().localItems[0].launchOption.id,
+      selected ? "preset" : "ordinary",
+    )
+    assert.deepEqual(active("other"), ["ordinary", "preset"])
+    const view = api()
+    const offHighlighted = (id) => {
+      const row = view.localItems.find((item) => item.launchOption.id === id)
+      const [field] = LaunchOptionList({ api: view, items: [row] })
+      const spans = field.props.description.props.children.props.children
+      const off = spans.find((span) => span?.props?.children?.[0] === "OFF: ")
+      assert.ok(off)
+      return !!off.props.style.color
+    }
+    assert.equal(offHighlighted("ordinary"), true)
+    assert.equal(
+      offHighlighted("preset"),
+      settings.persisted().profiles[profileKey]?.state.preset === false,
+    )
+  }
+  check(false)
+  for (const value of [true, false]) {
+    api().toggleOption("preset", value)
+    await settle()
+    assert.equal(settings.persisted().profiles[profileKey].state.preset, value)
+    check(true)
+  }
+  api().resetSelection()
+  await settle()
+  check(false)
+})
 
 test("resetting an app restores inherited selections without changing its settings or another app", () => {
   const settings = {
@@ -40,9 +131,12 @@ test("resetting an app restores inherited selections without changing its settin
     environmentVariableMerges: [],
   }
   let saved
-  createProfileActions(settings, (update) => {
-    saved = produce(settings, update)
-  }).resetAppLaunchOptionSelection("42")
+  createProfileActions(
+    () => settings,
+    (update) => {
+      saved = produce(settings, update)
+    },
+  ).resetAppLaunchOptionSelection("42")
 
   assert.deepEqual(saved.profiles["42"].state, {})
   for (const [id, active] of Object.entries({
@@ -65,8 +159,11 @@ test("resetting an app restores inherited selections without changing its settin
   )
   assert.equal(getLaunchOptionState(settings, "42", "local"), true)
 
-  createProfileActions(saved, (update) => {
-    saved = produce(saved, update)
-  }).resetAppLaunchOptionSelection("unknown")
+  createProfileActions(
+    () => saved,
+    (update) => {
+      saved = produce(saved, update)
+    },
+  ).resetAppLaunchOptionSelection("unknown")
   assert.equal(saved.profiles.unknown, undefined)
 })

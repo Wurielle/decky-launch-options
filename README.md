@@ -78,9 +78,9 @@ recipe import dialog. Review and accept each recipe before it is saved. Cancelli
 import leaves the preset dialog open: **Apply available options** selects only the
 available subset and explicitly lists skipped references. The green check appears only
 when **all** referenced options are effectively selected, including inherited globals
-and manually selected choices; there is no stored “applied” flag. Older imports without
-store provenance require a reviewed import from the originating store and are not
-matched by name or by an unscoped ID.
+and manually selected choices. The plugin checks your current selections each time.
+Presets reuse installed options by stable launch-option ID across recipe stores,
+including older imports without store metadata. A matching name alone is insufficient.
 
 Store authors can publish one JSON file per preset at
 `presets/steam/<app-id>/<preset-id>.json`:
@@ -99,10 +99,11 @@ Store authors can publish one JSON file per preset at
 ```
 
 The ID must match the filename. References use stable recipe IDs and individual
-launch-option IDs, **not** the shared dropdown `valueId`. Presets contain references,
-not commands or store URLs. References resolve only against their originating store's
-repository and branch; colliding IDs from other stores do not satisfy them. Duplicate
-references, ambiguous IDs, malformed files, and conflicting dropdown choices are rejected.
+launch-option IDs. Each dropdown value has its own ID, separate from the shared
+`valueId`. Presets contain references only. If an option is missing, the plugin
+looks up the referenced recipe in the preset store's repository and branch and
+offers it for review before import. Duplicate references, ambiguous IDs, malformed
+files, and conflicting dropdown choices are rejected.
 
 `author` is required and contains a GitHub username without an `@` prefix or profile
 URL. It appears in the list and review dialog. Optional `notes` are an array of plain
@@ -114,8 +115,11 @@ current app. Matching preset IDs in the two directories remain separate entries.
 
 Discovery uses GitHub's Contents API, caches by store configuration and app ID for five
 minutes, and limits preset/catalog requests to four in flight. **Refresh presets**
-bypasses the cache. A missing app directory is an empty result; other store errors are
-shown without hiding successful stores. No GitHub login or bundled token is required.
+bypasses the cache. A missing app directory counts as an empty result. The list
+shows each store and its discovery errors only when that store has at least one
+visible preset. Cached presets remain available after a failed refresh. If
+discovery fails and no presets are available, the list shows “No presets found
+for this app.” No GitHub login or bundled token is required.
 GitHub's unauthenticated rate limit is shared by IP, so rate-limit errors may require
 waiting before retrying. Preset export, sharing, and submission are not included.
 
@@ -523,8 +527,20 @@ type AppLaunchOptionsResult =
         // launch options currently active for this app
         launchOptions: LaunchOption[]
     }
-    | { ok: false, error: string }
+    | { ok: false, error: string, settingsSaved?: false }
+    | {
+        ok: false
+        error: string
+        settingsSaved: true
+        appid: number
+        managed: null
+        launchOptions: LaunchOption[]
+    }
 ```
+
+Results reflect saved settings. If Set saves the selection but cannot confirm the Steam command, the result includes
+`settingsSaved: true` and `managed: null`. The selection may already affect launches. Read the app again to check
+Steam's status before retrying.
 
 To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
 `dlo-get-launch-options` with `onResult`:
@@ -552,7 +568,8 @@ type LaunchOptionsResult =
 * After saving, Decky Launch Options puts its command in the app's Steam launch options, as opening the app's page
   does. If the user turned off automatic management for that app or that kind of app, the Steam launch options are left
   alone and `managed` tells you whether the change will take effect.
-* Requests are handled one at a time, in the order they were dispatched.
+* Requests for the same app run in dispatch order. Reads for other apps and `dlo-get-launch-options` return
+  confirmed settings without waiting for pending edits.
 * Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
   itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
   `dlo-get-launch-options` returns every configured option's `on` and `off` commands, so you can find an equivalent
@@ -682,6 +699,8 @@ offer the best experience
 to play games on regardless of your GPU.
 
 ## Development
+
+Run `pnpm test` for the regression suite or `pnpm test:e2e` for the Portal, Hollow Knight and Google Chrome scenarios. See the [test guide](tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
 
 This project uses [just](https://github.com/casey/just) as an IDE-agnostic task runner.
 

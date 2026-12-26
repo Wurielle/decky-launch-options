@@ -1,0 +1,308 @@
+import type { WritableDraft } from "immer"
+import { v4 as uuid } from "uuid"
+import {
+  defaultEnvironmentVariableMerges,
+  environmentVariableMergeFactory,
+  type LaunchOption,
+  profileFactory,
+  type Settings,
+  type StoredSettings,
+} from "../shared.ts"
+
+// Adapter keys and imported IDs are opaque, including Object.prototype names.
+export function ownValue<T>(
+  record: Record<string, T> | undefined,
+  key: string,
+) {
+  return record && Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined
+}
+
+export function getOrCreateProfile(
+  draft: WritableDraft<Settings>,
+  key: string,
+) {
+  const existing = ownValue(draft.profiles, key)
+  if (existing) return existing
+  const profile = profileFactory()
+  // Computed properties define own data even for "__proto__". Assignment
+  // through an Immer draft would invoke the inherited setter for that key.
+  draft.profiles = { ...draft.profiles, [key]: profile }
+  return profile
+}
+
+// Never stringify an invalid ID into the same route as a real string ID.
+// Retain the first valid occurrence and give every damaged row its own ID.
+function repairStoredIds<T extends { id: string }>(
+  items: T[],
+  migrated?: Map<string, string | null>,
+) {
+  const reserved = new Set(items.map((item) => item.id))
+  const seen = new Set<string>()
+  return items.map((item) => {
+    const id = item.id
+    if (typeof id === "string" && id && !seen.has(id)) {
+      seen.add(id)
+      return item
+    }
+    let replacement = uuid()
+    while (reserved.has(replacement)) replacement = uuid()
+    reserved.add(replacement)
+    // Older imports accepted numbers and booleans. JSON profile keys are
+    // strings, so a genuine string ID has first claim regardless of row order.
+    if (
+      migrated &&
+      (typeof id === "number" || typeof id === "boolean") &&
+      !reserved.has(String(id))
+    ) {
+      const key = String(id)
+      // Multiple damaged rows are repairable unless a saved choice needs
+      // that key. Never guess which command the user meant to select.
+      migrated.set(key, migrated.has(key) ? null : replacement)
+    }
+    return { ...item, id: replacement }
+  })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+// Older profiles can omit fields. Reject malformed entries before a read
+// can replace a usable recovery snapshot or become editable.
+function validProfile(profile: unknown) {
+  if (!isRecord(profile)) return false
+  const {
+    state,
+    originalLaunchOptions,
+    overrideCommand,
+    overrideCommandEnabled,
+    disableAutoManageLaunchOptions,
+  } = profile
+  return (
+    (state === undefined ||
+      (isRecord(state) &&
+        Object.values(state).every((value) => typeof value === "boolean"))) &&
+    (originalLaunchOptions === undefined ||
+      typeof originalLaunchOptions === "string") &&
+    (overrideCommand === undefined || typeof overrideCommand === "string") &&
+    (overrideCommandEnabled === undefined ||
+      typeof overrideCommandEnabled === "boolean") &&
+    (disableAutoManageLaunchOptions === undefined ||
+      typeof disableAutoManageLaunchOptions === "boolean")
+  )
+}
+
+export function normalizeSettings(
+  nextSettings?: StoredSettings | null,
+): Settings {
+  const environmentVariableMerges =
+    nextSettings?.environmentVariableMerges ??
+    nextSettings?.envVariableMerges ??
+    defaultEnvironmentVariableMerges
+
+  if (
+    (nextSettings != null && !isRecord(nextSettings)) ||
+    (nextSettings?.profiles != null &&
+      (!isRecord(nextSettings.profiles) ||
+        !Object.values(nextSettings.profiles).every(validProfile))) ||
+    !Array.isArray(nextSettings?.launchOptions ?? []) ||
+    !Array.isArray(environmentVariableMerges)
+  )
+    throw new Error(
+      "Invalid settings file. Check the restored library before editing.",
+    )
+
+  const migrated = new Map<string, string | null>()
+  const launchOptions = repairStoredIds(
+    nextSettings?.launchOptions ?? [],
+    migrated,
+  )
+  const profiles = { ...nextSettings?.profiles }
+  if (migrated.size) {
+    for (const [key, profile] of Object.entries(profiles)) {
+      const state = { ...profile.state }
+      for (const [oldId, id] of migrated) {
+        const value = ownValue(state, oldId)
+        if (value === undefined) continue
+        if (id === null)
+          throw new Error(
+            `Invalid settings file. Multiple launch options share saved ID "${oldId}".`,
+          )
+        state[id] = value
+        delete state[oldId]
+      }
+      profiles[key] = { ...profile, state }
+    }
+  }
+  return {
+    profiles,
+    launchOptions: launchOptions.map((item) => ({
+      ...item,
+      name: item.name ?? "",
+      on: item.on ?? "",
+      off: item.off ?? "",
+      enableGlobally: !!item.enableGlobally,
+      group: typeof item.group === "string" ? item.group : "",
+      valueId: item.valueId || "",
+      valueName: item.valueName || "",
+      fallbackValue: !!item.fallbackValue,
+      priority: item.priority || 0,
+    })),
+    environmentVariableMerges: repairStoredIds(environmentVariableMerges).map(
+      (item) => environmentVariableMergeFactory(item),
+    ),
+  }
+}
+
+// A row represents either a single toggle or the entire dropdown. Resolve
+// against the full library, including values displayed on another tab.
+export function launchOptionTargets(options: LaunchOption[], id: string) {
+  const option = options.find((item) => item.id === id)
+  if (!option) return []
+  return option.valueId
+    ? options.filter((item) => item.valueId === option.valueId)
+    : [option]
+}
+
+/**
+ * Clear per-app profile state for the given launch option IDs across all profiles.
+ * This ensures that when a launch option (or valueId group) is promoted to global,
+ * no stale per-app state overrides the global default.
+ */
+export function clearProfileState(
+  draft: WritableDraft<Settings>,
+  ids: string[],
+) {
+  for (const profile of Object.values(draft.profiles)) {
+    for (const id of ids) {
+      if (ownValue(profile.state, id) !== undefined) delete profile.state[id]
+    }
+  }
+}
+
+export function canBeFallback(item: LaunchOption) {
+  return !!item.valueId && !item.requireExplicitSelection
+}
+
+export function normalizeFallbackValues(draft: WritableDraft<Settings>) {
+  const groups = new Map<string, LaunchOption[]>()
+  draft.launchOptions.forEach((item) => {
+    if (!canBeFallback(item)) {
+      item.fallbackValue = false
+      return
+    }
+    const siblings = groups.get(item.valueId) || []
+    siblings.push(item)
+    groups.set(item.valueId, siblings)
+  })
+
+  groups.forEach((siblings) => {
+    let hasFallbackValue = false
+    siblings.forEach((item) => {
+      if (!item.fallbackValue) return
+      if (hasFallbackValue) {
+        item.fallbackValue = false
+        return
+      }
+      hasFallbackValue = true
+    })
+  })
+}
+
+export function getCopyLabel(label: string, existingLabels: Iterable<string>) {
+  const baseLabel = label || "Unnamed"
+  const labels = new Set(existingLabels)
+  let nextLabel = `${baseLabel} (Copy)`
+  let index = 2
+
+  while (labels.has(nextLabel)) {
+    nextLabel = `${baseLabel} (Copy ${index})`
+    index++
+  }
+
+  return nextLabel
+}
+
+export function getCopyValueId(
+  valueId: string,
+  existingValueIds: Iterable<string>,
+) {
+  const baseValueId =
+    valueId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "unnamed"
+  const valueIds = new Set(existingValueIds)
+  let nextValueId = ""
+
+  do {
+    const suffix = uuid().replace(/-/g, "").slice(0, 4)
+    nextValueId = `${baseValueId}-copy-${suffix}`
+  } while (valueIds.has(nextValueId))
+
+  return nextValueId
+}
+
+export function getSelectedValueIdLaunchOptionId(
+  settings: Settings,
+  appid: string,
+  valueId: string,
+): string | null {
+  const siblings = settings.launchOptions.filter(
+    (item) => item.valueId === valueId,
+  )
+  if (siblings.length === 0) return null
+
+  const appProfile = ownValue(settings.profiles, appid)
+
+  // Explicit user choice wins.
+  const explicitlyEnabled = siblings.find(
+    (item) => ownValue(appProfile?.state, item.id) === true,
+  )
+  if (explicitlyEnabled) return explicitlyEnabled.id
+
+  // Any explicit state on this group without a true means user selected Disabled.
+  const hasExplicitState = siblings.some(
+    (item) => ownValue(appProfile?.state, item.id) !== undefined,
+  )
+  if (hasExplicitState) return null
+
+  // Global fallback for valueId groups: the globally-enabled option, if any.
+  const globallyEnabled = siblings.find((item) => item.enableGlobally)
+  if (globallyEnabled) return globallyEnabled.id
+
+  // Preset imports must stay inert until explicitly selected; ordinary controls
+  // retain their existing fallback/first-sibling behavior.
+  const implicit = siblings.filter(canBeFallback)
+  const fallback = implicit.find((item) => item.fallbackValue)
+  return fallback?.id || implicit[0]?.id || null
+}
+
+export function getLaunchOptionState(
+  settings: Settings,
+  appid: string,
+  launchOptionId: string,
+): boolean {
+  const launchOption = settings.launchOptions.find(
+    (item) => item.id === launchOptionId,
+  )
+  if (!launchOption) return false
+
+  if (launchOption.valueId) {
+    return (
+      getSelectedValueIdLaunchOptionId(
+        settings,
+        appid,
+        launchOption.valueId,
+      ) === launchOptionId
+    )
+  }
+
+  const appProfile = ownValue(settings.profiles, appid)
+  return (
+    ownValue(appProfile?.state, launchOptionId) ?? !!launchOption.enableGlobally
+  )
+}

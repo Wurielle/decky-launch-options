@@ -1,9 +1,11 @@
+import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { parseRecipes } from "../src/teams/recipe-store/recipes.ts"
 import { sourceModule } from "./source-module.mjs"
-import { launchOptionFactory } from "../src/shared.ts"
+import { launchOptionFactory } from "../src/core/shared.ts"
+import { setup } from "./core-fixture.mjs"
 
 const store = {
   url: "https://example.test/store.json",
@@ -24,10 +26,144 @@ const presetData = {
 const model = () =>
   sourceModule("src/teams/app-presets/model.ts").then((url) => import(url))
 
+test("recovery rechecks the reviewed global sibling before replaying a preset recipe", async (t) => {
+  const { createPresetActions } = await import(
+    await sourceModule("src/teams/app-presets/actions.ts")
+  )
+  const { prepareRecipeImport, reviewPresetRecipe } = await model()
+  const { settings, platform, store: adapter, events } = setup(t)
+  platform.data.launchOptions = [
+    { id: "a", on: "--original" },
+    { id: "other", valueId: "quality", on: "--other" },
+  ]
+  const original = await settings.load()
+  const gate = Promise.withResolvers()
+  const save = platform.saveSettings
+  platform.saveSettings = () => {
+    platform.saveSettings = save
+    return gate.promise
+  }
+  const predecessor = assert.rejects(
+    settings.update((draft) => {
+      draft.launchOptions[1].enableGlobally = true
+    }),
+    /edit failed/,
+  )
+  const recipe = {
+    id: "renderer",
+    name: "Renderer",
+    launchOptions: [
+      { id: "a", valueId: "quality", on: "--catalog" },
+      { id: "b", on: "--new" },
+    ],
+  }
+  const validate = reviewPresetRecipe(
+    recipe.launchOptions,
+    settings.store.state,
+  )
+  const options = prepareRecipeImport(
+    recipe,
+    store,
+    settings.store.state,
+  ).launchOptions.map(launchOptionFactory)
+  assert.equal(options[0].on, "--original")
+  assert.equal(options[0].valueId, "")
+  const { savePresetRecipe } = createPresetActions(settings.update, adapter)
+  const pending = assert.rejects(
+    savePresetRecipe(options, [], validate),
+    /reopen the recipe/,
+  )
+  assert.ok(settings.store.state.launchOptions.some((item) => item.id === "b"))
+  const direct = assert.rejects(
+    savePresetRecipe(
+      [launchOptionFactory({ id: "other", on: "--foreign" })],
+      [],
+    ),
+    /reopen the recipe/,
+  )
+  gate.reject(new Error("edit failed"))
+  await Promise.all([predecessor, pending, direct])
+  assert.deepEqual(settings.persisted(), original)
+  assert.deepEqual(settings.store.state, original)
+  await assert.rejects(
+    savePresetRecipe(options, [], validate),
+    /reopen the recipe/,
+  )
+  assert.deepEqual(events, [])
+})
+
+for (const change of ["missing", "protected", "command"]) {
+  test(`preset replay rejects a changed ${change} choice and allows fresh review`, async (t) => {
+    const { createPresetActions } = await import(
+      await sourceModule("src/teams/app-presets/actions.ts")
+    )
+    const { parsePreset, resolvePreset } = await model()
+    const preset = parsePreset(
+      {
+        ...presetData,
+        launchOptions: [
+          ...presetData.launchOptions,
+          { recipeId: "renderer", launchOptionId: "b" },
+        ],
+      },
+      "handheld.json",
+      store,
+      "42",
+    )
+    const { settings, platform, store: adapter, events } = setup(t)
+    const key = adapter.toProfileKey("42")
+    platform.data.launchOptions = [
+      { id: "install", on: "--install" },
+      { id: "b", valueId: "quality", on: "--b" },
+      { id: "c", valueId: "quality", on: "--c" },
+    ]
+    platform.data.profiles = { [key]: { state: { c: true } } }
+    const original = await settings.load()
+    const actions = createPresetActions(settings.update, adapter)
+    const gate = Promise.withResolvers()
+    const save = platform.saveSettings
+    platform.saveSettings = () => {
+      platform.saveSettings = save
+      return gate.promise
+    }
+    const predecessor = assert.rejects(
+      settings.update((draft) => {
+        if (change === "missing") draft.launchOptions.splice(1, 1)
+        if (change === "protected") draft.launchOptions[2].enableGlobally = true
+        if (change === "command") draft.launchOptions[1].on = "--preview"
+      }),
+      /edit failed/,
+    )
+    const review = resolvePreset(preset, settings.store.state)
+    const pending = assert.rejects(actions.applyAppPreset(preset), /review/i)
+    if (change !== "command")
+      assert.deepEqual(settings.store.state.profiles[key].state, {
+        c: true,
+        install: true,
+      })
+    gate.reject(Error("edit failed"))
+    await Promise.all([predecessor, pending])
+    assert.deepEqual(settings.persisted(), original)
+    // A previously rendered Apply button must also fail after the rollback.
+    await assert.rejects(actions.applyAppPreset(preset, [], review), /review/i)
+    assert.deepEqual(events, [])
+    const current = resolvePreset(preset, settings.store.state)
+    const result = await actions.applyAppPreset(preset, [], current)
+    assert.equal(result.selected, 2)
+    assert.deepEqual(platform.data.profiles[key].state, {
+      install: true,
+      b: true,
+    })
+  })
+}
+
 test("preset author and optional notes survive parsing while malformed metadata is rejected", async () => {
   const { parsePreset } = await model()
   const fixture = JSON.parse(
-    await readFile(new URL("./fixtures/app-presets/fsr4.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("./fixtures/app-presets/fsr4.json", import.meta.url),
+      "utf8",
+    ),
   )
   const published = parsePreset(fixture, "fsr4.json", store, "42", "*")
   assert.equal(published.author, "Wurielle")
@@ -207,6 +343,25 @@ test("a preset reuses matching imported IDs across stores and applies atomically
   assert.deepEqual(settings.launchOptions, before.launchOptions)
   assert.equal(settings.profiles[42].state.unrelated, true)
   assert.equal(settings.profiles[42].originalLaunchOptions, "original")
+})
+
+test("a legacy option without store metadata satisfies a preset by stable ID alone", async () => {
+  const { parsePreset, resolvePreset } = await model()
+  const preset = parsePreset(presetData, "handheld.json", store, "42")
+  const legacy = launchOptionFactory({ id: "install", name: "Legacy option" })
+  const settings = {
+    launchOptions: [legacy],
+    profiles: {},
+    environmentVariableMerges: [],
+  }
+  assert.deepEqual(resolvePreset(preset, settings).selected, [legacy])
+  settings.launchOptions = [
+    launchOptionFactory({ id: "other", name: "Legacy option" }),
+  ]
+  assert.deepEqual(
+    resolvePreset(preset, settings).missing,
+    preset.launchOptions,
+  )
 })
 
 test("malformed and duplicate preset references are rejected before any settings write", async () => {
@@ -464,9 +619,6 @@ test("discovery bounds requests across stores, preserves good files, and disting
 })
 
 test("reviewed preset imports persist recipe options before one atomic per-app save, without changing global choices", async () => {
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await model()
   let settings = {
     profiles: {
@@ -476,7 +628,7 @@ test("reviewed preset imports persist recipe options before one atomic per-app s
     environmentVariableMerges: [],
   }
   const writes = []
-  const actions = createPresetActions(
+  const actions = presetActions(
     () => settings,
     async (next) => {
       settings = next
@@ -513,7 +665,7 @@ test("reviewed preset imports persist recipe options before one atomic per-app s
     state: { untouched: true },
     originalLaunchOptions: "other",
   })
-  const failing = createPresetActions(
+  const failing = presetActions(
     () => settings,
     async () => {
       throw new Error("Disk full")
@@ -612,7 +764,7 @@ test("real query caching avoids repeated requests, refreshes explicitly, and iso
 test("user copies of imported controls do not impersonate their recipe provenance", async () => {
   const { produce } = await import("immer")
   const { createLaunchOptionActions } = await import(
-    await sourceModule("src/settings/launch-option-actions.ts")
+    await sourceModule("src/core/settings/launch-option-actions.ts")
   )
   const { prepareRecipeImport, parsePreset, resolvePreset } = await model()
   for (const valueId of ["", "quality"]) {
@@ -723,9 +875,6 @@ test("presets never override global dropdown preferences or remove existing manu
 
 test("matching inherited globals satisfy completion without writes while explicit user overrides remain protected", async () => {
   const { parsePreset, prepareRecipeImport, isPresetSelected } = await model()
-  const { createPresetActions } = await import(
-    await sourceModule("src/teams/app-presets/actions.ts")
-  )
   const options = prepareRecipeImport(
     {
       id: "renderer",
@@ -765,7 +914,7 @@ test("matching inherited globals satisfy completion without writes while explici
     }
     const before = structuredClone(settings)
     let writes = 0
-    const actions = createPresetActions(
+    const actions = presetActions(
       () => settings,
       async (next) => {
         settings = next
@@ -780,5 +929,34 @@ test("matching inherited globals satisfy completion without writes while explici
     assert.equal(result.skipped.length, manualOverride ? 2 : 0)
     for (const skipped of result.skipped)
       assert.equal(skipped.reason, "global-preference")
+  }
+})
+
+test("preset writes keep opaque adapter and option IDs as own data", async () => {
+  const { applyPreset, parsePreset, isPresetSelected } = await model()
+  const { produce } = await import("immer")
+  for (const id of ["constructor", "__proto__"]) {
+    const settings = {
+      profiles: {},
+      launchOptions: [launchOptionFactory({ id, on: "--flag" })],
+      environmentVariableMerges: [],
+    }
+    const preset = parsePreset(
+      {
+        ...presetData,
+        launchOptions: [{ recipeId: "renderer", launchOptionId: id }],
+      },
+      "handheld.json",
+      store,
+      "42",
+    )
+    assert.equal(isPresetSelected(preset, settings, id), false)
+    const result = produce(settings, (draft) => {
+      applyPreset(draft, preset, [], id)
+    })
+    const saved = JSON.parse(JSON.stringify(result))
+    assert.ok(Object.hasOwn(saved.profiles, id))
+    assert.ok(Object.hasOwn(saved.profiles[id].state, id))
+    assert.equal(isPresetSelected(preset, saved, id), true)
   }
 })

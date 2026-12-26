@@ -1,52 +1,39 @@
-import { FileSelectionType, openFilePicker, toaster } from "@decky/api"
 import {
   ButtonItem,
-  ConfirmModal,
   DialogButton,
   Field,
   Focusable,
   NavEntryPositionPreferences,
   showModal,
+  SteamSpinner,
   Tabs,
   TextField,
   ToggleField,
   useParams,
 } from "@decky/ui"
-import { useStore } from "@tanstack/react-store"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useMachine } from "@zag-js/react"
+import { type ReactNode, useEffect, useState } from "react"
 import { ActionMenuButton } from "../../../../components/action-menu-button"
 import { CreateLaunchOptionForm } from "../../../../components/create-launch-option-form"
-import { showDeleteLaunchOptionModal } from "../../../../components/delete-launch-option-modal"
 import { LaunchOptionFocusList } from "../../../../components/launch-option-focus"
+import {
+  useConfirmation,
+  usePlugin,
+} from "../../../../components/plugin-provider"
 import { UpdateLaunchOptionForm } from "../../../../components/update-launch-option-form"
 import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launch-option-group-form"
-import { useSettings } from "../../../../hooks"
 import {
-  useDeleteOriginalLaunchOptionsBackupsMutation,
-  useGetInfoQuery,
-  useSetDloLaunchOptionsMutation,
-} from "../../../../query"
-import { LaunchOption } from "../../../../shared"
-import { settingsStore } from "../../../../stores"
-import {
-  appLaunchOptionsIncludesSupportedDloCommand,
-  appLaunchOptionsIsDloCommand,
-  countActiveLaunchOptions,
-  HierarchicalLaunchOption,
-  LaunchOptionScope,
-  setAppLaunchOptions,
-  toHierarchicalLaunchOptions,
-} from "../../../../utils"
-import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
+  appLaunchOptionsMachine,
+  connectAppLaunchOptions,
+} from "../../../../core/machines"
+import { AppPresets } from "../../../app-presets/app-presets"
 import { AddLaunchOptionRow } from "../../components/add-launch-option-row"
-import { renderLaunchOptionItems } from "../../components/launch-option-list"
+import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
+import { LaunchOptionList } from "../../components/launch-option-list"
 import { LaunchOptionsBackupsModal } from "../../components/launch-options-backups-modal"
 import { ModalWrapper } from "../../components/modal-wrapper"
-import { useAppLaunchOptionsState } from "../../hooks/use-app-launch-options-state"
-import { AppPresets } from "../../../app-presets/app-presets"
 
-const advancedTabId = "__advanced"
-const presetsTabId = "__presets"
+type AppApi = ReturnType<typeof connectAppLaunchOptions>
 
 // Keep badge styling local: Steam beta no longer exports its TabCount CSS map.
 const tabCountStyle = {
@@ -58,372 +45,353 @@ const tabCountStyle = {
   lineHeight: "18px",
 }
 
-const formatExecutablePath = (path: string) =>
-  /\s|'/.test(path) ? `'${path.split("'").join(`'"'"'`)}'` : path
-
-interface FocusTarget {
-  id: string
-  version: number
+function confirmationDialog(pending: AppApi["pendingConfirmation"]) {
+  if (!pending) return null
+  switch (pending.type) {
+    case "renameGroup":
+      return {
+        title: "Edit group",
+        description: pending.nextGroup
+          ? `Move all launch options from "${pending.group}" to "${pending.nextGroup}"?`
+          : `Ungroup all launch options in "${pending.group}"?`,
+        okText: "Save",
+      }
+    case "deleteGroup":
+      return {
+        title: "Delete group",
+        description: `Do you want to delete all ${pending.ids.length} launch option${pending.ids.length === 1 ? "" : "s"} in the "${pending.group}" group?`,
+        okText: "Delete",
+      }
+    case "deleteOption":
+      return pending.valueId
+        ? {
+            title: "Remove launch options",
+            description: `Do you want to remove ${pending.ids.length} launch option${pending.ids.length === 1 ? "" : "s"}?`,
+          }
+        : {
+            title: "Remove launch option",
+            description: `Do you want to remove the "${pending.name || "Unnamed"}" launch option?`,
+          }
+    case "deleteAllBackups":
+      return {
+        title: "Delete original launch options backups",
+        description:
+          "Do you want to delete all original launch options backups for this app?",
+      }
+  }
 }
 
-type GroupedLaunchOptions = Record<
-  string,
-  {
-    local: HierarchicalLaunchOption[]
-    global: HierarchicalLaunchOption[]
+function showForm(title: string, render: (close: () => void) => ReactNode) {
+  const close = () => modal.Close()
+  const modal = showModal(
+    <ModalWrapper title={title} onClose={close}>
+      {render(close)}
+    </ModalWrapper>,
+  )
+}
+
+function OptionsTab({
+  api,
+  id,
+  group,
+}: {
+  api: AppApi
+  id: string
+  group?: string
+}) {
+  const [focusTarget, setFocusTarget] = useState<{
+    id: string
+    version: number
+  }>()
+  const listProps = {
+    api,
+    focusTargetId: focusTarget?.id,
+    onFocusTarget: (id: string) =>
+      setFocusTarget((target) => ({
+        id,
+        version: (target?.version ?? 0) + 1,
+      })),
+    onEdit: (id: string) =>
+      showForm("Edit launch option", (close) => (
+        <UpdateLaunchOptionForm id={id} onDelete={close} deleteByValueId />
+      )),
   }
->
+
+  return (
+    <LaunchOptionFocusList
+      key={focusTarget?.version ?? 0}
+      style={{ height: "100%" }}
+    >
+      {api.showInactiveAutoManageWarning && api.scopeLabel && (
+        <InactiveAutoManageWarning scopeLabel={api.scopeLabel} />
+      )}
+      <AddLaunchOptionRow
+        onAdd={() =>
+          showForm("Add launch option", (close) => (
+            <CreateLaunchOptionForm
+              defaultValue={{
+                enableGlobally: id === "global",
+                ...(group ? { group } : {}),
+              }}
+              onSubmit={close}
+            />
+          ))
+        }
+        actions={
+          group
+            ? [
+                {
+                  label: "Edit",
+                  onSelected: () =>
+                    showForm("Edit group", (close) => (
+                      <UpdateLaunchOptionGroupForm
+                        group={group}
+                        onSubmit={(nextGroup) => {
+                          close()
+                          api.renameGroup(group, nextGroup)
+                        }}
+                      />
+                    )),
+                },
+                {
+                  label: "Delete",
+                  tone: "destructive",
+                  onSelected: () => api.requestDeleteGroup(group),
+                },
+              ]
+            : undefined
+        }
+      />
+      {id === "local" && api.capabilities.originalLaunchOptions && (
+        <Field childrenLayout="below" label="Original launch options">
+          <TextField
+            value={api.originalLaunchOptions}
+            disabled={api.readOnly}
+            onChange={(event) =>
+              api.setOriginalLaunchOptions(event.target.value)
+            }
+          />
+        </Field>
+      )}
+      {group ? (
+        api.groupSectionOrder.map((scope) => {
+          const items = api.groupedItems[group][scope]
+          if (!items.length) return null
+          return (
+            <div key={scope}>
+              <div style={{ marginTop: "16px" }}>
+                <strong>{scope === "local" ? "Local" : "Global"}</strong>
+              </div>
+              <LaunchOptionList {...listProps} items={items} />
+            </div>
+          )
+        })
+      ) : (
+        <LaunchOptionList
+          {...listProps}
+          items={id === "local" ? api.localItems : api.globalItems}
+        />
+      )}
+    </LaunchOptionFocusList>
+  )
+}
+
+function AdvancedTab({ api }: { api: AppApi }) {
+  const busy = api.state === "applying" || api.readOnly
+  const current = (
+    <div>
+      <strong>Current:</strong>{" "}
+      {api.waitingForApp
+        ? "Waiting for Steam..."
+        : api.currentCommand.trim() || "(empty)"}
+    </div>
+  )
+  const commands = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      {current}
+      {api.capabilities.originalLaunchOptions && (
+        <div>
+          <strong>Original:</strong>{" "}
+          {api.originalLaunchOptions.trim() || "(empty)"}
+        </div>
+      )}
+    </div>
+  )
+  return (
+    <Focusable
+      navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}
+      style={{ height: "100%" }}
+    >
+      {api.capabilities.autoManage && (
+        <ToggleField
+          checked={api.disableAutoManage}
+          disabled={busy}
+          onChange={api.setDisableAutoManage}
+          description={
+            'Decky Launch Options will not manage the "Launch Options" field for this app'
+          }
+          label={'Disable "Auto-manage Launch Options" for this app'}
+          bottomSeparator="none"
+        />
+      )}
+      {api.showApply && (
+        <ButtonItem
+          label="Apply DLO command for this app"
+          description={current}
+          indentLevel={1}
+          disabled={busy}
+          onClick={api.apply}
+        >
+          Apply
+        </ButtonItem>
+      )}
+      {api.showRevert && (
+        <ButtonItem
+          label="Revert app launch options to original value"
+          description={commands}
+          indentLevel={1}
+          disabled={busy || !api.canManuallyChange}
+          onClick={api.revert}
+        >
+          Revert
+        </ButtonItem>
+      )}
+      {api.showReset && (
+        <ButtonItem
+          label="Reset app launch options to empty value"
+          description={commands}
+          indentLevel={1}
+          disabled={busy || !api.canManuallyChange}
+          onClick={api.reset}
+        >
+          Reset
+        </ButtonItem>
+      )}
+      {api.capabilities.overrideCommand && (
+        <ToggleField
+          checked={api.overrideCommandEnabled}
+          disabled={busy}
+          onChange={api.setOverrideCommandEnabled}
+          description="Replace Steam's command for this app"
+          label="Enable %command% override"
+          bottomSeparator="none"
+        />
+      )}
+      {api.overrideCommandEnabled && (
+        <Field
+          childrenLayout="below"
+          label="Override command"
+          description="A value is required to enable override"
+          indentLevel={1}
+        >
+          <Focusable
+            style={{
+              display: "grid",
+              gap: 10,
+              gridTemplateColumns: "minmax(0, 1fr) auto",
+            }}
+          >
+            <TextField
+              {...{ placeholder: "/path/to/another/app.extension" }}
+              style={{ width: "100%" }}
+              disabled={busy}
+              value={api.overrideCommand}
+              onChange={(event) => api.setOverrideCommand(event.target.value)}
+            />
+            <DialogButton
+              style={{ minWidth: "initial", width: "initial" }}
+              disabled={busy || !api.canBrowseOverride}
+              onClick={api.browseOverride}
+            >
+              Browse
+            </DialogButton>
+          </Focusable>
+        </Field>
+      )}
+      {api.capabilities.backups && (
+        <Field
+          label="Original launch options backups"
+          description="Show backed up original launch options"
+          childrenLayout="inline"
+        >
+          <ActionMenuButton
+            label="Backups actions"
+            actions={[
+              {
+                label: "Show",
+                onSelected: () =>
+                  showForm("Original launch options backups", (close) => (
+                    <LaunchOptionsBackupsModal
+                      profileKey={api.profileKey}
+                      onRestored={close}
+                    />
+                  )),
+              },
+              {
+                label: "Delete all",
+                tone: "destructive",
+                onSelected: api.requestDeleteAllBackups,
+              },
+            ]}
+          />
+        </Field>
+      )}
+      <ButtonItem
+        label="Reset launch options selection"
+        disabled={busy}
+        onClick={api.resetSelection}
+      >
+        Reset
+      </ButtonItem>
+    </Focusable>
+  )
+}
 
 export function AppLaunchOptionsPage() {
   const { appid } = useParams<{ appid: string }>()
-  const [tab, setTab] = useState<string>("local")
-  const { currentLaunchOptions, loadedLaunchOptionsAppid, isNonSteamApp } =
-    useAppLaunchOptionsState(appid)
-  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
-  const autoManageLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageLaunchOptions,
-  )
-  const autoManageNonSteamLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageNonSteamLaunchOptions,
-  )
-  const showCommands = useStore(settingsStore, (state) => state.showCommands)
-  const launchOptionSort = useStore(
-    settingsStore,
-    (state) => state.launchOptionSort,
-  )
-  const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null)
-  const focusTargetId = focusTarget?.id ?? null
-  const setFocusTargetId = useCallback((id: string) => {
-    setFocusTarget((target) => ({
-      id,
-      version: (target?.version ?? 0) + 1,
-    }))
-  }, [])
-  const {
-    settings,
-    loading,
-    resetAppLaunchOptionSelection,
-    getAppLaunchOptionState,
-    setAppLaunchOptionState,
-    setAppValueIdState,
-    getAppOriginalLaunchOptions,
-    setAppOriginalLaunchOptions,
-    getAppDisableAutoManageLaunchOptions,
-    setAppDisableAutoManageLaunchOptions,
-    getAppOverrideCommandEnabled,
-    setAppOverrideCommandEnabled,
-    getAppOverrideCommand,
-    setAppOverrideCommand,
-    duplicateLaunchOption,
-    deleteLaunchOption,
-    deleteLaunchOptionsByValueId,
-    deleteLaunchOptionsByIds,
-    updateLaunchOptionsGroup,
-  } = useSettings()
-  const getInfoQuery = useGetInfoQuery()
-  const setDloLaunchOptionsMutation = useSetDloLaunchOptionsMutation()
-  const deleteOriginalLaunchOptionsBackupsMutation =
-    useDeleteOriginalLaunchOptionsBackupsMutation()
-  const autoManageCurrentApp = isNonSteamApp
-    ? autoManageNonSteamLaunchOptions
-    : autoManageLaunchOptions
-  const appLaunchOptionsHasDloCommand = getInfoQuery.data
-    ? appLaunchOptionsIncludesSupportedDloCommand(
-        currentLaunchOptions,
-        getInfoQuery.data,
-      )
-    : true
-  const showInactiveAutoManageWarning =
-    (!autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid)) &&
-    !appLaunchOptionsHasDloCommand
-  const canManuallyChangeAppLaunchOptions =
-    !autoManageCurrentApp || getAppDisableAutoManageLaunchOptions(appid)
-  const showResetAppLaunchOptions =
-    !getAppOriginalLaunchOptions(appid).trim() &&
-    appLaunchOptionsIsDloCommand(currentLaunchOptions, getInfoQuery.data)
-  const globalValueIds = useMemo(() => {
-    const valueIds = new Set<string>()
-    settings.launchOptions.forEach((item) => {
-      if (item.valueId && item.enableGlobally) {
-        valueIds.add(item.valueId)
-      }
-    })
-    return valueIds
-  }, [settings.launchOptions])
+  // A route change needs a fresh app subscription and focus history.
+  return <AppLaunchOptions key={appid} appId={appid} />
+}
 
-  const isLaunchOptionGlobal = useCallback(
-    (item: LaunchOption) => {
-      if (item.valueId) {
-        return globalValueIds.has(item.valueId)
-      }
-      return item.enableGlobally
-    },
-    [globalValueIds],
-  )
-
-  const groups = useMemo(() => {
-    const groupSet = new Set<string>()
-    settings.launchOptions.forEach((item) => {
-      if (item.group) groupSet.add(item.group)
-    })
-    return Array.from(groupSet).sort((a, b) => a.localeCompare(b))
-  }, [settings])
-  const activeTab =
-    tab === advancedTabId ||
-    tab === presetsTabId ||
-    tab === "local" ||
-    tab === "global" ||
-    groups.includes(tab)
-      ? tab
-      : "local"
-  useEffect(() => {
-    if (activeTab === tab) return
-
-    setFocusTarget(null)
-    setTab(activeTab)
-  }, [activeTab, tab])
-  const groupedLaunchOptions = useMemo(() => {
-    const map: GroupedLaunchOptions = {}
-    for (const group of groups) {
-      const inGroup = settings.launchOptions.filter(
-        (item) => item.group === group,
-      )
-      const localFiltered = inGroup.filter(
-        (item) => !isLaunchOptionGlobal(item),
-      )
-      const globalFiltered = inGroup.filter((item) =>
-        isLaunchOptionGlobal(item),
-      )
-      map[group] = {
-        local: toHierarchicalLaunchOptions(
-          localFiltered,
-          useHierarchy,
-          launchOptionSort,
-          appid,
-          getAppLaunchOptionState,
-        ),
-        global: toHierarchicalLaunchOptions(
-          globalFiltered,
-          useHierarchy,
-          launchOptionSort,
-          appid,
-          getAppLaunchOptionState,
-        ),
-      }
-    }
-    return map
-  }, [
+function AppLaunchOptions({ appId }: { appId: string }) {
+  const { settings, preferences, store, platform, sync, onNotify } = usePlugin()
+  const service = useMachine(appLaunchOptionsMachine, {
+    appId,
     settings,
-    groups,
-    useHierarchy,
-    launchOptionSort,
-    appid,
-    getAppLaunchOptionState,
-    isLaunchOptionGlobal,
-  ])
-  const localLaunchOptions = useMemo(() => {
-    const filtered = settings.launchOptions.filter(
-      (item) => !isLaunchOptionGlobal(item) && !item.group,
-    )
-    return toHierarchicalLaunchOptions(
-      filtered,
-      useHierarchy,
-      launchOptionSort,
-      appid,
-      getAppLaunchOptionState,
-    )
-  }, [
-    settings,
-    useHierarchy,
-    launchOptionSort,
-    appid,
-    getAppLaunchOptionState,
-    isLaunchOptionGlobal,
-  ])
-  const globalLaunchOptions = useMemo(() => {
-    const filtered = settings.launchOptions.filter(
-      (item) => isLaunchOptionGlobal(item) && !item.group,
-    )
-    return toHierarchicalLaunchOptions(
-      filtered,
-      useHierarchy,
-      launchOptionSort,
-      appid,
-      getAppLaunchOptionState,
-    )
-  }, [
-    settings,
-    useHierarchy,
-    launchOptionSort,
-    appid,
-    getAppLaunchOptionState,
-    isLaunchOptionGlobal,
-  ])
-  const groupSectionOrder: LaunchOptionScope[] = launchOptionSort.startsWith(
-    "global",
-  )
-    ? ["global", "local"]
-    : ["local", "global"]
+    loadSettings: false,
+    preferences,
+    store,
+    platform,
+    sync,
+    onNotify,
+  })
+  const api = connectAppLaunchOptions(service)
+  useConfirmation(api, confirmationDialog(api.pendingConfirmation))
 
-  // this fixes weird issues when switching tab by forcing the blur on the active element (no document.activeElement.blur doesn't work)
+  // Steam needs the old controls unmounted briefly to release gamepad focus.
   const [readyToShow, setReadyToShow] = useState(true)
   useEffect(() => {
     setReadyToShow(false)
-    const timeout = window.setTimeout(() => {
-      setReadyToShow(true)
-    }, 100)
-
+    const timeout = window.setTimeout(() => setReadyToShow(true), 100)
     return () => window.clearTimeout(timeout)
-  }, [activeTab])
-  const showCreateLaunchOptionFormModal = useCallback(() => {
-    const isGroupTab =
-      activeTab !== "local" &&
-      activeTab !== "global" &&
-      activeTab !== advancedTabId
-    const modalResult = showModal(
-      <ModalWrapper
-        title="Add launch option"
-        onClose={() => modalResult.Close()}
-      >
-        <CreateLaunchOptionForm
-          defaultValue={{
-            enableGlobally: activeTab === "global",
-            ...(isGroupTab ? { group: activeTab } : {}),
-          }}
-          onSubmit={() => modalResult.Close()}
-        />
-      </ModalWrapper>,
-    )
-  }, [activeTab])
+  }, [api.activeTab])
 
-  const showUpdateLaunchOptionFormModal = useCallback(
-    (id: string) => {
-      const modalResult = showModal(
-        <ModalWrapper
-          title="Edit launch option"
-          onClose={() => modalResult.Close()}
-        >
-          <UpdateLaunchOptionForm
-            id={id}
-            onDelete={() => modalResult.Close()}
-            deleteByValueId
-          />
-        </ModalWrapper>,
-      )
-    },
-    [appid],
-  )
-  const showUpdateGroupModal = (group: string) => {
-    const modalResult = showModal(
-      <ModalWrapper title="Edit group" onClose={() => modalResult.Close()}>
-        <UpdateLaunchOptionGroupForm
-          group={group}
-          onSubmit={(nextGroup) => {
-            updateLaunchOptionsGroup(group, nextGroup)
-            setFocusTarget(null)
-            setTab(nextGroup || "local")
-            modalResult.Close()
-          }}
-        />
-      </ModalWrapper>,
-    )
+  if (api.state === "loading") {
+    return <SteamSpinner width="100%" height="100%" />
   }
-  const confirmDeleteGroup = (group: string) => {
-    const ids = settings.launchOptions
-      .filter((item) => item.group === group)
-      .map((item) => item.id)
-    showModal(
-      <ConfirmModal
-        strTitle="Delete group"
-        strDescription={`Do you want to delete all ${ids.length} launch option${ids.length === 1 ? "" : "s"} in the "${group}" group?`}
-        strOKButtonText="Delete"
-        strCancelButtonText="Cancel"
-        onOK={() => deleteLaunchOptionsByIds(ids)}
-      />,
-    )
-  }
-  const showLaunchOptionsBackupsModal = useCallback(() => {
-    const modalResult = showModal(
-      <ModalWrapper
-        title="Original launch options backups"
-        onClose={() => modalResult.Close()}
-      >
-        <LaunchOptionsBackupsModal
-          appid={appid}
-          onRestore={(command) => {
-            setAppOriginalLaunchOptions(appid, command)
-            modalResult.Close()
-          }}
-        />
-      </ModalWrapper>,
-    )
-  }, [appid, setAppOriginalLaunchOptions])
-  const confirmDeleteLaunchOptionsBackups = useCallback(() => {
-    showModal(
-      <ConfirmModal
-        strTitle="Delete original launch options backups"
-        strDescription="Do you want to delete all original launch options backups for this app?"
-        strOKButtonText="Confirm"
-        strCancelButtonText="Cancel"
-        onOK={async () => {
-          deleteOriginalLaunchOptionsBackupsMutation.mutate({ appid })
-        }}
-      />,
-    )
-  }, [appid, deleteOriginalLaunchOptionsBackupsMutation])
-  const confirmDeleteLaunchOption = useCallback(
-    (id: string) => {
-      const launchOption = settings.launchOptions.find((item) => item.id === id)
-      if (!launchOption) return
 
-      const deleteGroup = !!launchOption.valueId
-      const deleteCount = deleteGroup
-        ? settings.launchOptions.filter(
-            (item) => item.valueId === launchOption.valueId,
-          ).length
-        : undefined
-      showDeleteLaunchOptionModal({
-        launchOption,
-        deleteGroup,
-        deleteCount,
-        onDelete: () => {
-          if (deleteGroup) {
-            deleteLaunchOptionsByValueId(launchOption.valueId)
-          } else {
-            deleteLaunchOption(launchOption.id)
-          }
-        },
-      })
-    },
-    [deleteLaunchOption, deleteLaunchOptionsByValueId, settings.launchOptions],
-  )
-  const browseForOverrideCommand = useCallback(async () => {
-    const userHomePath = getInfoQuery.data?.DECKY_USER_HOME
-    if (!userHomePath) return
-
-    try {
-      const result = await openFilePicker(
-        FileSelectionType.FILE,
-        userHomePath,
-        true,
-        true,
-        undefined,
-        undefined,
-        false,
-        true,
-      )
-      const path = result.realpath || result.path
-      if (path) setAppOverrideCommand(appid, formatExecutablePath(path))
-    } catch {
-      // Closing the file picker rejects its promise.
+  function optionsTab(id: string, title: string, group?: string) {
+    return {
+      id,
+      title,
+      content: readyToShow && (
+        <OptionsTab key={id} api={api} id={id} group={group} />
+      ),
+      renderTabAddon: () => (
+        <span style={tabCountStyle}>{api.tabCounts[id]}</span>
+      ),
     }
-  }, [appid, getInfoQuery.data?.DECKY_USER_HOME, setAppOverrideCommand])
-  const handleShowTab = useCallback((nextTab: string) => {
-    setFocusTarget(null)
-    setTab(nextTab)
-  }, [])
+  }
 
   return (
     <div
@@ -437,407 +405,31 @@ export function AppLaunchOptionsPage() {
     >
       <div style={{ flex: 1, minHeight: 0 }}>
         <Tabs
-          activeTab={activeTab}
-          onShowTab={handleShowTab}
+          activeTab={api.activeTab}
+          onShowTab={api.selectTab}
           autoFocusContents
           tabs={[
             {
-              id: advancedTabId,
+              id: "__advanced",
               title: "Advanced",
-              content: readyToShow && (
-                <Focusable
-                  key="advanced"
-                  navEntryPreferPosition={
-                    NavEntryPositionPreferences.PREFERRED_CHILD
-                  }
-                  style={{ height: "100%" }}
-                >
-                  <ToggleField
-                    checked={getAppDisableAutoManageLaunchOptions(appid)}
-                    onChange={(value) =>
-                      setAppDisableAutoManageLaunchOptions(appid, value)
-                    }
-                    description={
-                      'Decky Launch Options will not manage the "Launch Options" field for this app'
-                    }
-                    label={'Disable "Auto-manage Launch Options" for this app'}
-                    bottomSeparator={"none"}
-                  />
-                  {loadedLaunchOptionsAppid === appid &&
-                    getInfoQuery.data &&
-                    !appLaunchOptionsHasDloCommand && (
-                      <ButtonItem
-                        label={"Apply DLO command for this app"}
-                        description={
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 2,
-                            }}
-                          >
-                            <div>
-                              <strong>Current:</strong>{" "}
-                              {currentLaunchOptions.trim() || "(empty)"}
-                            </div>
-                          </div>
-                        }
-                        indentLevel={1}
-                        disabled={setDloLaunchOptionsMutation.isPending}
-                        onClick={() => {
-                          const info = getInfoQuery.data
-                          if (!info) return
-
-                          setDloLaunchOptionsMutation.mutate(
-                            {
-                              appid: Number(appid),
-                              currentLaunchOptions,
-                              command: info.COMMAND,
-                            },
-                            {
-                              onSuccess: (context) => {
-                                if (!context.hasShellScript) {
-                                  toaster.toast({
-                                    title: "DLO command not applied",
-                                    body: "The DLO launcher script is missing.",
-                                    duration: 5000,
-                                    critical: true,
-                                  })
-                                  return
-                                }
-
-                                toaster.toast({
-                                  title: "Applied DLO command",
-                                  body: context.currentLaunchOptions,
-                                  duration: 5000,
-                                })
-                              },
-                              onError: (error) => {
-                                toaster.toast({
-                                  title: "Failed to apply DLO command",
-                                  body: error.message,
-                                  duration: 5000,
-                                })
-                              },
-                            },
-                          )
-                        }}
-                      >
-                        Apply
-                      </ButtonItem>
-                    )}
-                  {getAppOriginalLaunchOptions(appid) && (
-                    <ButtonItem
-                      label={"Revert app launch options to original value"}
-                      description={
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 2,
-                          }}
-                        >
-                          <div>
-                            <strong>Current:</strong>{" "}
-                            {currentLaunchOptions.trim() || "(empty)"}
-                          </div>
-                          <div>
-                            <strong>Original:</strong>{" "}
-                            {getAppOriginalLaunchOptions(appid).trim() ||
-                              "(empty)"}
-                          </div>
-                        </div>
-                      }
-                      indentLevel={1}
-                      disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={() => {
-                        setAppLaunchOptions(
-                          Number(appid),
-                          getAppOriginalLaunchOptions(appid),
-                        )
-                        setAppOriginalLaunchOptions(appid, "")
-                        toaster.toast({
-                          title: "App launch options reverted",
-                          body: getAppOriginalLaunchOptions(appid),
-                          duration: 5000,
-                        })
-                      }}
-                    >
-                      Revert
-                    </ButtonItem>
-                  )}
-                  {showResetAppLaunchOptions && (
-                    <ButtonItem
-                      label={"Reset app launch options to empty value"}
-                      description={
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 2,
-                          }}
-                        >
-                          <div>
-                            <strong>Current:</strong>{" "}
-                            {currentLaunchOptions.trim() || "(empty)"}
-                          </div>
-                          <div>
-                            <strong>Original:</strong> (empty)
-                          </div>
-                        </div>
-                      }
-                      indentLevel={1}
-                      disabled={!canManuallyChangeAppLaunchOptions}
-                      onClick={() => {
-                        setAppLaunchOptions(Number(appid), "")
-                        setAppOriginalLaunchOptions(appid, "")
-                        toaster.toast({
-                          title: "App launch options reset",
-                          body: "(empty)",
-                          duration: 5000,
-                        })
-                      }}
-                    >
-                      Reset
-                    </ButtonItem>
-                  )}
-                  <ToggleField
-                    checked={getAppOverrideCommandEnabled(appid)}
-                    onChange={(value) =>
-                      setAppOverrideCommandEnabled(appid, value)
-                    }
-                    description={"Replace Steam's command for this app"}
-                    label={"Enable %command% override"}
-                    bottomSeparator={"none"}
-                  />
-                  {getAppOverrideCommandEnabled(appid) && (
-                    <Field
-                      childrenLayout={"below"}
-                      label={"Override command"}
-                      description={"A value is required to enable override"}
-                      indentLevel={1}
-                    >
-                      <Focusable
-                        style={{
-                          display: "grid",
-                          gap: 10,
-                          gridTemplateColumns: "minmax(0, 1fr) auto",
-                        }}
-                      >
-                        <TextField
-                          {...{
-                            placeholder: "/path/to/another/app.extension",
-                          }}
-                          style={{ width: "100%" }}
-                          value={getAppOverrideCommand(appid)}
-                          onChange={(event) =>
-                            setAppOverrideCommand(appid, event.target.value)
-                          }
-                        />
-                        <DialogButton
-                          style={{ minWidth: "initial", width: "initial" }}
-                          disabled={!getInfoQuery.data?.DECKY_USER_HOME}
-                          onClick={() => void browseForOverrideCommand()}
-                        >
-                          Browse
-                        </DialogButton>
-                      </Focusable>
-                    </Field>
-                  )}
-                  <Field
-                    label={"Original launch options backups"}
-                    description={"Show backed up original launch options"}
-                    childrenLayout={"inline"}
-                  >
-                    <ActionMenuButton
-                      label="Backups actions"
-                      actions={[
-                        {
-                          label: "Show",
-                          onSelected: showLaunchOptionsBackupsModal,
-                        },
-                        {
-                          label: "Delete all",
-                          tone: "destructive",
-                          onSelected: confirmDeleteLaunchOptionsBackups,
-                        },
-                      ]}
-                    />
-                  </Field>
-                  <ButtonItem
-                    label="Reset launch options selection"
-                    disabled={loading}
-                    onClick={() => resetAppLaunchOptionSelection(appid)}
-                  >
-                    Reset
-                  </ButtonItem>
-                </Focusable>
-              ),
+              content: readyToShow && <AdvancedTab api={api} />,
             },
             {
-              id: presetsTabId,
+              id: "__presets",
               title: "Presets",
-              content: readyToShow && <AppPresets key={appid} appid={appid} />,
-            },
-            {
-              id: "local",
-              title: "Local",
               content: readyToShow && (
-                <LaunchOptionFocusList
-                  key={`local-${focusTarget?.version ?? 0}`}
-                  style={{ height: "100%" }}
-                >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
-                  )}
-                  <AddLaunchOptionRow onAdd={showCreateLaunchOptionFormModal} />
-                  <Field
-                    childrenLayout={"below"}
-                    label={"Original launch options"}
-                  >
-                    <TextField
-                      value={getAppOriginalLaunchOptions(appid)}
-                      onChange={(e) =>
-                        setAppOriginalLaunchOptions(appid, e.target.value)
-                      }
-                    />
-                  </Field>
-                  {renderLaunchOptionItems({
-                    items: localLaunchOptions,
-                    savedLaunchOptions: settings.launchOptions,
-                    appid,
-                    showCommands,
-                    getAppLaunchOptionState,
-                    setAppLaunchOptionState,
-                    setAppValueIdState,
-                    setValueAsDefault: false,
-                    focusTargetId,
-                    setFocusTargetId,
-                    onEdit: showUpdateLaunchOptionFormModal,
-                    onDuplicate: duplicateLaunchOption,
-                    onDelete: confirmDeleteLaunchOption,
-                  })}
-                </LaunchOptionFocusList>
+                <AppPresets
+                  key={appId}
+                  appid={appId}
+                  onReset={api.resetSelection}
+                />
               ),
-              renderTabAddon: () => {
-                const count = countActiveLaunchOptions(
-                  settings.launchOptions,
-                  appid,
-                  getAppLaunchOptionState,
-                  (item) => !isLaunchOptionGlobal(item) && !item.group,
-                )
-                return (
-                  <span style={tabCountStyle}>
-                    {count + Number(!!getAppOriginalLaunchOptions(appid))}
-                  </span>
-                )
-              },
             },
-            {
-              id: "global",
-              title: "Global",
-              content: readyToShow && (
-                <LaunchOptionFocusList
-                  key={`global-${focusTarget?.version ?? 0}`}
-                  style={{ height: "100%" }}
-                >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
-                  )}
-                  <AddLaunchOptionRow onAdd={showCreateLaunchOptionFormModal} />
-                  {renderLaunchOptionItems({
-                    items: globalLaunchOptions,
-                    savedLaunchOptions: settings.launchOptions,
-                    appid,
-                    showCommands,
-                    getAppLaunchOptionState,
-                    setAppLaunchOptionState,
-                    setAppValueIdState,
-                    setValueAsDefault: true,
-                    focusTargetId,
-                    setFocusTargetId,
-                    onEdit: showUpdateLaunchOptionFormModal,
-                    onDuplicate: duplicateLaunchOption,
-                    onDelete: confirmDeleteLaunchOption,
-                  })}
-                </LaunchOptionFocusList>
-              ),
-              renderTabAddon: () => {
-                const count = countActiveLaunchOptions(
-                  settings.launchOptions,
-                  appid,
-                  getAppLaunchOptionState,
-                  (item) => isLaunchOptionGlobal(item) && !item.group,
-                )
-                return <span style={tabCountStyle}>{count}</span>
-              },
-            },
-            ...groups.map((group) => ({
-              id: group,
-              title: group,
-              content: readyToShow && (
-                <LaunchOptionFocusList
-                  key={`group-${group}-${focusTarget?.version ?? 0}`}
-                  style={{ height: "100%" }}
-                >
-                  {showInactiveAutoManageWarning && (
-                    <InactiveAutoManageWarning isNonSteamApp={isNonSteamApp} />
-                  )}
-                  <AddLaunchOptionRow
-                    onAdd={showCreateLaunchOptionFormModal}
-                    actions={[
-                      {
-                        label: "Edit",
-                        onSelected: () => showUpdateGroupModal(group),
-                      },
-                      {
-                        label: "Delete",
-                        tone: "destructive",
-                        onSelected: () => confirmDeleteGroup(group),
-                      },
-                    ]}
-                  />
-                  {groupSectionOrder.map((scope) => {
-                    const items = groupedLaunchOptions[group]?.[scope] ?? []
-                    if (items.length === 0) return null
-
-                    return (
-                      <div key={scope}>
-                        <div style={{ marginTop: "16px" }}>
-                          <strong>
-                            {scope === "local" ? "Local" : "Global"}
-                          </strong>
-                        </div>
-                        {renderLaunchOptionItems({
-                          items,
-                          savedLaunchOptions: settings.launchOptions,
-                          appid,
-                          showCommands,
-                          getAppLaunchOptionState,
-                          setAppLaunchOptionState,
-                          setAppValueIdState,
-                          setValueAsDefault: scope === "global",
-                          focusTargetId,
-                          setFocusTargetId,
-                          onEdit: showUpdateLaunchOptionFormModal,
-                          onDuplicate: duplicateLaunchOption,
-                          onDelete: confirmDeleteLaunchOption,
-                        })}
-                      </div>
-                    )
-                  })}
-                </LaunchOptionFocusList>
-              ),
-              renderTabAddon: () => {
-                const count = countActiveLaunchOptions(
-                  settings.launchOptions,
-                  appid,
-                  getAppLaunchOptionState,
-                  (item) => item.group === group,
-                )
-                return <span style={tabCountStyle}>{count}</span>
-              },
-            })),
+            optionsTab("local", "Local"),
+            optionsTab("global", "Global"),
+            ...api.groups.map((group) =>
+              optionsTab(api.groupTabId(group), group, group),
+            ),
           ]}
         />
       </div>

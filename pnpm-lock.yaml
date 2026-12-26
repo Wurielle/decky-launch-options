@@ -23,9 +23,21 @@ importers:
       '@tanstack/react-query-persist-client':
         specifier: 5.90.21
         version: 5.90.21(@tanstack/react-query@5.90.19(react@18.3.1))(react@18.3.1)
+      '@tanstack/query-core':
+        specifier: 5.90.19
+        version: 5.90.19
       '@tanstack/react-store':
         specifier: ^0.8.0
         version: 0.8.0(react-dom@19.2.4(react@18.3.1))(react@18.3.1)
+      '@tanstack/store':
+        specifier: 0.8.0
+        version: 0.8.0
+      '@zag-js/core':
+        specifier: 1.49.5
+        version: 1.49.5
+      '@zag-js/react':
+        specifier: 1.49.5
+        version: 1.49.5(react-dom@19.2.4(react@18.3.1))(react@18.3.1)
       es-toolkit:
         specifier: ^1.44.0
         version: 1.44.0
@@ -33,14 +45,11 @@ importers:
         specifier: ^11.1.3
         version: 11.1.3
       react-icons:
-        specifier: ^5.3.0
-        version: 5.3.0(react@18.3.1)
+        specifier: ^5.7.0
+        version: 5.7.0(react@18.3.1)
       tslib:
         specifier: ^2.7.0
         version: 2.7.0
-      use-immer:
-        specifier: ^0.11.0
-        version: 0.11.0(immer@11.1.3)(react@18.3.1)
       uuid:
         specifier: ^13.0.0
         version: 13.0.0
@@ -60,9 +69,15 @@ importers:
       '@types/react-dom':
         specifier: 19.1.1
         version: 19.1.1(@types/react@19.1.1)
+      '@types/react-router':
+        specifier: 5.1.20
+        version: 5.1.20
       '@types/webpack':
         specifier: ^5.28.5
         version: 5.28.5
+      '@zag-js/vanilla':
+        specifier: 1.49.5
+        version: 1.49.5
       playwright-core:
         specifier: ^1.65.0
         version: 1.65.0
@@ -73,8 +88,8 @@ importers:
         specifier: ^4.53.3
         version: 4.53.3
       typescript:
-        specifier: ^5.6.2
-        version: 5.6.2
+        specifier: ^5.7.3
+        version: 5.7.3
 
 packages:
 
@@ -353,6 +368,9 @@ packages:
   '@types/estree@1.0.8':
     resolution: {integrity: sha512-dWHzHa2WqEXI/O1E9OjrocMTKJl2mSrEolh1Iomrv6U+JuNwaHXsXx9bLu5gG7BUWFIN0skIQJQ/L1rIex4X6w==}
 
+  '@types/history@4.7.11':
+    resolution: {integrity: sha512-qjDJRrmvBMiTx+jyLxvLfJU7UznFuokDv4f3WRuriHKERccVpFU+8XMQUAbDzoiJCsmexxRExQeMwwCdamSKDA==}
+
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
 
@@ -363,6 +381,9 @@ packages:
     resolution: {integrity: sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w==}
     peerDependencies:
       '@types/react': ^19.0.0
+
+  '@types/react-router@5.1.20':
+    resolution: {integrity: sha512-jGjmu/ZqS7FjSH6owMcD5qpq19+1RS9DeVRqfl1FeBMxTDQAGwlMWOcs52NDoXaNKyG3d1cYQFMs9rCrb88o9Q==}
 
   '@types/react@19.1.1':
     resolution: {integrity: sha512-ePapxDL7qrgqSF67s0h9m412d9DbXyC1n59O2st+9rjuuamWsZuD2w55rqY12CbzsZ7uVXb5Nw0gEp9Z8MMutQ==}
@@ -423,6 +444,30 @@ packages:
 
   '@xtuc/long@4.2.2':
     resolution: {integrity: sha512-NuHqBY1PB/D8xU6s/thBgOAiAP7HOYDQ32+BFZILJ8ivkUkAHQnWfn6WhL79Owj1qmUnoN/YPhktdIoucipkAQ==}
+
+  '@zag-js/core@1.49.5':
+    resolution: {integrity: sha512-cv/NSytapwPB8Kw2fN4pBILXBjDUcQzHVIoiuvRYtaMqdYRWwLAjZssWCfFY94J1ZmvYy8ZdjyhJq5AmHGf66w==}
+
+  '@zag-js/dom-query@1.49.5':
+    resolution: {integrity: sha512-DscAWZ+CIlvp5wLgqrmehe/dlmRU3rSlRuHyGRembGf4WeOAbJdp/IEwN8TPu6oXtRpOZ+EUdChaagl21xUzXw==}
+
+  '@zag-js/react@1.49.5':
+    resolution: {integrity: sha512-pcVbZD+jiVXbQYhw5Ab/DV2Y7fjtfHouNMyC5OrWYlbzbpQdCY3rTEZxTvcEGT9yHHSqjTgzUMXLAM+LmEqmoQ==}
+    peerDependencies:
+      react: '>=18.0.0'
+      react-dom: '>=18.0.0'
+
+  '@zag-js/store@1.49.5':
+    resolution: {integrity: sha512-kI2smjlUfdjr5eUb/jyPpjcFhcAIHc3G3PcUdxUDWzY+mGConfgbNQRA0M6Cl5DVBQcXgz0j0GR8Le9PVtXAhw==}
+
+  '@zag-js/types@1.49.5':
+    resolution: {integrity: sha512-YpF340wQWJACPO+PoXLLW2QRIPf3jAakFsD+axz2kAeBUO5YdrTVozm0fZhXuqAXyJwpBqLeTktHR797UQhy5A==}
+
+  '@zag-js/utils@1.49.5':
+    resolution: {integrity: sha512-JVPSNByztIFeaJaXXMH/cZS9j8CCE1hURI/V1mcNXlCiA6U8i9AYOGa1Yhvr6nbICGFSpE8cV0AUgkKWHzeybA==}
+
+  '@zag-js/vanilla@1.49.5':
+    resolution: {integrity: sha512-tkYY0KzoQ98Y4feSpGaPU0kFsF8wXjosh4afRzNkxcsHKrfi8KwwWOfxtJdrk16jcYDtAq3gpi2HY9WsWCEJEA==}
 
   acorn-import-attributes@1.9.5:
     resolution: {integrity: sha512-n02Vykv5uA3eHGM/Z2dQrcD56kL8TyDb2p1+0P83PClMnC/nc+anbQRhIOWnSq4Ke/KvDPrY3C9hDtC/A3eHnQ==}
@@ -520,6 +565,9 @@ packages:
 
   csstype@3.1.3:
     resolution: {integrity: sha512-M1uQkMl8rQK/szD0LNhtqxIPLpimGm8sOBwU7lLnCpSbTyY3yeU1Vc7l4KT5zT4s/yOxHH5O7tIuuLOCnLADRw==}
+
+  csstype@3.2.4:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
 
   deepmerge@4.3.1:
     resolution: {integrity: sha512-3sUqbMEc77XqpdNO7FRyRog+eW3ph+GYCbj+rK+uYyRMuwsVy0rMiVtPn+QJlKFvWP/1PYpapqYn0Me2knFn+A==}
@@ -832,6 +880,9 @@ packages:
     engines: {node: '>=14'}
     hasBin: true
 
+  proxy-compare@3.0.1:
+    resolution: {integrity: sha512-V9plBAt3qjMlS1+nC8771KNf6oJ12gExvaxnNzN/9yVRLdTv/lc+oJlnSzrdYDAvBfTStPCoiaCOTmTs0adv7Q==}
+
   punycode@2.3.1:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
@@ -847,8 +898,8 @@ packages:
     peerDependencies:
       react: ^19.2.4
 
-  react-icons@5.3.0:
-    resolution: {integrity: sha512-DnUk8aFbTyQPSkCfF8dbX6kQjXA9DktMeJqfjrg6cK9vwQVMxmcA3BfP4QoiztVmEHtwlTgLFsPuH2NskKT6eg==}
+  react-icons@5.7.0:
+    resolution: {integrity: sha512-LBLy340Rzqy6+/yVhZKT3B/QpP1BZaesGqasf09HPOBzRarcDIFH0WwXlXQfE7q7ipxK4MSiC5DIBWURCny6fw==}
     peerDependencies:
       react: '*'
 
@@ -989,8 +1040,8 @@ packages:
   tslib@2.7.0:
     resolution: {integrity: sha512-gLXCKdN1/j47AiHiOkJN69hJmcbGTHI0ImLmbYLHykhgeN0jVGola9yVjFgzCUklsZQMW55o+dW7IXv3RCXDzA==}
 
-  typescript@5.6.2:
-    resolution: {integrity: sha512-NW8ByodCSNCwZeghjN3o+JX5OFH0Ojg6sadjEKY4huZ52TqbJTJnDo5+Tw98lSy63NZvi4n+ez5m2u5d4PkZyw==}
+  typescript@5.7.3:
+    resolution: {integrity: sha512-84MVSjMEHP+FQRPy3pX9sTVV/INIex71s9TL2Gm5FG/WG1SqXeKyZ0k7/blY/4FdOzI12CBy1vGc4og/eus0fw==}
     engines: {node: '>=14.17'}
     hasBin: true
 
@@ -1008,12 +1059,6 @@ packages:
 
   url-join@4.0.1:
     resolution: {integrity: sha512-jk1+QP6ZJqyOiuEI9AEWQfju/nB2Pw466kbA0LEZljHwKeMgd9WrAEgEGxjPDD2+TNbbb37rTyhEfrCXfuKXnA==}
-
-  use-immer@0.11.0:
-    resolution: {integrity: sha512-RNAqi3GqsWJ4bcCd4LMBgdzvPmTABam24DUaFiKfX9s3MSorNRz9RDZYJkllJoMHUxVLMDetwAuCDeyWNrp1yA==}
-    peerDependencies:
-      immer: '>=8.0.0'
-      react: ^16.8.0 || ^17.0.1 || ^18.0.0 || ^19.0.0
 
   use-sync-external-store@1.6.0:
     resolution: {integrity: sha512-Pp6GSwGP/NrPIrxVFAIkOQeyw8lFenOHijQWkUTrDvrF4ALqylP2C/KCkeS9dpUM3KvYRQhna5vt7IL95+ZQ9w==}
@@ -1068,14 +1113,14 @@ snapshots:
       '@rollup/plugin-json': 6.1.0(rollup@4.53.3)
       '@rollup/plugin-node-resolve': 15.3.1(rollup@4.53.3)
       '@rollup/plugin-replace': 5.0.7(rollup@4.53.3)
-      '@rollup/plugin-typescript': 11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.6.2)
+      '@rollup/plugin-typescript': 11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.7.3)
       merge-anything: 6.0.6
       rollup: 4.53.3
       rollup-plugin-delete: 2.2.0(rollup@4.53.3)
       rollup-plugin-external-globals: 0.11.0(rollup@4.53.3)
       rollup-plugin-import-assets: 1.1.1(rollup@4.53.3)
       tslib: 2.7.0
-      typescript: 5.6.2
+      typescript: 5.7.3
 
   '@decky/ui@4.12.0': {}
 
@@ -1168,11 +1213,11 @@ snapshots:
     optionalDependencies:
       rollup: 4.53.3
 
-  '@rollup/plugin-typescript@11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.6.2)':
+  '@rollup/plugin-typescript@11.1.6(rollup@4.53.3)(tslib@2.7.0)(typescript@5.7.3)':
     dependencies:
       '@rollup/pluginutils': 5.3.0(rollup@4.53.3)
       resolve: 1.22.11
-      typescript: 5.6.2
+      typescript: 5.7.3
     optionalDependencies:
       rollup: 4.53.3
       tslib: 2.7.0
@@ -1285,6 +1330,8 @@ snapshots:
 
   '@types/estree@1.0.8': {}
 
+  '@types/history@4.7.11': {}
+
   '@types/json-schema@7.0.15': {}
 
   '@types/node@22.7.4':
@@ -1293,6 +1340,11 @@ snapshots:
 
   '@types/react-dom@19.1.1(@types/react@19.1.1)':
     dependencies:
+      '@types/react': 19.1.1
+
+  '@types/react-router@5.1.20':
+    dependencies:
+      '@types/history': 4.7.11
       '@types/react': 19.1.1
 
   '@types/react@19.1.1':
@@ -1392,6 +1444,41 @@ snapshots:
 
   '@xtuc/long@4.2.2': {}
 
+  '@zag-js/core@1.49.5':
+    dependencies:
+      '@zag-js/dom-query': 1.49.5
+      '@zag-js/utils': 1.49.5
+
+  '@zag-js/dom-query@1.49.5':
+    dependencies:
+      '@zag-js/types': 1.49.5
+
+  '@zag-js/react@1.49.5(react-dom@19.2.4(react@18.3.1))(react@18.3.1)':
+    dependencies:
+      '@zag-js/core': 1.49.5
+      '@zag-js/store': 1.49.5
+      '@zag-js/types': 1.49.5
+      '@zag-js/utils': 1.49.5
+      react: 18.3.1
+      react-dom: 19.2.4(react@18.3.1)
+
+  '@zag-js/store@1.49.5':
+    dependencies:
+      proxy-compare: 3.0.1
+
+  '@zag-js/types@1.49.5':
+    dependencies:
+      csstype: 3.2.4
+
+  '@zag-js/utils@1.49.5': {}
+
+  '@zag-js/vanilla@1.49.5':
+    dependencies:
+      '@zag-js/core': 1.49.5
+      '@zag-js/store': 1.49.5
+      '@zag-js/types': 1.49.5
+      '@zag-js/utils': 1.49.5
+
   acorn-import-attributes@1.9.5(acorn@8.12.1):
     dependencies:
       acorn: 8.12.1
@@ -1475,6 +1562,8 @@ snapshots:
       which: 2.0.2
 
   csstype@3.1.3: {}
+
+  csstype@3.2.4: {}
 
   deepmerge@4.3.1: {}
 
@@ -1749,6 +1838,8 @@ snapshots:
 
   prettier@3.9.1: {}
 
+  proxy-compare@3.0.1: {}
+
   punycode@2.3.1: {}
 
   queue-microtask@1.2.3: {}
@@ -1762,7 +1853,7 @@ snapshots:
       react: 18.3.1
       scheduler: 0.27.0
 
-  react-icons@5.3.0(react@18.3.1):
+  react-icons@5.7.0(react@18.3.1):
     dependencies:
       react: 18.3.1
 
@@ -1918,7 +2009,7 @@ snapshots:
 
   tslib@2.7.0: {}
 
-  typescript@5.6.2: {}
+  typescript@5.7.3: {}
 
   undici-types@6.19.8: {}
 
@@ -1933,11 +2024,6 @@ snapshots:
       punycode: 2.3.1
 
   url-join@4.0.1: {}
-
-  use-immer@0.11.0(immer@11.1.3)(react@18.3.1):
-    dependencies:
-      immer: 11.1.3
-      react: 18.3.1
 
   use-sync-external-store@1.6.0(react@18.3.1):
     dependencies:

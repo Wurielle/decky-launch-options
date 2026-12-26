@@ -1,4 +1,4 @@
-import { fetchNoCors, toaster } from "@decky/api"
+import { fetchNoCors } from "@decky/api"
 import {
   DialogBody,
   DialogButton,
@@ -12,11 +12,7 @@ import {
   showModal,
   SteamSpinner,
 } from "@decky/ui"
-import {
-  QueryClientProvider,
-  useQueries,
-  useQuery,
-} from "@tanstack/react-query"
+import { useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { FaCheckCircle } from "react-icons/fa"
 import { ActionMenuButton } from "../../components/action-menu-button"
@@ -30,23 +26,19 @@ import {
 import { ModalScrollContent } from "../../components/modal-scroll-content"
 import { StateMessage } from "../../components/state-message"
 import { TabLoading } from "../../components/tab-loading"
-import { useSettings } from "../../hooks"
-import { presetPersistence, queryClient } from "../../queries/settings"
+import { usePresetSettings } from "./use-preset-settings"
+import { PluginProvider } from "../../components/plugin-provider"
+import { presetPersistence } from "../../stores"
 import { presetRestorationKey } from "../../queries/preset-persistence"
-import { launchOptionFactory, routes, type Recipe } from "../../shared"
-import { getRecipesUrl, readRecipeCatalog } from "../recipe-store/recipes"
-import { getStores } from "../recipe-store/store"
+import { routes } from "../../core/shared"
+import { recipeStores } from "../../adapters/decky/recipe-store"
 import {
-  fetchPresetResource,
-  downloadHttpError,
-  presetQueryOptions,
-} from "./discovery"
-import {
-  bindPresetToApp,
-  isPresetSelected,
-  prepareRecipeImport,
-  resolvePreset,
-} from "./model"
+  createPresetController,
+  presetCatalogQuery,
+  presetList,
+  presetQueries,
+  presetRestorationQuery,
+} from "./workflow"
 import type { AppPreset } from "./model"
 
 function PresetAuthor({ author }: { author: string }) {
@@ -90,28 +82,19 @@ function PresetLoading({ label }: { label: string }) {
   )
 }
 
-function readStores() {
-  try {
-    return { stores: getStores(), error: "" }
-  } catch (error) {
-    return {
-      stores: [],
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-}
-
-export function AppPresets({ appid }: { appid: string }) {
-  const restoring = useQuery({
-    queryKey: presetRestorationKey,
-    queryFn: () => presetPersistence.ready.then(() => true),
-    staleTime: Infinity,
-    gcTime: Infinity,
-    // Restoring local data must also run when the network is offline.
-    networkMode: "always",
-  }).isPending
-  const [configuration, setConfiguration] = useState(readStores)
-  const { settings, loading, resetAppLaunchOptionSelection } = useSettings()
+export function AppPresets({
+  appid,
+  onReset,
+}: {
+  appid: string
+  onReset: () => void
+}) {
+  const { settings, loading, queryClient, toProfileKey } = usePresetSettings()
+  const restoring = useQuery(
+    presetRestorationQuery(presetRestorationKey, presetPersistence),
+    queryClient,
+  ).isPending
+  const [configuration, setConfiguration] = useState(recipeStores.read)
   const dialog = useRef<{ Close: () => void } | null>(null)
   const operation = useRef<AbortController | null>(null)
   useEffect(
@@ -121,45 +104,25 @@ export function AppPresets({ appid }: { appid: string }) {
     },
     [appid],
   )
-  const queries = useQueries({
-    queries: configuration.stores
-      .flatMap((store) => [
-        presetQueryOptions(store, appid, fetchNoCors),
-        presetQueryOptions(store, "*", fetchNoCors),
-      ])
-      .map((options) => ({ ...options, enabled: !restoring })),
-  })
-  const fetching = queries.some((query) => query.isFetching)
-  const stores = configuration.stores.map((source, index) => {
-    const game = queries[index * 2]
-    const global = queries[index * 2 + 1]
-    return {
-      ...source,
-      presets: [
-        ...(game.data?.presets ?? []).map((preset) =>
-          bindPresetToApp(preset, source, appid),
-        ),
-        ...(global.data?.presets ?? []).map((preset) =>
-          bindPresetToApp(preset, source, appid, "*"),
-        ),
-      ],
-      errors: [
-        ...new Set(
-          [game, global].flatMap((query) => [
-            ...(query.error ? [query.error.message] : []),
-            ...(query.data?.errors ?? []),
-          ]),
-        ),
-      ],
-    }
-  })
-  const hasContent = stores.some(({ presets }) => presets.length > 0)
-  const pending =
-    restoring ||
-    (!hasContent &&
-      queries.some(
-        (query) => !query.data && (query.isFetching || query.isPending),
-      ))
+  const queries = useQueries(
+    {
+      queries: presetQueries(
+        configuration.stores,
+        appid,
+        fetchNoCors,
+        restoring,
+      ),
+    },
+    queryClient,
+  )
+  const { stores, pending, fetching } = presetList(
+    configuration.stores,
+    appid,
+    queries,
+    restoring,
+    settings,
+    toProfileKey(appid),
+  )
 
   return (
     <LaunchOptionFocusList
@@ -176,7 +139,7 @@ export function AppPresets({ appid }: { appid: string }) {
               style={{ width: "100%" }}
               disabled={restoring || fetching}
               onClick={() => {
-                setConfiguration(readStores())
+                setConfiguration(recipeStores.read())
                 for (const query of queries) void query.refetch()
               }}
             >
@@ -194,7 +157,7 @@ export function AppPresets({ appid }: { appid: string }) {
                 },
                 {
                   label: "Reset launch options selection",
-                  onSelected: () => resetAppLaunchOptionSelection(appid),
+                  onSelected: onReset,
                 },
               ]}
             />
@@ -208,20 +171,13 @@ export function AppPresets({ appid }: { appid: string }) {
           {configuration.error && (
             <StateMessage role="alert">{configuration.error}</StateMessage>
           )}
-          {!hasContent && !configuration.error && (
+          {!stores.length && !configuration.error && (
             <StateMessage>No presets found for this app.</StateMessage>
           )}
-          {stores.map(({ url, store, presets, errors }) => {
-            if (!presets.length) return null
+          {stores.map(({ url, store, game, global, errors }) => {
             const sections = [
-              {
-                label: "Game presets",
-                presets: presets.filter((preset) => preset.sourceAppid !== "*"),
-              },
-              {
-                label: "Global presets",
-                presets: presets.filter((preset) => preset.sourceAppid === "*"),
-              },
+              { label: "Game presets", presets: game },
+              { label: "Global presets", presets: global },
             ].filter((section) => section.presets.length > 0)
             return (
               <div key={url}>
@@ -246,13 +202,7 @@ export function AppPresets({ appid }: { appid: string }) {
                 {sections.map((section) => (
                   <section key={section.label} aria-label={section.label}>
                     <LabeledDivider label={section.label} />
-                    {section.presets.map((preset) => {
-                      let selected = false
-                      try {
-                        selected = isPresetSelected(preset, settings)
-                      } catch {
-                        /* Invalid presets are not marked selected. */
-                      }
+                    {section.presets.map(({ preset, selected }) => {
                       return (
                         <Field
                           key={preset.key}
@@ -297,13 +247,13 @@ export function AppPresets({ appid }: { appid: string }) {
                               operation.current?.abort()
                               operation.current = new AbortController()
                               const modal = showModal(
-                                <QueryClientProvider client={queryClient}>
+                                <PluginProvider>
                                   <PresetDialog
                                     preset={preset}
                                     signal={operation.current.signal}
                                     onClose={() => modal.Close()}
                                   />
-                                </QueryClientProvider>,
+                                </PluginProvider>,
                               )
                               dialog.current = modal
                             }}
@@ -333,102 +283,28 @@ export function PresetDialog({
   signal: AbortSignal
   onClose: () => void
 }) {
-  const { settings, loading, savePresetRecipe, applyAppPreset } = useSettings()
+  const inputs = usePresetSettings()
   const [busy, setBusy] = useState(false)
-  const busyRef = useRef(false)
+  const [error, setError] = useState("")
+  const [controller] = useState(() => createPresetController(setBusy, setError))
   const applyButtonRef = useRef<HTMLDivElement>(null)
   const reviewButtonRef = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState("")
-  const controller = useRef(new AbortController())
-  useEffect(() => {
-    const abort = () => controller.current.abort()
-    if (signal.aborted) abort()
-    signal.addEventListener("abort", abort, { once: true })
-    return () => {
-      signal.removeEventListener("abort", abort)
-      abort()
-    }
-  }, [signal])
-  let resolution: ReturnType<typeof resolvePreset> = {
-    selected: [],
-    missing: preset.launchOptions,
-    protectedOptions: [],
-  }
-  let invalidPreset = false
-  try {
-    resolution = resolvePreset(preset, settings)
-  } catch {
-    invalidPreset = true
-  }
-  const url = getRecipesUrl(preset.store.store)
-  const catalog = useQuery({
-    queryKey: ["store-recipes", url],
-    staleTime: 60_000,
-    retry: false,
-    enabled: resolution.missing.length > 0,
-    queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const response = await fetchPresetResource(url, fetchNoCors, signal)
-      if (!response.ok) throw downloadHttpError(response.status, "recipes")
-      return readRecipeCatalog(response)
-    },
-  })
-  const recipes: Recipe[] = catalog.data ?? []
-  const previews = recipes
-    .filter((recipe) =>
-      preset.launchOptions.some(
-        (reference) => reference.recipeId === recipe.id,
-      ),
-    )
-    .map((recipe) => prepareRecipeImport(recipe, preset.store, settings))
-  const previewOptions = previews
-    .flatMap((recipe) => recipe.launchOptions ?? [])
-    .map(launchOptionFactory)
-  // Check the complete known choices before allowing a subset application, not
-  // only the already imported part of a potentially conflicting preset.
-  try {
-    resolution = resolvePreset(preset, settings, previewOptions)
-  } catch {
-    invalidPreset = true
-  }
-  const missingRecipeIds = [
-    ...new Set(resolution.missing.map((reference) => reference.recipeId)),
-  ]
-  const missingRecipes = missingRecipeIds
-    .map((id) => recipes.find((recipe) => recipe.id === id))
-    .filter((recipe) => recipe !== undefined)
-  const unavailableRecipeIds = missingRecipeIds.filter(
-    (id) => !recipes.some((recipe) => recipe.id === id),
+  useEffect(() => controller.attach(signal), [controller, signal])
+  const catalog = useQuery(
+    presetCatalogQuery(preset, inputs.settings, fetchNoCors),
+    inputs.queryClient,
   )
+  const api = controller.connect(
+    preset,
+    inputs,
+    catalog.data ?? [],
+    importRecipe,
+    onClose,
+  )
+  const { items, hasMissing, missingRecipes, unavailableRecipeIds } = api
   const firstAvailableRecipeId = missingRecipes[0]?.id
-  const run = async (action: () => Promise<void>) => {
-    if (
-      loading ||
-      invalidPreset ||
-      busyRef.current ||
-      controller.current.signal.aborted
-    )
-      return
-    busyRef.current = true
-    setBusy(true)
-    setError("")
-    try {
-      await action()
-    } catch (error) {
-      if (!controller.current.signal.aborted)
-        setError(error instanceof Error ? error.message : String(error))
-    } finally {
-      busyRef.current = false
-      if (!controller.current.signal.aborted) setBusy(false)
-    }
-  }
   return (
-    <ModalRoot
-      onCancel={() => {
-        controller.current.abort()
-        onClose()
-      }}
-      bAllowFullSize
-    >
+    <ModalRoot onCancel={api.close} bAllowFullSize>
       <Focusable flow-children="column">
         <DialogHeader
           style={{
@@ -490,26 +366,12 @@ export function PresetDialog({
                       lineHeight: 1.5,
                     }}
                   >
-                    {preset.launchOptions.map((reference) => {
-                      const option =
-                        resolution.selected.find(
-                          (option) => option.id === reference.launchOptionId,
-                        ) ??
-                        previews
-                          .flatMap((recipe) => recipe.launchOptions ?? [])
-                          .find(
-                            (option) => option.id === reference.launchOptionId,
-                          )
-                      const skipped = resolution.protectedOptions.some(
-                        (item) => item.reference === reference,
-                      )
+                    {items.map(({ reference, option, missing, skipped }) => {
                       return (
                         <li key={JSON.stringify(reference)}>
                           {option?.name || reference.launchOptionId}
                           {option?.valueName ? ` (${option.valueName})` : ""}
-                          {resolution.missing.includes(reference) && (
-                            <span> — Not imported</span>
-                          )}
+                          {missing && <span> — Not imported</span>}
                           {skipped && <span> — Skipped</span>}
                         </li>
                       )
@@ -518,7 +380,10 @@ export function PresetDialog({
                 </>
               )}
             </div>
-            {resolution.missing.length > 0 && (
+            {api.validationError && (
+              <StateMessage role="alert">{`${api.validationError} Resolve this before adding recipes or applying the preset.`}</StateMessage>
+            )}
+            {hasMissing && !api.validationError && (
               <div
                 style={{ display: "flex", flexDirection: "column", gap: 12 }}
               >
@@ -544,7 +409,7 @@ export function PresetDialog({
                 )}
               </div>
             )}
-            {resolution.missing.length > 0 && catalog.error && (
+            {hasMissing && catalog.error && (
               <StateMessage role="alert">{catalog.error.message}</StateMessage>
             )}
             {error && <StateMessage role="alert">{error}</StateMessage>}
@@ -567,18 +432,8 @@ export function PresetDialog({
                       : undefined
                   }
                   key={recipe.id}
-                  disabled={busy || loading || invalidPreset}
-                  onClick={() =>
-                    void run(async () => {
-                      await importRecipe(
-                        prepareRecipeImport(recipe, preset.store, settings),
-                        {
-                          save: savePresetRecipe,
-                          signal: controller.current.signal,
-                        },
-                      )
-                    })
-                  }
+                  disabled={busy || api.disabled}
+                  onClick={() => void api.review(recipe)}
                 >{`Add ${recipe.name} recipe`}</DialogButton>
               ))}
             </Focusable>
@@ -592,30 +447,12 @@ export function PresetDialog({
             <DialogButtonPrimary
               style={{ flex: 1 }}
               ref={applyButtonRef}
-              disabled={loading || busy || invalidPreset}
-              onClick={() =>
-                void run(async () => {
-                  const outcome = await applyAppPreset(preset, previewOptions)
-                  if (controller.current.signal.aborted) return
-                  onClose()
-                  toaster.toast({
-                    title: `Applied ${preset.name} preset`,
-                    body: `${outcome.selected} launch option${outcome.selected === 1 ? "" : "s"} applied`,
-                  })
-                })
-              }
+              disabled={busy || api.disabled}
+              onClick={() => void api.apply()}
             >
-              {resolution.missing.length
-                ? "Apply preset anyway"
-                : "Apply preset"}
+              {hasMissing ? "Apply preset anyway" : "Apply preset"}
             </DialogButtonPrimary>
-            <DialogButton
-              style={{ flex: 1 }}
-              onClick={() => {
-                controller.current.abort()
-                onClose()
-              }}
-            >
+            <DialogButton style={{ flex: 1 }} onClick={api.close}>
               Close
             </DialogButton>
           </Focusable>

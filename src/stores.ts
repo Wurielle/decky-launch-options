@@ -1,72 +1,28 @@
-import { produce } from "immer"
-import { Store, StoreOptions } from "@tanstack/react-store"
+import {
+  platformAdapter,
+  storeAdapter,
+  launchOptionsLifecycle,
+} from "./adapters/decky"
+import { createPresetPersistence } from "./queries/preset-persistence"
+import { createLaunchOptionsCore } from "./core/create-core"
+import type { SettingsWriteFence } from "./core/settings-service"
 
-function createStore<S>(
-  state: S,
-  options: StoreOptions<S, (state: S) => void> = {},
-) {
-  return new Store<S, (state: S) => void>(state, {
-    updateFn: (state) => (updater) => produce(state, updater),
-    ...options,
-  })
-}
-
-export const settingsLocalStorageKey = "decky-launch-options-settings"
-const settingsLocalStorageValue = localStorage.getItem(settingsLocalStorageKey)
-const savedSettingsStoreState = settingsLocalStorageValue
-  ? JSON.parse(settingsLocalStorageValue)
-  : {}
-
-export type LaunchOptionSort =
-  | "local-alphabetical"
-  | "local-active"
-  | "global-alphabetical"
-  | "global-active"
-
-interface SettingsStoreState {
-  autoManageLaunchOptions: boolean
-  autoManageNonSteamLaunchOptions: boolean
-  useHierarchy: boolean
-  showCommands: boolean
-  launchOptionSort: LaunchOptionSort
-}
-
-export const launchOptionSortOptions: Array<{
-  data: LaunchOptionSort
-  label: string
-}> = [
-  { data: "local-alphabetical", label: "Local - Alphabetical" },
-  { data: "local-active", label: "Local - Active" },
-  { data: "global-alphabetical", label: "Global - Alphabetical" },
-  { data: "global-active", label: "Global - Active" },
-]
-
-const defaultSettingsStoreState: SettingsStoreState = {
-  autoManageLaunchOptions: true,
-  autoManageNonSteamLaunchOptions: false,
-  useHierarchy: true,
-  showCommands: false,
-  launchOptionSort: "global-active",
-}
-export const settingsStore = createStore<SettingsStoreState>(
-  {
-    ...defaultSettingsStoreState,
-    ...savedSettingsStoreState,
-    autoManageLaunchOptions:
-      savedSettingsStoreState.autoManageLaunchOptions ??
-      savedSettingsStoreState.autoUpdateLaunchOptions ??
-      defaultSettingsStoreState.autoManageLaunchOptions,
-  },
-  {
-    onUpdate() {
-      localStorage.setItem(
-        settingsLocalStorageKey,
-        JSON.stringify(settingsStore.state),
-      )
-    },
-  },
-)
-
-settingsStore.subscribe(({ currentVal }) => {
-  localStorage.setItem(settingsLocalStorageKey, JSON.stringify(currentVal))
+// Decky replaces the entire bundle on reload, including the adapter and all
+// module-level state. The same window owns the file across those lifetimes.
+const host = window as Window & { dloSettingsWrites?: SettingsWriteFence }
+export const {
+  preferences: preferencesStore,
+  settings: settingsService,
+  sync: launchOptionsSyncService,
+} = createLaunchOptionsCore({
+  platform: platformAdapter,
+  store: storeAdapter,
+  isActive: () => launchOptionsLifecycle.active,
+  fence: (host.dloSettingsWrites ??= {}),
+  onSubscriberError: (error) =>
+    console.error("DLO settings listener failed", error),
 })
+
+export const presetPersistence = createPresetPersistence(
+  settingsService.queryClient,
+)

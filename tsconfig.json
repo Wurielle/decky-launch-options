@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "outDir": "dist",
+    "rewriteRelativeImportExtensions": true,
     "module": "ESNext",
     "target": "ES2020",
     "jsx": "react-jsx",

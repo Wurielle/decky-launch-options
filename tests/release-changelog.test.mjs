@@ -10,6 +10,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { setTimeout } from "node:timers/promises"
 
@@ -17,7 +18,7 @@ const root = new URL("../", import.meta.url)
 const workflow = readFileSync(
   new URL(".github/workflows/release.yml", root),
   "utf8",
-)
+).replaceAll("\r\n", "\n")
 
 function storeFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "dlo-store-merge-"))
@@ -349,7 +350,7 @@ test("store ranges use the previous store build and stay pinned on reruns", () =
         execFileSync(
           "python3",
           [
-            new URL(".github/scripts/changelog.py", root).pathname,
+            fileURLToPath(new URL(".github/scripts/changelog.py", root)),
             "v1.1.0",
             "v1.0.1",
           ],
@@ -380,7 +381,7 @@ test("store ranges use the previous store build and stay pinned on reruns", () =
     const outputs = Object.fromEntries(
       readFileSync(join(directory, "outputs"), "utf8")
         .trim()
-        .split("\n")
+        .split(/\r?\n/)
         .map((line) => line.split("=")),
     )
     assert.equal(outputs.from, previousStore)

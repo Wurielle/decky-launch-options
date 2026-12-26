@@ -1,3 +1,10 @@
+import { setup } from "./core-fixture.mjs"
+import { settle, startMachine } from "./machine-fixture.mjs"
+import {
+  connect,
+  recipeImportMachine,
+} from "../src/core/machines/recipe-import.ts"
+import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
@@ -5,22 +12,25 @@ import { test } from "node:test"
 import { sourceModule } from "./source-module.mjs"
 
 const { launchOptionFactory } = await import(
-  await sourceModule("src/shared.ts")
-)
-const { createPresetActions } = await import(
-  await sourceModule("src/teams/app-presets/actions.ts")
+  await sourceModule("src/core/shared.ts")
 )
 const { createLaunchOptionActions } = await import(
-  await sourceModule("src/settings/launch-option-actions.ts")
+  await sourceModule("src/core/settings/launch-option-actions.ts")
 )
-const { prepareRecipeImport, parsePreset, isPresetSelected } = await import(
-  await sourceModule("src/teams/app-presets/model.ts")
+const {
+  prepareRecipeImport,
+  parsePreset,
+  isPresetSelected,
+  reviewPresetRecipe,
+} = await import(await sourceModule("src/teams/app-presets/model.ts"))
+const { createPresetActions } = await import(
+  await sourceModule("src/teams/app-presets/actions.ts")
 )
 const {
   getLaunchOptionState,
   getSelectedValueIdLaunchOptionId,
   normalizeSettings,
-} = await import(await sourceModule("src/utils/settings.ts"))
+} = await import(await sourceModule("src/core/utils/settings.ts"))
 const store = {
   url: "https://example.test/store.json",
   store: {
@@ -61,7 +71,7 @@ const original = () => ({
 })
 function fixture(initial = original()) {
   let settings = initial
-  const actions = createPresetActions(
+  const actions = presetActions(
     () => settings,
     async (next) => {
       settings = normalizeSettings(JSON.parse(JSON.stringify(next)))
@@ -362,6 +372,209 @@ test("preset reimport preserves existing ordinary global and implicit defaults i
   }
 })
 
+test("preset recovery cannot promote a moved option ahead of an implicit dropdown default", async () => {
+  const initial = original()
+  initial.profiles[42] = { state: {}, originalLaunchOptions: "" }
+  initial.launchOptions.push(
+    launchOptionFactory({ id: "a", on: "QUALITY=a" }),
+    launchOptionFactory({ id: "b", valueId: "quality", on: "QUALITY=b" }),
+  )
+  const f = fixture(initial)
+  const recovery = {
+    id: "renderer",
+    name: "Renderer",
+    launchOptions: [
+      { id: "a", valueId: "quality", on: "QUALITY=a", fallbackValue: true },
+      { id: "missing", on: "RENDERER=1" },
+    ],
+  }
+  const apps = ["42", "77", "99999"]
+  const before = apps.map((id) => runtime(f.settings, id))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await f.import(recovery)
+    assert.deepEqual(f.settings.profiles, initial.profiles)
+    assert.equal(
+      f.settings.launchOptions.find((item) => item.id === "a").valueId,
+      "quality",
+    )
+    for (const [index, id] of apps.entries()) {
+      assert.equal(
+        getSelectedValueIdLaunchOptionId(f.settings, id, "quality"),
+        "b",
+      )
+      assert.equal(getLaunchOptionState(f.settings, id, "missing"), false)
+      assert.deepEqual(runtime(f.settings, id), before[index])
+    }
+  }
+  const selection = parsePreset(
+    {
+      ...presetData,
+      launchOptions: [{ recipeId: "renderer", launchOptionId: "a" }],
+    },
+    `${presetData.id}.json`,
+    store,
+    "42",
+  )
+  await f.actions.applyAppPreset(selection)
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(f.settings, "42", "quality"),
+    "a",
+  )
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(f.settings, "77", "quality"),
+    "b",
+  )
+})
+
+async function recoveryFixture(t, options, states, launchOptions) {
+  const { platform, settings } = setup(t)
+  platform.data = {
+    launchOptions: options.map(launchOptionFactory),
+    profiles: Object.fromEntries(
+      Object.entries(states).map(([id, state]) => [
+        id,
+        { state, originalLaunchOptions: "" },
+      ]),
+    ),
+    environmentVariableMerges: [],
+  }
+  await settings.load()
+  const actions = createPresetActions(settings.update, {
+    toProfileKey: (id) => id,
+  })
+  const input = { id: "renderer", name: "Renderer", launchOptions }
+  return {
+    actions,
+    async recover() {
+      const current = settings.store.state
+      const validate = reviewPresetRecipe(launchOptions, current)
+      const review = startMachine(t, recipeImportMachine, connect, {
+        settings,
+        initialRecipe: prepareRecipeImport(input, store, current),
+        save: (rows, merges) =>
+          actions.savePresetRecipe(rows, merges, validate),
+      })
+      review.api().submit()
+      await settle()
+      await settings.flush()
+      await settle()
+      assert.equal(review.api().state, "closed", review.api().error)
+      await settings.load()
+      const saved = settings.store.state
+      assert.deepEqual(
+        saved.launchOptions.map((item) => item.id).sort(),
+        launchOptions.map((item) => item.id).sort(),
+      )
+      return saved
+    },
+  }
+}
+
+for (const name of ["FPS", "Show FPS"]) {
+  for (const [move, destination] of [
+    ["chain", "render"],
+    ["swap", "quality"],
+    ["empty", ""],
+    ["join", "fps"],
+  ]) {
+    test(`reviewed preset dropdown ${move} preserves defaults through reimport (${name})`, async (t) => {
+      const a = {
+        id: "a",
+        name,
+        valueId: "quality",
+        on: "A=1",
+        fallbackValue: name === "FPS",
+      }
+      const b = { id: "b", name: "Graphics", valueId: "fps", on: "B=1" }
+      const f = await recoveryFixture(
+        t,
+        [a, b],
+        { 42: {}, 77: { other: true }, 99: { a: false } },
+        [
+          { ...a, valueId: "fps" },
+          { ...b, valueId: destination },
+          { id: "missing", name: "Memory", on: "M=1" },
+        ],
+      )
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const saved = await f.recover()
+        const moved = saved.launchOptions.find((item) => item.id === "a")
+        assert.equal(moved.valueId, "fps")
+        assert.equal(moved.fallbackValue, move !== "join" && a.fallbackValue)
+        for (const id of ["42", "77", "99", "99999"]) {
+          assert.equal(
+            getLaunchOptionState(saved, id, "a"),
+            move !== "join" && id !== "99",
+          )
+          assert.equal(getLaunchOptionState(saved, id, "b"), !!destination)
+          assert.equal(getLaunchOptionState(saved, id, "missing"), false)
+        }
+      }
+    })
+  }
+
+  for (const destination of ["sole value", "new", "existing", "renamed"]) {
+    test(`reviewed preset converts ${name} without enabling it or carrying Off across (${destination})`, async (t) => {
+      const a = { id: "a", name, on: "DXVK_HUD=fps" }
+      const b = {
+        id: "b",
+        name: "Graphics",
+        on: "DXVK_HUD=devinfo",
+        valueId: "hud",
+      }
+      const missing = {
+        id: "missing",
+        name: "Memory",
+        on: "DXVK_HUD=memory",
+        valueId: destination === "sole value" ? "" : "hud",
+      }
+      const populated = destination === "existing" || destination === "renamed"
+      const f = await recoveryFixture(
+        t,
+        populated
+          ? [a, { ...b, valueId: destination === "renamed" ? "old" : "hud" }]
+          : [a],
+        {
+          42: {},
+          77: { a: false },
+          88: populated ? { a: false, b: true } : { a: true },
+          99: populated ? { b: false } : {},
+        },
+        [{ ...a, valueId: "hud" }, missing, ...(populated ? [b] : [])],
+      )
+      const selection = parsePreset(
+        {
+          ...presetData,
+          launchOptions: [{ recipeId: "renderer", launchOptionId: "missing" }],
+        },
+        `${presetData.id}.json`,
+        store,
+        "42",
+      )
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const saved = await f.recover()
+        const selected = (id) =>
+          getSelectedValueIdLaunchOptionId(saved, id, "hud")
+        const inherited = populated ? "b" : null
+        assert.equal(isPresetSelected(selection, saved), attempt === 1)
+        assert.equal(
+          selected("42"),
+          attempt && missing.valueId ? "missing" : inherited,
+        )
+        assert.equal(selected("77"), inherited)
+        assert.equal(selected("88"), populated ? "b" : "a")
+        assert.equal(selected("99"), null)
+        assert.equal(selected("99999"), inherited)
+        assert.equal(
+          runtime(saved, "77")[1].DXVK_HUD,
+          populated ? "devinfo" : undefined,
+        )
+        if (!attempt) await f.actions.applyAppPreset(selection)
+      }
+    })
+  }
+}
+
 test("new preset boolean off commands remain inert while ordinary boolean off semantics are unchanged", async () => {
   const f = fixture()
   await f.import({
@@ -529,4 +742,53 @@ test("preset recovery preserves entire globally protected definitions and app st
   )
   assert.deepEqual(runtime(f.settings, "99999"), runtime(before, "99999"))
   assert.deepEqual(runtime(f.settings, "77"), runtime(before, "77"))
+})
+
+test("preset import rechecks global protection when a queued edit rolls back", async (t) => {
+  const { platform, settings, events, store } = setup(t)
+  platform.data = original()
+  await settings.load()
+  const save = platform.saveSettings
+  const gate = Promise.withResolvers()
+  platform.saveSettings = async () => {
+    platform.saveSettings = save
+    await gate.promise
+  }
+  const rejected = assert.rejects(
+    settings.update((draft) => {
+      draft.launchOptions[0].enableGlobally = false
+    }),
+    /failed/,
+  )
+  const queued = createPresetActions(settings.update, store).savePresetRecipe(
+    [
+      launchOptionFactory({ id: "unrelated", on: "--foreign" }),
+      launchOptionFactory({ id: "new", on: "--new" }),
+    ],
+    [],
+  )
+  assert.equal(
+    settings.store.state.launchOptions.find(
+      (option) => option.id === "unrelated",
+    ).on,
+    "--foreign",
+  )
+  gate.reject(new Error("failed"))
+  await Promise.all([rejected, queued])
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "unrelated").on,
+    "UNRELATED=kept",
+  )
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "unrelated")
+      .enableGlobally,
+    true,
+  )
+  assert.equal(
+    platform.data.launchOptions.find((option) => option.id === "new")
+      .requireExplicitSelection,
+    true,
+  )
+  assert.deepEqual(platform.data.profiles, original().profiles)
+  assert.deepEqual(events, ["save"])
 })

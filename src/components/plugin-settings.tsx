@@ -6,27 +6,30 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import {
-  type LaunchOptionSort,
-  launchOptionSortOptions,
-  settingsStore,
-} from "../stores"
+import type { LaunchOptionSort } from "../core/adapters"
+import { usePlugin } from "./plugin-provider"
+
+const launchOptionSortOptions: Array<{
+  data: LaunchOptionSort
+  label: string
+}> = [
+  { data: "local-alphabetical", label: "Local - Alphabetical" },
+  { data: "local-active", label: "Local - Active" },
+  { data: "global-alphabetical", label: "Global - Alphabetical" },
+  { data: "global-active", label: "Global - Active" },
+]
 
 export function PluginSettings() {
-  const autoManageLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageLaunchOptions,
-  )
-  const autoManageNonSteamLaunchOptions = useStore(
-    settingsStore,
-    (state) => state.autoManageNonSteamLaunchOptions,
-  )
-  const useHierarchy = useStore(settingsStore, (state) => state.useHierarchy)
-  const showCommands = useStore(settingsStore, (state) => state.showCommands)
-  const launchOptionSort = useStore(
-    settingsStore,
-    (state) => state.launchOptionSort,
-  )
+  const { preferences, store, onNotify } = usePlugin()
+  const save = (update: Parameters<typeof preferences.setState>[0]) => {
+    try {
+      preferences.setState(update)
+    } catch {
+      onNotify({ tone: "error", title: "Unable to save plugin preferences" })
+    }
+  }
+  const { autoManageByScope, useHierarchy, showCommands, launchOptionSort } =
+    useStore(preferences)
 
   return (
     <>
@@ -36,48 +39,34 @@ export function PluginSettings() {
             rgOptions={launchOptionSortOptions}
             selectedOption={launchOptionSort}
             onChange={(option: SingleDropdownOption) => {
-              settingsStore.setState((state) => {
+              save((state) => {
                 state.launchOptionSort = option.data as LaunchOptionSort
               })
             }}
           />
         </Field>
       </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField
-          checked={autoManageLaunchOptions}
-          onChange={(value) => {
-            settingsStore.setState((state) => {
-              state.autoManageLaunchOptions = value
-            })
-          }}
-          description={
-            'Let Decky Launch Options manage the "Launch Options" field for Steam apps automatically'
-          }
-          label={"Auto-manage Steam App Launch Options"}
-          bottomSeparator={"none"}
-        />
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField
-          checked={autoManageNonSteamLaunchOptions}
-          onChange={(value) => {
-            settingsStore.setState((state) => {
-              state.autoManageNonSteamLaunchOptions = value
-            })
-          }}
-          description={
-            'Let Decky Launch Options manage the "Launch Options" field for non-Steam apps automatically'
-          }
-          label={"Auto-manage Non-Steam App Launch Options"}
-          bottomSeparator={"none"}
-        />
-      </PanelSectionRow>
+      {store.capabilities.autoManage &&
+        store.autoManageScopes.map((scope) => (
+          <PanelSectionRow key={scope.id}>
+            <ToggleField
+              checked={autoManageByScope[scope.id]}
+              onChange={(value) => {
+                save((state) => {
+                  state.autoManageByScope[scope.id] = value
+                })
+              }}
+              description={scope.description}
+              label={scope.label}
+              bottomSeparator={"none"}
+            />
+          </PanelSectionRow>
+        ))}
       <PanelSectionRow>
         <ToggleField
           checked={useHierarchy}
           onChange={(value) => {
-            settingsStore.setState((state) => {
+            save((state) => {
               state.useHierarchy = value
             })
           }}
@@ -92,7 +81,7 @@ export function PluginSettings() {
         <ToggleField
           checked={showCommands}
           onChange={(value) => {
-            settingsStore.setState((state) => {
+            save((state) => {
               state.showCommands = value
             })
           }}
