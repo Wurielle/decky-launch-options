@@ -1,8 +1,6 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { readFile } from "node:fs/promises"
-import { pathToFileURL } from "node:url"
-import path from "node:path"
 import ts from "typescript"
 import { createSettingsService } from "../src/core/settings-service.ts"
 import { createLaunchOptionsSyncService } from "../src/core/launch-options-sync-service.ts"
@@ -23,7 +21,7 @@ const info = {
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",
   FULL_SH_COMMAND_PATH: "/home/deck/.dlo/run",
 }
-const fileURL = (name) => pathToFileURL(path.resolve(name)).href
+const fileURL = (name) => new URL(`../${name}`, import.meta.url)
 const dataURL = (source) =>
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 let fixture,
@@ -33,7 +31,7 @@ let fixture,
 
 // Load the Decky shell with in-memory Steam and backend I/O.
 async function sourceModule(name, imports) {
-  let source = ts.transpileModule(await readFile(name, "utf8"), {
+  let source = ts.transpileModule(await readFile(fileURL(name), "utf8"), {
     compilerOptions: {
       module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022,

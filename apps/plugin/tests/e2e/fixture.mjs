@@ -38,6 +38,7 @@ print(json.dumps(get_final_args_details(settings, appid)))
 `,
     ],
     {
+      cwd: new URL("../../../../", import.meta.url),
       input: JSON.stringify([data, id, executable]),
       encoding: "utf8",
       timeout: 10000,

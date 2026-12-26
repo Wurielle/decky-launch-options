@@ -13,13 +13,13 @@ The first command includes the second suite. Both run locally without connecting
 
 - `workflows.test.mjs` checks that updating a global recipe preserves Portal's opt-out, deleting a selected value restores the current fallback, and removing the last MangoHud merge rule lets priority win until reimport.
 - `shortcut.test.mjs` checks companion changes before and after manual Apply on Chrome with automation disabled. It also restores a previous Flatpak command from history, reopens the page, resolves arguments and verifies Revert.
-- `tests/launch-options-lifecycle.test.mjs` checks a Steam Properties edit across reload, Portal's next library visit and Revert. Run it with `pnpm test` or invoke that file directly with Node's test runner.
+- `apps/plugin/tests/launch-options-lifecycle.test.mjs` checks a Steam Properties edit across reload, Portal's next library visit and Revert. Run it with `pnpm test` or invoke that file directly with Node's test runner.
 - On with-store, `store.test.mjs` checks the two Reset actions on a preset, offline reuse of a cached universal preset on another game and deletion of a custom store while keeping imported choices.
 - `missing-override.test.mjs` intercepts both execution attempts and checks that a missing override falls back to Steam's original executable with its complete argument list. Neither executable starts.
 
 ## Advanced tab
 
-Run just these checks with `node --experimental-strip-types --test tests/e2e/advanced-*.test.mjs`. They use simulated Steam fields, Decky controls, file picker and clipboard. Use [the Advanced tab checklist](steam-deck.md#advanced-tab-checks) to verify native behavior.
+Run just these checks with `node --experimental-strip-types --test apps/plugin/tests/e2e/advanced-*.test.mjs`. They use simulated Steam fields, Decky controls, file picker and clipboard. Use [the Advanced tab checklist](steam-deck.md#advanced-tab-checks) to verify native behavior.
 
 - `advanced-commands.test.mjs` checks the displayed Current and Original values, Apply, Revert, Reset and per-game automation.
 - `advanced-override.test.mjs` checks manual entry, quoted arguments, Browse cancellation and selection, saved paths, disabling and clearing, executable replacement and isolation between games.
@@ -30,8 +30,8 @@ Run just these checks with `node --experimental-strip-types --test tests/e2e/adv
 Run both commands as the Deck user from the checkout, with Node 24, Python 3, Steam Gaming Mode, Decky and local Steam CEF debugging on port 8080. The installed standard build under `~/homebrew/plugins/Launch Options` must be trusted and retain its Rollup component names. These checks use the installed files, so confirm the build revision before testing.
 
 ```sh
-node tests/e2e/deck/advanced.mjs
-node tests/e2e/deck/advanced.mjs --faults
+node apps/plugin/tests/e2e/deck/advanced.mjs
+node apps/plugin/tests/e2e/deck/advanced.mjs --faults
 ```
 
 The runner mounts the installed frontend in a detached Steam React tree using Decky controls. It drives tab and menu callbacks, opens the backup list, and calls the installed Python handlers in fresh processes with a private temporary home. It compares actual backup files with the UI across reloads. The override test runs the installed launcher with a guarded `/usr/bin/printf` command. The runner removes its temporary library on exit.
@@ -69,8 +69,8 @@ grep -E '^Timestamp:|^AppID:|^DLO_QA_|^[0-9]+: -novid$' "$HOME/.dlo/debug.log" >
 Run the verifier where the checkout and filtered file are available. Supply the actual stages in launch order. For the main run use the first command. The second covers a separate preset launch from the corrected profile followed by Hollow Knight.
 
 ```sh
-node tests/e2e/verify-log.mjs ~/handheld-launches.txt setup control corrected renamed independent
-node tests/e2e/verify-log.mjs ~/preset-launches.txt preset independent
+node apps/plugin/tests/e2e/verify-log.mjs ~/handheld-launches.txt setup control corrected renamed independent
+node apps/plugin/tests/e2e/verify-log.mjs ~/preset-launches.txt preset independent
 ```
 
 Every stage requires one increasing timestamp, the correct AppID, exact QA markers and the expected count of intro flags. The verifier rejects extra QA variables, lost choices and duplicated arguments. It cannot prove the game responded or the controller worked. Record menu and exit results separately. The environment markers do not change actual graphics quality or FPS.

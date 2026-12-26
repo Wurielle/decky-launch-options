@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "outDir": "dist",
+    "noEmit": true,
     "rewriteRelativeImportExtensions": true,
     "module": "ESNext",
     "target": "ES2020",
