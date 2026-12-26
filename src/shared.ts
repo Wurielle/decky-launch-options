@@ -2,6 +2,9 @@ import { v4 as uuid } from "uuid"
 
 export const batchCreateLaunchOptionsEventType = "dlo-add-launch-options"
 export const importRecipeEventType = "dlo-add-recipe"
+export const getLaunchOptionsEventType = "dlo-get-launch-options"
+export const setAppLaunchOptionsEventType = "dlo-set-app-launch-options"
+export const getAppLaunchOptionsEventType = "dlo-get-app-launch-options"
 
 export const routes = {
   recipeStore: () => "/launch-options-store",

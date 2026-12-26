@@ -25,6 +25,7 @@ import {
   batchCreateLaunchOptions,
   importRecipe,
 } from "./components/batch-add-launch-options"
+import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
   launchOptionsLifecycle,
@@ -127,6 +128,7 @@ export default definePlugin(() => {
     onBatchCreateLaunchOptions,
   )
   window.addEventListener(importRecipeEventType as any, onImportRecipe)
+  const unregisterAppLaunchOptionsApi = registerAppLaunchOptionsApi()
   ;(window as any).hasDeckyLaunchOptions = true
   return {
     name: "Launch Options",
@@ -177,6 +179,7 @@ export default definePlugin(() => {
         onBatchCreateLaunchOptions,
       )
       window.removeEventListener(importRecipeEventType as any, onImportRecipe)
+      unregisterAppLaunchOptionsApi()
       delete (window as any).hasDeckyLaunchOptions
     },
   }

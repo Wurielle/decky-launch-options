@@ -2,6 +2,11 @@
   "branches": [
     "main",
     {
+      "name": "v1.9.x",
+      "range": "1.9.x",
+      "channel": "1.9.x"
+    },
+    {
       "name": "pre/rc",
       "channel": "pre/rc",
       "prerelease": "rc"
