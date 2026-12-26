@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createSettingsService } from "../src/core/settings-service.ts"
-import * as backups from "../src/core/machines/backups.ts"
-import * as imports from "../src/core/machines/recipe-import.ts"
+import { createSettingsService } from "../src/settings-service.ts"
+import * as backups from "../src/machines/backups.ts"
+import * as imports from "../src/machines/recipe-import.ts"
 import { setup, profileKey } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

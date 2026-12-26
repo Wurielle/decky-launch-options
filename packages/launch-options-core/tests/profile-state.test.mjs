@@ -4,9 +4,9 @@ import { appId, setup } from "./core-fixture.mjs"
 import {
   appLaunchOptionsMachine,
   connect,
-} from "../src/core/machines/app-launch-options.ts"
+} from "../src/machines/app-launch-options.ts"
 import { settle, startMachine } from "./machine-fixture.mjs"
-import { profileFactory } from "../src/core/shared.ts"
+import { profileFactory } from "../src/shared.ts"
 
 test("prototype names are ordinary option and profile keys across writes and reloads", async (t) => {
   const { settings, platform } = setup(t)

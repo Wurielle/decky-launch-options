@@ -1,5 +1,5 @@
 import { Field, Focusable, TextField } from "@decky/ui"
-import type { EnvironmentVariableMerge } from "../core/shared"
+import type { EnvironmentVariableMerge } from "launch-options-core/shared"
 
 interface EnvironmentVariableMergeFieldsProps {
   data: EnvironmentVariableMerge

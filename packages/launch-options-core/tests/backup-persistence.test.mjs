@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { backupsMachine, connect } from "../src/core/machines/backups.ts"
+import { backupsMachine, connect } from "../src/machines/backups.ts"
 import {
   appLaunchOptionsMachine,
   connect as connectApp,
-} from "../src/core/machines/app-launch-options.ts"
-import { createSettingsService } from "../src/core/settings-service.ts"
+} from "../src/machines/app-launch-options.ts"
+import { createSettingsService } from "../src/settings-service.ts"
 import { appId, profileKey, setup } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 
@@ -169,7 +169,7 @@ async function bundles(t) {
   const fence = {}
   const old = createSettingsService(platform, undefined, { fence })
   platform.backups = [row]
-  const replacement = await import("../src/core/settings-service.ts?next")
+  const replacement = await import("../src/settings-service.ts?next")
   const reload = async () => {
     old.dispose()
     const adapter = {

@@ -7,8 +7,8 @@ import {
   connectMasterDetail,
   launchOptionEditorMachine,
   masterDetailMachine,
-} from "../src/core/machines/index.ts"
-import { launchOptionFactory } from "../src/core/shared.ts"
+} from "../src/machines/index.ts"
+import { launchOptionFactory } from "../src/shared.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

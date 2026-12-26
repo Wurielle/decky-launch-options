@@ -10,8 +10,8 @@ import { SingleDropdownOption } from "@decky/ui/dist/components/Dropdown"
 import { useStore } from "@tanstack/react-store"
 import { useState } from "react"
 import { FaChevronDown, FaChevronUp } from "react-icons/fa"
-import type { connectLaunchOptionEditor } from "../core/machines"
-import { quickSelectChoices } from "../core/machines/launch-option-editor"
+import type { connectLaunchOptionEditor } from "launch-options-core/machines"
+import { quickSelectChoices } from "launch-options-core/machines/launch-option-editor"
 import {
   LaunchOptionControl,
   LaunchOptionControls,

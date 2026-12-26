@@ -41,18 +41,20 @@ jobs:
       - name: Commit formatting changes
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          source_dir=apps/decky-plugin/src
-          # Older branches still keep the plugin at the repository root.
-          if [[ ! -d "$source_dir" ]]; then
-            source_dir=src
+          sources=(src)
+          if [[ -d apps/decky-plugin/src ]]; then
+            sources=(apps/decky-plugin/src)
           fi
-          if git diff --quiet -- "$source_dir"; then
+          if [[ -d packages/launch-options-core/src ]]; then
+            sources+=(packages/launch-options-core/src)
+          fi
+          if git diff --quiet -- "${sources[@]}"; then
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$source_dir"
+          git add -- "${sources[@]}"
           git commit -m "style: format source"
           git push origin "HEAD:${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
 

@@ -1,6 +1,6 @@
-import type { OriginalLaunchOptionsBackup } from "./core/adapters"
+import type { OriginalLaunchOptionsBackup } from "launch-options-core/adapters"
 import { callable } from "@decky/api"
-import { Settings, StoredSettings } from "./core/shared"
+import { Settings, StoredSettings } from "launch-options-core/shared"
 
 export const get_info = callable<
   [],

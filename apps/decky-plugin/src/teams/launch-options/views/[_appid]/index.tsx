@@ -25,7 +25,7 @@ import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launc
 import {
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
-} from "../../../../core/machines"
+} from "launch-options-core/machines"
 import { AddLaunchOptionRow } from "../../components/add-launch-option-row"
 import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
 import { LaunchOptionList } from "../../components/launch-option-list"

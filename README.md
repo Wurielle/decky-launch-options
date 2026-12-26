@@ -633,9 +633,12 @@ to play games on regardless of your GPU.
 
 ## Development
 
-The pnpm workspace uses Nx to run tasks for `decky-plugin`. The frontend lives in `apps/decky-plugin/src`,
-including the headless core in `apps/decky-plugin/src/core`. Plugin tests live in `apps/decky-plugin/tests`.
-The workspace reserves `packages/` for future shared code.
+The pnpm workspace uses Nx to run two projects.
+
+- `apps/decky-plugin` contains the Decky frontend, host adapters and integration tests.
+- `packages/launch-options-core` contains the headless services, state machines and unit tests.
+  The plugin imports this workspace package directly. Rollup bundles it into the plugin.
+
 The repository root remains the Decky package, with `plugin.json`, the release version in `package.json`,
 the Python backend and the built frontend in `dist/`.
 
@@ -643,9 +646,10 @@ Use Node.js 24 and [pnpm](https://pnpm.io/installation#using-npm) 10.34.4. Run `
 repository root, then run these commands from the same directory.
 
 - `pnpm build` builds the frontend. Use `pnpm watch` to rebuild on changes.
-- `pnpm typecheck` checks the frontend. Use `pnpm check:core` to check just the core.
+- `pnpm typecheck` checks both projects. Use `pnpm check:core` to check just the core.
 - `pnpm format:check` checks formatting. Use `pnpm format` to apply fixes.
 - `pnpm test` runs the full regression suite, including `tests/release-changelog.test.mjs` at the root.
+- `pnpm exec nx test launch-options-core` runs the core unit tests in isolation.
 - `pnpm test:e2e` runs the Portal, Hollow Knight and Google Chrome scenarios. See the
   [test guide](apps/decky-plugin/tests/e2e/README.md) for prerequisites, Steam Deck checks and launch log verification.
 

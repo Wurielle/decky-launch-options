@@ -4,9 +4,9 @@ import test from "node:test"
 import {
   recipeImportMachine,
   connect,
-} from "../src/core/machines/recipe-import.ts"
-import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
-import { createLaunchOptionActions } from "../src/core/settings/launch-option-actions.ts"
+} from "../src/machines/recipe-import.ts"
+import { launchOptionFactory, profileFactory } from "../src/shared.ts"
+import { createLaunchOptionActions } from "../src/settings/launch-option-actions.ts"
 import { profileKey, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

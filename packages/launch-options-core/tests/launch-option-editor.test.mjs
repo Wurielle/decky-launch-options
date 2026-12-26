@@ -4,12 +4,12 @@ import test from "node:test"
 import {
   connect,
   launchOptionEditorMachine,
-} from "../src/core/machines/launch-option-editor.ts"
-import { launchOptionFactory, profileFactory } from "../src/core/shared.ts"
+} from "../src/machines/launch-option-editor.ts"
+import { launchOptionFactory, profileFactory } from "../src/shared.ts"
 import {
   connect as connectRecipe,
   recipeImportMachine,
-} from "../src/core/machines/recipe-import.ts"
+} from "../src/machines/recipe-import.ts"
 import { setup, appId, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 

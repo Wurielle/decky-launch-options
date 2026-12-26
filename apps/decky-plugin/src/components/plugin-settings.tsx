@@ -6,7 +6,7 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import type { LaunchOptionSort } from "../core/adapters"
+import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { usePlugin } from "./plugin-provider"
 
 const launchOptionSortOptions: Array<{

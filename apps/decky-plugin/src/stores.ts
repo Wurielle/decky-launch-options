@@ -3,8 +3,8 @@ import {
   storeAdapter,
   launchOptionsLifecycle,
 } from "./adapters/decky"
-import { createLaunchOptionsCore } from "./core/create-core"
-import type { SettingsWriteFence } from "./core/settings-service"
+import { createLaunchOptionsCore } from "launch-options-core"
+import type { SettingsWriteFence } from "launch-options-core/settings-service"
 
 // Decky replaces the entire bundle on reload, including the adapter and all
 // module-level state. The same window owns the file across those lifetimes.

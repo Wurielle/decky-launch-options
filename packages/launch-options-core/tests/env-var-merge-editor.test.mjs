@@ -3,7 +3,7 @@ import test from "node:test"
 import {
   connect,
   envVarMergeEditorMachine,
-} from "../src/core/machines/env-var-merge-editor.ts"
+} from "../src/machines/env-var-merge-editor.ts"
 import { setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

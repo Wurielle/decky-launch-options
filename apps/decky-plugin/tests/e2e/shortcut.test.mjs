@@ -4,18 +4,18 @@ import { readFileSync } from "node:fs"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
 import * as steam from "../../src/adapters/decky/steam.ts"
-import * as shared from "../../src/core/shared.ts"
-import * as utils from "../../src/core/utils/index.ts"
-import * as profileActions from "../../src/core/settings/profile-actions.ts"
-import { createSettingsService } from "../../src/core/settings-service.ts"
+import * as shared from "launch-options-core/shared"
+import * as utils from "launch-options-core/utils"
+import * as profileActions from "launch-options-core/settings/profile-actions"
+import { createSettingsService } from "launch-options-core/settings-service"
 import {
   backupsMachine,
   connect as backups,
-} from "../../src/core/machines/backups.ts"
-import { createPreferencesStore } from "../../src/core/preferences-store.ts"
-import { createLaunchOptionsSyncService } from "../../src/core/launch-options-sync-service.ts"
-import { setup } from "../core-fixture.mjs"
-import { settle, startMachine } from "../machine-fixture.mjs"
+} from "launch-options-core/machines/backups"
+import { createPreferencesStore } from "launch-options-core/preferences-store"
+import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
+import { setup } from "launch-options-core/testing/core"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 import { resolveGame } from "./fixture.mjs"
 
 // Steam assigns the high-bit ID locally. This fixture uses a synthetic one.
@@ -166,9 +166,9 @@ function companion(t, { store, settings, sync }) {
     },
   )
   const modules = {
-    "./core/shared": shared,
-    "./core/utils": utils,
-    "./core/settings/profile-actions": profileActions,
+    "launch-options-core/shared": shared,
+    "launch-options-core/utils": utils,
+    "launch-options-core/settings/profile-actions": profileActions,
     "./stores": { settingsService: settings, launchOptionsSyncService: sync },
     "./adapters/decky": {
       ...steam,

@@ -3,7 +3,7 @@ import { useMachine } from "@zag-js/react"
 import {
   connectMasterDetail,
   masterDetailMachine,
-} from "../../../core/machines"
+} from "launch-options-core/machines"
 import { FaPlus, FaTerminal } from "react-icons/fa"
 import { usePlugin } from "../../../components/plugin-provider"
 import {
@@ -11,7 +11,7 @@ import {
   useCreateLaunchOption,
 } from "../../../components/create-launch-option-form"
 import { UpdateLaunchOptionForm } from "../../../components/update-launch-option-form"
-import { managerItemKey, routes } from "../../../core/shared"
+import { managerItemKey, routes } from "launch-options-core/shared"
 
 export function LaunchOptionsPage() {
   const { settings, loading } = usePlugin()

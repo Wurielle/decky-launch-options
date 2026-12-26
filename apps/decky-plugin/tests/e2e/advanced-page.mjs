@@ -51,7 +51,7 @@ export function appPage(appid, { p, h }, showModal) {
     "@zag-js/react": {
       useMachine: (_, { appId }) => ({ [portal]: p, [hollow]: h })[appId],
     },
-    "../../../../core/machines": { connectAppLaunchOptions: (api) => api() },
+    "launch-options-core/machines": { connectAppLaunchOptions: (api) => api() },
   }
   const exports = {}
   loadPage(exports, (id) => modules[id] ?? {})

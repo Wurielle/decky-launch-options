@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
-import { copyCommand } from "../src/core/clipboard.ts"
+import { copyCommand } from "launch-options-core/clipboard"
 
 const file = new URL("../src/components/content.tsx", import.meta.url)
 const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
@@ -34,7 +34,7 @@ test("quick access hides unsupported Copy and disables it only while waiting for
       useEffect() {},
       useLayoutEffect() {},
     },
-    "../core/clipboard": { copyCommand },
+    "launch-options-core/clipboard": { copyCommand },
     "./plugin-provider": {
       usePlugin: () => ({
         store,

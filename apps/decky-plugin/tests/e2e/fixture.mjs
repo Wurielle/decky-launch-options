@@ -1,24 +1,24 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { setup } from "../core-fixture.mjs"
-import { startMachine, settle } from "../machine-fixture.mjs"
+import { setup } from "launch-options-core/testing/core"
+import { startMachine, settle } from "launch-options-core/testing/machine"
 import {
   appLaunchOptionsMachine,
   connect as app,
-} from "../../src/core/machines/app-launch-options.ts"
+} from "launch-options-core/machines/app-launch-options"
 import {
   launchOptionEditorMachine,
   connect as editor,
-} from "../../src/core/machines/launch-option-editor.ts"
+} from "launch-options-core/machines/launch-option-editor"
 import {
   recipeImportMachine,
   connect as review,
-} from "../../src/core/machines/recipe-import.ts"
+} from "launch-options-core/machines/recipe-import"
 import {
   backupsMachine,
   connect as backups,
-} from "../../src/core/machines/backups.ts"
-import { createLaunchOptionsSyncService } from "../../src/core/launch-options-sync-service.ts"
+} from "launch-options-core/machines/backups"
+import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
 import { portal, hollow, marker, checkLaunch, stages } from "./launches.mjs"
 import handheld from "./handheld.json" with { type: "json" }
 

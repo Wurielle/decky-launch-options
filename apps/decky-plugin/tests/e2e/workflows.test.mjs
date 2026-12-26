@@ -3,8 +3,8 @@ import test from "node:test"
 import {
   connect as mergeEditor,
   envVarMergeEditorMachine,
-} from "../../src/core/machines/env-var-merge-editor.ts"
-import { startMachine } from "../machine-fixture.mjs"
+} from "launch-options-core/machines/env-var-merge-editor"
+import { startMachine } from "launch-options-core/testing/machine"
 import { journey, resolveGame } from "./fixture.mjs"
 import { portal, hollow } from "./launches.mjs"
 

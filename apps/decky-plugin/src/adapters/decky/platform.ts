@@ -1,6 +1,6 @@
 import { FileSelectionType, openFilePicker } from "@decky/api"
 import * as api from "../../api"
-import type { PlatformAdapter } from "../../core/adapters"
+import type { PlatformAdapter } from "launch-options-core/adapters"
 import { copyTextToClipboard } from "../../utils/clipboard"
 import { preferences } from "./preferences"
 

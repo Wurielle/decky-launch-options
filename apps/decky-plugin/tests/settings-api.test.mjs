@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { setImmediate as settle } from "node:timers/promises"
 import ts from "typescript"
-import * as shared from "../src/core/shared.ts"
-import * as utils from "../src/core/utils/index.ts"
-import * as profileActions from "../src/core/settings/profile-actions.ts"
-import { setup } from "./core-fixture.mjs"
+import * as shared from "launch-options-core/shared"
+import * as utils from "launch-options-core/utils"
+import * as profileActions from "launch-options-core/settings/profile-actions"
+import { setup } from "launch-options-core/testing/core"
 
 const source = ts.transpileModule(
   readFileSync(
@@ -36,9 +36,9 @@ async function start(t) {
     return () => {}
   }
   const modules = {
-    "./core/shared": shared,
-    "./core/utils": utils,
-    "./core/settings/profile-actions": profileActions,
+    "launch-options-core/shared": shared,
+    "launch-options-core/utils": utils,
+    "launch-options-core/settings/profile-actions": profileActions,
     "./stores": { settingsService: settings, launchOptionsSyncService: sync },
     "./adapters/decky": {
       launchOptionsLifecycle: { active: true },

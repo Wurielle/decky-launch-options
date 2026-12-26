@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createSettingsService } from "../src/core/settings-service.ts"
-import { normalizeSettings } from "../src/core/utils/settings.ts"
+import { createSettingsService } from "../src/settings-service.ts"
+import { normalizeSettings } from "../src/utils/settings.ts"
 import {
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
-} from "../src/core/machines/index.ts"
+} from "../src/machines/index.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 

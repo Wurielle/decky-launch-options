@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 
-import { createLaunchOptionsCore } from "../src/core/create-core.ts"
+import { createLaunchOptionsCore } from "../src/create-core.ts"
 
 export const appId = "game-one"
 export const profileKey = "library:game-one"

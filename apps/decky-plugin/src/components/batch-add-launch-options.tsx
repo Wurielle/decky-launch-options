@@ -1,6 +1,9 @@
 import { useMachine } from "@zag-js/react"
-import { connectRecipeImport, recipeImportMachine } from "../core/machines"
-import type { LaunchOption, Recipe } from "../core/shared"
+import {
+  connectRecipeImport,
+  recipeImportMachine,
+} from "launch-options-core/machines"
+import type { LaunchOption, Recipe } from "launch-options-core/shared"
 import { useRef } from "react"
 import {
   DialogBody,

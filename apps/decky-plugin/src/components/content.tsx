@@ -5,8 +5,8 @@ import {
   PanelSectionRow,
 } from "@decky/ui"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { routes } from "../core/shared"
-import { copyCommand } from "../core/clipboard"
+import { routes } from "launch-options-core/shared"
+import { copyCommand } from "launch-options-core/clipboard"
 import { usePlugin } from "./plugin-provider"
 import { DeveloperOptions } from "./developer-options"
 import { PluginSettings } from "./plugin-settings"

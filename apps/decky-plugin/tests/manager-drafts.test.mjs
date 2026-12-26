@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
-import * as machines from "../src/core/machines/index.ts"
-import { managerItemKey, routes } from "../src/core/shared.ts"
-import { setup } from "./core-fixture.mjs"
-import { settle, startMachine } from "./machine-fixture.mjs"
+import * as machines from "launch-options-core/machines"
+import { managerItemKey, routes } from "launch-options-core/shared"
+import { setup } from "launch-options-core/testing/core"
+import { settle, startMachine } from "launch-options-core/testing/machine"
 
 function component(path, modules) {
   const file = new URL(`../src/${path}.tsx`, import.meta.url)
@@ -51,9 +51,8 @@ function manager(t, settings, stem, page) {
         return services.get(machine)
       },
     },
-    "../core/machines": machines,
-    "../../../core/machines": machines,
-    "../../../core/shared": { managerItemKey, routes },
+    "launch-options-core/machines": machines,
+    "launch-options-core/shared": { managerItemKey, routes },
     "./plugin-provider": provider,
     "../../../components/plugin-provider": provider,
     [`./${stem}-fields`]: {},

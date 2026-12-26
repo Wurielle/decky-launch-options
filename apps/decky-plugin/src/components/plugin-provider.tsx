@@ -14,8 +14,8 @@ import type {
   Notification,
   PlatformAdapter,
   StoreAdapter,
-} from "../core/adapters"
-import type { connectConfirmation } from "../core/machines/confirmation"
+} from "launch-options-core/adapters"
+import type { connectConfirmation } from "launch-options-core/machines/confirmation"
 import {
   launchOptionsSyncService,
   preferencesStore,
