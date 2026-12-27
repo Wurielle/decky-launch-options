@@ -106,14 +106,13 @@ function start(snapshot = library, native = false) {
   return commands
 }
 
-// jsdom has no native picker. Exercise the WebView2 path by default and
-// remove the mock when testing the WebKitGTK combobox.
+// The listbox scrolls its highlighted option into view in the webview.
 beforeEach(() => {
-  HTMLSelectElement.prototype.showPicker = vi.fn()
+  HTMLElement.prototype.scrollTo = vi.fn()
 })
 
 afterEach(() => {
-  Reflect.deleteProperty(HTMLSelectElement.prototype, "showPicker")
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollTo")
   cleanup()
   localStorage.clear()
   vi.restoreAllMocks()
@@ -126,6 +125,20 @@ const requestClose = () =>
 
 const button = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name })
+
+// jsdom reports a zero-size viewport, so Floating UI may mark an open
+// popup as detached even though the trigger has aria-expanded="true".
+const openListbox = () => screen.findByRole("listbox", { hidden: true })
+
+async function choose(trigger: HTMLElement, label: string) {
+  fireEvent.click(trigger)
+  const list = await openListbox()
+  fireEvent.click(within(list).getByText(label))
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
+  )
+}
+
 const editor = () =>
   screen.getByRole<HTMLInputElement>("textbox", {
     name: "Original launch options",
@@ -161,16 +174,24 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(screen.queryByText("Runtime")).toBeNull()
   const cards = () => screen.getAllByRole("article")
   expect(cards()[0].textContent).toContain("Skylight")
-  fireEvent.change(screen.getByLabelText("Sort apps"), {
-    target: { value: "name" },
-  })
+  await choose(screen.getByRole("combobox", { name: "Sort apps" }), "Name")
   expect(cards()[0].textContent).toContain("Lighthouse")
   fireEvent.click(button("List view"))
   expect(button("List view").getAttribute("aria-pressed")).toBe("true")
+  const hint = screen.getByText("Ctrl").parentElement!
+  expect(
+    Array.from(hint.children, (node) => [node.tagName, node.textContent]),
+  ).toEqual([
+    ["KBD", "Ctrl"],
+    ["SPAN", "+"],
+    ["KBD", "F"],
+  ])
+  expect(getComputedStyle(hint).gap).toBe("var(--chakra-spacing-1)")
   fireEvent.keyDown(window, { key: "f", ctrlKey: true })
   const search = screen.getByRole("searchbox")
   expect(document.activeElement).toBe(search)
   fireEvent.change(search, { target: { value: "  SKY " } })
+  expect(screen.queryByText("Ctrl")).toBeNull()
   expect(cards()).toHaveLength(1)
   expect(cards()[0].textContent).toContain("Skylight")
   fireEvent.change(search, { target: { value: "201" } })
@@ -223,9 +244,9 @@ test("counts inherited options on untouched cards and updates every app after a 
   openInlineCommand()
   expect(inlinePreview().value).toBe("-current")
   await selectGroup("Graphics")
-  const picker = screen.getByLabelText<HTMLSelectElement>("Mode")
-  fireEvent.change(picker, { target: { value: "none" } })
-  await waitFor(() => expect(picker.value).toBe("none"))
+  const picker = screen.getByLabelText<HTMLButtonElement>("Mode")
+  await choose(picker, "None")
+  await waitFor(() => expect(picker.textContent).toBe("None"))
   fireEvent.click(button("Back to apps"))
   await screen.findByText("Lighthouse")
   expect(counts()).toEqual(["2", "1"])
@@ -287,7 +308,7 @@ test("applies all six themes from Settings immediately and restores the choice w
   const root = document.documentElement
   expect(root.dataset.desktopTheme).toBe("Black & White")
   fireEvent.click(button("Settings"))
-  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+  const select = await screen.findByRole<HTMLButtonElement>("combobox", {
     name: "Theme",
   })
   const names = [
@@ -298,10 +319,20 @@ test("applies all six themes from Settings immediately and restores the choice w
     "Coral & Charcoal",
     "Black & Orange",
   ]
-  expect(Array.from(select.options, (option) => option.value)).toEqual(names)
-  expect(select.value).toBe(names[0])
+  expect(select.textContent).toBe(names[0])
+  fireEvent.click(select)
+  const list = await openListbox()
+  expect(
+    within(list)
+      .getAllByRole("option", { hidden: true })
+      .map((o) => o.textContent),
+  ).toEqual(names)
+  fireEvent.click(within(list).getByText(names[0]))
+  await waitFor(() =>
+    expect(select.getAttribute("aria-expanded")).toBe("false"),
+  )
   for (const value of names.slice(1)) {
-    fireEvent.change(select, { target: { value } })
+    await choose(select, value)
     expect(root.dataset.desktopTheme).toBe(value)
     expect(localStorage.getItem("dlo.desktop.theme")).toBe(value)
   }
@@ -312,9 +343,9 @@ test("applies all six themes from Settings immediately and restores the choice w
   await screen.findByText("Skylight")
   expect(root.dataset.desktopTheme).toBe("Black & Orange")
   fireEvent.click(button("Settings"))
-  expect((await screen.findByLabelText<HTMLSelectElement>("Theme")).value).toBe(
-    "Black & Orange",
-  )
+  expect(
+    (await screen.findByRole("combobox", { name: "Theme" })).textContent,
+  ).toBe("Black & Orange")
 })
 
 test("falls back to neutral for an unknown theme and reports a failed save without undoing the live choice", async () => {
@@ -322,12 +353,12 @@ test("falls back to neutral for an unknown theme and reports a failed save witho
   start()
   await screen.findByText("Skylight")
   fireEvent.click(button("Settings"))
-  const select = await screen.findByLabelText<HTMLSelectElement>("Theme")
-  expect(select.value).toBe("Black & White")
+  const select = await screen.findByRole("combobox", { name: "Theme" })
+  expect(select.textContent).toBe("Black & White")
   vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
     throw new Error("storage full")
   })
-  fireEvent.change(select, { target: { value: "Mint & Forest" } })
+  await choose(select, "Mint & Forest")
   expect(document.documentElement.dataset.desktopTheme).toBe("Mint & Forest")
   expect(screen.getByRole("alert").textContent).toContain(
     "Unable to save preferences",
@@ -438,6 +469,43 @@ test("the sidebar shortcut opens the most recent app even when cover art is miss
   })
 })
 
+test("keeps navigation mounted during page loads and ignores a cancelled app read", async () => {
+  const api = start()
+  const sidebar = screen.getByRole("complementary")
+  const main = screen.getByRole("main")
+  const loading = () => {
+    expect(screen.getByRole("complementary")).toBe(sidebar)
+    expect(main.getAttribute("aria-busy")).toBe("true")
+    expect(within(main).getByRole("status", { name: "Loading" })).toBeTruthy()
+    expect(main.textContent).toBe("")
+    expect(button("Apps").disabled).toBe(false)
+    expect(button("Settings").disabled).toBe(false)
+  }
+  loading()
+  await screen.findByText("Skylight")
+  let finish!: (value: string) => void
+  api.get_live_launch_options.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      finish = resolve
+    }),
+  )
+  fireEvent.click(button("Edit launch options for Skylight"))
+  await waitFor(() =>
+    expect(api.get_live_launch_options).toHaveBeenCalledOnce(),
+  )
+  loading()
+  fireEvent.click(button("Apps"))
+  await screen.findByText("All apps")
+  fireEvent.click(button("Edit launch options for Lighthouse"))
+  await waitForOptions("-current")
+  await act(async () => finish("-stale"))
+  expect(editor().value).toBe("-current")
+  expect(screen.getByRole("heading", { name: "Lighthouse" })).toBeTruthy()
+  expect(main.getAttribute("aria-busy")).toBe("false")
+  expect(screen.getByRole("complementary")).toBe(sidebar)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("focus refreshes the filtered library once and preserves the view", async () => {
   const api = start()
   await screen.findByText("Skylight")
@@ -452,6 +520,8 @@ test("focus refreshes the filtered library once and preserves the view", async (
   fireEvent.focus(window)
   fireEvent.focus(window)
   await waitFor(() => expect(api.get_library).toHaveBeenCalledTimes(2))
+  expect(screen.getByText("Skylight")).toBeTruthy()
+  expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
   await act(async () =>
     finish({
       ...library,
@@ -523,13 +593,14 @@ test("native clean close destroys the window once and unmount removes the listen
 
 test("reports scan failures, retries and handles an empty library", async () => {
   const api = start()
-  expect(screen.getByText(/Scanning Steam/)).toBeTruthy()
   await screen.findByText("Skylight")
   api.get_library
     .mockRejectedValueOnce("Steam missing.")
     .mockResolvedValueOnce({ ...library, games: [] })
   fireEvent.click(button("Refresh library"))
+  expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy()
   await screen.findByText(/Steam missing/)
+  expect(document.activeElement).toBe(button("Refresh library"))
 
   fireEvent.click(button("Refresh library"))
   await screen.findByText("No installed apps found")
@@ -637,8 +708,8 @@ test("keeps Active live across sources, dropdown changes, search and clearing Or
   expect(scopeHeadings()).toEqual(["Local", "Global"])
   expect(groupCount("Active")).toBe("5")
   expect(screen.getAllByLabelText("Original launch options")).toHaveLength(1)
-  const picker = screen.getByRole<HTMLSelectElement>("combobox")
-  expect(picker.value).toBe("fast")
+  const picker = screen.getByRole<HTMLButtonElement>("combobox")
+  expect(picker.textContent).toBe("Fast")
   expect(picker.closest("li")?.textContent).toContain("Graphics")
   expect(screen.queryByLabelText("Video")).toBeNull()
   expect(screen.getByLabelText<HTMLInputElement>("Windowed").checked).toBe(
@@ -653,7 +724,7 @@ test("keeps Active live across sources, dropdown changes, search and clearing Or
   expect(groupCount("Tools")).toBe("0")
   expect(groupCount("Global")).toBe("1")
   expect(screen.getByLabelText("Log")).toBe(logs[0])
-  fireEvent.change(picker, { target: { value: "none" } })
+  await choose(picker, "None")
   await waitFor(() => expect(groupCount("Active")).toBe("3"))
   expect(screen.queryByRole("combobox")).toBeNull()
   expect(groupCount("Graphics")).toBe("0")
@@ -761,9 +832,9 @@ test("highlights the effective switch command and only the selected dropdown com
   await openEditor()
   const highlighted = (name: string) =>
     !!screen.getByText(name).closest("[data-checked]")
-  const picker = screen.getByLabelText<HTMLSelectElement>("Renderer")
+  const picker = screen.getByLabelText<HTMLButtonElement>("Renderer")
   const overlay = screen.getByLabelText<HTMLInputElement>("Overlay")
-  expect(picker.value).toBe("none")
+  expect(picker.textContent).toBe("None")
   expect(highlighted("Renderer")).toBe(false)
   expect(overlay.checked).toBe(false)
   expect(highlighted("Overlay")).toBe(true)
@@ -772,14 +843,14 @@ test("highlights the effective switch command and only the selected dropdown com
   await waitFor(() => expect(highlighted("Overlay")).toBe(false))
   expect(overlay.checked).toBe(true)
   expect(groupCount("Local")).toBe("1")
-  fireEvent.change(picker, { target: { value: "vulkan" } })
+  await choose(picker, "Vulkan")
   await waitFor(() => expect(highlighted("Renderer")).toBe(true))
   expect(screen.queryByText(/-vulkan/)).toBeNull()
   expect(highlighted("Original launch options")).toBe(false)
   fireEvent.click(overlay)
   await waitFor(() => expect(highlighted("Overlay")).toBe(true))
   expect(groupCount("Local")).toBe("3")
-  fireEvent.change(picker, { target: { value: "default" } })
+  await choose(picker, "Default")
   await waitFor(() => expect(highlighted("Renderer")).toBe(false))
   expect(groupCount("Local")).toBe("2")
 })
@@ -824,9 +895,7 @@ test("keeps app, tab and search activity aligned with the contributing commands"
   openInlineCommand()
   expect(inlinePreview().value).toBe("-current -windowed -shared -fast -auto")
   await selectGroup("Graphics")
-  expect(screen.getByLabelText<HTMLSelectElement>("Preset mode").value).toBe(
-    "fast",
-  )
+  expect(screen.getByLabelText("Preset mode").textContent).toBe("Fast")
   searchOptions("mode")
   for (const name of [
     "Window mode",
@@ -912,37 +981,52 @@ test("extends the switch target to the card without activating from menus, selec
   )
 })
 
-test("opens only the clicked native picker from named and cross-group rows", async () => {
+test("opens only the clicked picker from named and cross-group rows", async () => {
   const api = await openClickableRows()
   await selectGroup("Graphics")
-  const picker = screen.getByLabelText<HTMLSelectElement>("Video mode")
-  fireEvent.click(screen.getByText("Video mode"))
-  expect(document.activeElement).toBe(picker)
-  fireEvent.click(screen.getByText("ON: -low"))
-  fireEvent.click(picker.closest('[role="group"]')!)
-  fireEvent.click(picker)
-  expect(picker.showPicker).toHaveBeenCalledTimes(3)
+  const picker = screen.getByRole("combobox", { name: "Video mode" })
+  for (const target of [
+    screen.getByText("Video mode"),
+    screen.getByText("ON: -low"),
+    picker.closest('[role="group"]')!,
+    picker,
+  ]) {
+    fireEvent.click(target)
+    const popup = await openListbox()
+    expect(picker.getAttribute("aria-expanded")).toBe("true")
+    expect(
+      within(popup).getByRole("option", { selected: true, hidden: true })
+        .textContent,
+    ).toBe("Low")
+    fireEvent.click(picker)
+    await waitFor(() =>
+      expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
+    )
+  }
   fireEvent.click(screen.getByTitle("Local"))
   await waitForOptions("-current")
   searchOptions("Video")
-  const searchPicker = section("Local").getByRole<HTMLSelectElement>("combobox")
+  const searchPicker = section("Local").getByRole("combobox")
   fireEvent.click(section("Local").getByText("Graphics"))
-  expect(vi.mocked(searchPicker.showPicker).mock.contexts[3]).toBe(searchPicker)
-  expect(searchPicker.value).toBe("low")
+  await openListbox()
+  expect(searchPicker.getAttribute("aria-expanded")).toBe("true")
+  expect(searchPicker.textContent).toBe("Low")
+  fireEvent.click(searchPicker)
   fireEvent.click(button("Video mode actions"))
   await screen.findByText("Edit")
-  expect(searchPicker.showPicker).toHaveBeenCalledTimes(4)
+  expect(screen.queryByRole("listbox", { hidden: true })).toBeNull()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("opens a real listbox on engines without native showPicker and commits only the chosen value", async () => {
-  Reflect.deleteProperty(HTMLSelectElement.prototype, "showPicker")
+test("opens the row's listbox and commits only the chosen value", async () => {
   const api = await openClickableRows()
   await selectGroup("Graphics")
   const trigger = screen.getByRole("combobox", { name: "Video mode" })
   fireEvent.click(screen.getByText("Video mode"))
-  const popup = await screen.findByRole("listbox")
-  popup.scrollTo = vi.fn()
+  const popup = await openListbox()
+  expect(trigger.getAttribute("aria-controls")).toBe(popup.id)
+  expect(getComputedStyle(popup).fontFamily).toContain("Inter Variable")
+  expect(within(popup).getAllByRole("option", { hidden: true })).toHaveLength(2)
   expect(trigger.getAttribute("aria-expanded")).toBe("true")
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(within(popup).getByText("High"))
@@ -954,14 +1038,14 @@ test("opens a real listbox on engines without native showPicker and commits only
 test("leaves disabled cards inert in search", async () => {
   const api = await openClickableRows({ ...library, canWrite: false })
   searchOptions("Video")
-  const picker = section("Local").getByRole<HTMLSelectElement>("combobox")
+  const picker = section("Local").getByRole<HTMLButtonElement>("combobox")
   const toggle = section("Global").getByLabelText<HTMLInputElement>("Video log")
   fireEvent.click(section("Global").getByText("Video log"))
   fireEvent.click(section("Local").getByText("ON: -low"))
   expect(toggle.checked).toBe(true)
   expect(toggle.disabled).toBe(true)
   expect(picker.disabled).toBe(true)
-  expect(picker.showPicker).not.toHaveBeenCalled()
+  expect(screen.queryByRole("listbox", { hidden: true })).toBeNull()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -994,6 +1078,7 @@ test("updates the editor while a previous Steam write is still being verified", 
   fireEvent.click(log)
   await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
   await waitFor(() => expect(preview.value).toBe("-current -log"))
+  expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
   expect(log.checked).toBe(true)
   expect(log.closest("[data-checked]")).toBeTruthy()
   expect(screen.getByTitle("Local").textContent).toBe("Local2")
@@ -1045,7 +1130,7 @@ test("uses the core for toggles and selections and only reveals commands via Set
   const toggle = screen.getByLabelText<HTMLInputElement>("Intro")
   fireEvent.click(toggle)
   await waitFor(() => expect(toggle.checked).toBe(true))
-  fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "b" } })
+  await choose(screen.getByLabelText("Mode"), "High")
   await waitFor(
     () =>
       expect(api.save_launch_options).toHaveBeenLastCalledWith(
@@ -1064,7 +1149,7 @@ test("uses the core for toggles and selections and only reveals commands via Set
   fireEvent.click(button("Back to apps"))
   await openEditor()
   expect(screen.getByText("ON: -novid")).toBeTruthy()
-  expect(screen.getByLabelText<HTMLSelectElement>("Mode").value).toBe("b")
+  expect(screen.getByLabelText("Mode").textContent).toBe("High")
 })
 
 test("creates grouped options through the shared editor and confirms removal", async () => {
@@ -1181,9 +1266,10 @@ test("uses the plugin hierarchy and active-first sorting, including hidden comma
   expect(screen.queryByText(/-fps/)).toBeNull()
   fireEvent.click(screen.getByText("Settings"))
   fireEvent.click(await screen.findByText("Enable hierarchy display"))
-  fireEvent.change(screen.getByLabelText("Sort launch options"), {
-    target: { value: "local-alphabetical" },
-  })
+  await choose(
+    screen.getByRole("combobox", { name: "Sort launch options" }),
+    "Local - Alphabetical",
+  )
   fireEvent.click(button("Done"))
   await waitFor(() => expect(names()).toEqual(["Alpha", "Tools", "Tools FPS"]))
 })
@@ -1278,7 +1364,7 @@ test("previews inherited commands before editing without saving a profile or ove
   await selectGroup("Advanced")
   expect(screen.getByText("Current: -current")).toBeTruthy()
   await selectGroup("Graphics")
-  fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "high" } })
+  await choose(screen.getByLabelText("Mode"), "-high")
   await waitFor(() => expect(command()).toBe("HUD=1 %command% -current -high"))
   fireEvent.click(button("Back to apps"))
   await screen.findByText("Lighthouse")
@@ -1680,18 +1766,18 @@ test("keeps same-name dropdowns in their own groups with shared global state", a
   expect(scopeHeadings()).toEqual(["Global"])
   const global = section("Global")
   const picker = (group: string) =>
-    within(global.getByText(group).closest("li")!).getByRole<HTMLSelectElement>(
+    within(global.getByText(group).closest("li")!).getByRole<HTMLButtonElement>(
       "combobox",
     )
   expect(global.getAllByRole("combobox")).toHaveLength(2)
-  expect(picker("local").value).toBe("low")
-  expect(picker("group:local").value).toBe("")
+  expect(picker("local").textContent).toBe("-low")
+  expect(picker("group:local").textContent).toBe("None")
   expect(picker("local").closest("[data-checked]")).toBeTruthy()
   expect(picker("group:local").closest("[data-checked]")).toBeNull()
   expect(global.getByText("ON: -low")).toBeTruthy()
-  fireEvent.change(picker("group:local"), { target: { value: "high" } })
-  await waitFor(() => expect(picker("group:local").value).toBe("high"))
-  expect(picker("local").value).toBe("")
+  await choose(picker("group:local"), "-high")
+  await waitFor(() => expect(picker("group:local").textContent).toBe("-high"))
+  expect(picker("local").textContent).toBe("None")
   expect(picker("local").closest("[data-checked]")).toBeNull()
   expect(picker("group:local").closest("[data-checked]")).toBeTruthy()
   expect(global.getByText("ON: -high")).toBeTruthy()

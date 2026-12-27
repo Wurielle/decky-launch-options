@@ -7,16 +7,16 @@ export function useLibrary() {
   const [library, setLibrary] = useState<LibrarySnapshot>()
   const [showRedists, setShowRedists] = useState(false)
   const [selectedId, setSelectedId] = useState<number>()
-  const [operation, setOperation] = useState<"refresh" | "read" | "idle">(
-    "refresh",
-  )
+  const [operation, setOperation] = useState<
+    "refresh" | "background" | "read" | "idle"
+  >("refresh")
   const [notice, setNotice] = useState<string>()
   const [libraryError, setLibraryError] = useState<string>()
   const [session, setSession] = useState<DesktopCore>()
   const active = useRef<DesktopCore>()
   const request = useRef(0)
   const game = library?.games.find((item) => item.appId === selectedId)
-  const locked = operation === "refresh"
+  const locked = operation === "refresh" || operation === "background"
   const editable = !!(
     session &&
     library?.canWrite &&
@@ -94,10 +94,13 @@ export function useLibrary() {
       if (id === request.current) setOperation("idle")
     }
   }
-  async function refresh(preferredId?: number) {
+  async function refresh(
+    preferredId?: number,
+    mode: "refresh" | "background" = "refresh",
+  ) {
     if (active.current && !(await leave())) return
     const id = ++request.current
-    setOperation("refresh")
+    setOperation(mode)
     setLibraryError(undefined)
     try {
       const snapshot = await getLibrary()
@@ -129,7 +132,7 @@ export function useLibrary() {
       if (refreshing) return
       refreshing = true
       try {
-        await refresh()
+        await refresh(undefined, "background")
       } finally {
         refreshing = false
       }
@@ -144,7 +147,7 @@ export function useLibrary() {
     libraryError,
     editable,
     locked,
-    operation,
+    loading: operation === "refresh" || operation === "read",
     session,
     showRedists,
     setShowRedists,

@@ -133,12 +133,10 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
       <SegmentGroup.Root
         aria-label="Launch command view"
         size="xs"
+        layerStyle="viewSelector"
         alignSelf="start"
-        flexShrink="0"
         mx="3"
         mb="1"
-        p="0.5"
-        bg="bg.control"
         value={mode}
         onValueChange={({ value }) => {
           if (value !== "inline" && value !== "pretty") return
@@ -180,12 +178,17 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
         >
           {parts.length ? (
             <ol className={styles.parts}>
-              {parts.map(({ kind, text }, index) => (
-                <li key={index}>
-                  <span data-kind={kind}>{kind}</span>
-                  <code>{text}</code>
-                </li>
-              ))}
+              {parts.map(({ kind, text }, index) => {
+                const isDefault = kind === "command" && text === "%command%"
+                return (
+                  <li key={index}>
+                    <span data-kind={isDefault ? "default" : kind}>
+                      {isDefault ? "Default" : kind}
+                    </span>
+                    <code>{isDefault ? <strong>{text}</strong> : text}</code>
+                  </li>
+                )
+              })}
             </ol>
           ) : (
             command || "(empty)"

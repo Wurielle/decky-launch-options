@@ -67,7 +67,7 @@ test("switches between the exact preview and ordered, individually readable toke
   ).toEqual([
     ["env", 'HUD="a b"'],
     ["command", "mangohud"],
-    ["command", "%command%"],
+    ["Default", "%command%"],
     ["argument", "-dir"],
     ["argument", '"C:\\App Data"'],
     ["argument", '""'],
@@ -78,6 +78,25 @@ test("switches between the exact preview and ordered, individually readable toke
   rerender(view("-new"))
   expect(within(preview()).getByText("-new")).toBeTruthy()
   expect(within(preview()).queryByText("mangohud")).toBeNull()
+})
+
+test("emphasizes only the standalone Steam placeholder in Pretty", () => {
+  render(view('HUD=%command% gamemoderun mangohud %command% "%command%"'))
+  const rows = within(preview()).getAllByRole("listitem")
+  expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
+    "env",
+    "command",
+    "command",
+    "Default",
+    "argument",
+  ])
+  expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    "%command%",
+    undefined,
+  ])
 })
 
 test("remembers only the desktop mode across mounts and keeps the empty state", async () => {

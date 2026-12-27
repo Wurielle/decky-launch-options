@@ -27,7 +27,12 @@ export function lastPlayedLabel(timestamp: number, now: number) {
   return new Date(timestamp * 1000).toLocaleDateString()
 }
 
-const gridArtworkHeight = "108px"
+const gridFooterHeight = "68px"
+// Scale the 230 × 176 reference card, keeping its footer and controls fixed.
+const gridArtworkHeight = {
+  base: "108px",
+  xl: `calc(100cqi * 176 / 230 - ${gridFooterHeight})`,
+}
 
 type CardProps = {
   app: InstalledGame
@@ -61,6 +66,7 @@ export function AppCard({
     <Flex
       as="article"
       position="relative"
+      containerType={list ? undefined : "inline-size"}
       direction={list ? "row" : "column"}
       bg="bg.muted"
       rounded="6px"
@@ -98,7 +104,7 @@ export function AppCard({
         )}
       </Flex>
       <Flex
-        h={list ? "auto" : "68px"}
+        h={list ? "auto" : gridFooterHeight}
         minW="0"
         flex={list ? "1" : undefined}
         position="relative"

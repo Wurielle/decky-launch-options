@@ -15,8 +15,8 @@
         "title": "Launch Options",
         "width": 1280,
         "height": 720,
-        "minWidth": 740,
-        "minHeight": 480
+        "minWidth": 1280,
+        "minHeight": 720
       }
     ],
     "security": {

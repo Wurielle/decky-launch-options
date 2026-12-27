@@ -31,5 +31,9 @@
 }
 
 .parts [data-kind="command"] {
+  font-weight: 400;
+}
+
+.parts [data-kind="default"] {
   font-weight: 600;
 }

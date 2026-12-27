@@ -208,6 +208,20 @@ export const desktopSystem = createSystem(
       ),
     },
     theme: {
+      layerStyles: {
+        viewSelector: {
+          value: {
+            bg: "bg.control",
+            borderWidth: "1px",
+            borderColor: "border",
+            rounded: "6px",
+            shadow: "none",
+            p: "3px",
+            gap: "1",
+            flexShrink: "0",
+          },
+        },
+      },
       semanticTokens: {
         colors: {
           bg: {
@@ -245,9 +259,20 @@ export const desktopSystem = createSystem(
         switch: {
           slots: switchAnatomy.keys(),
           variants: {
+            size: {
+              md: {
+                root: { "--switch-height": "24px" },
+                control: { p: "3px" },
+                thumb: { width: "4", height: "4", scale: "1" },
+              },
+            },
             variant: {
               solid: {
-                control: { bg: "border" },
+                control: {
+                  bg: "bg.control",
+                  borderWidth: "1px",
+                  borderColor: "border",
+                },
                 thumb: { bg: "fg" },
               },
             },

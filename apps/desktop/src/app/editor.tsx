@@ -3,19 +3,15 @@ import {
   Badge,
   Box,
   Button,
-  createListCollection,
   Heading,
   HStack,
   IconButton,
   Input,
   InputGroup,
   Menu,
-  NativeSelect,
   Portal,
-  Select,
   Stack,
   Text,
-  Spinner,
 } from "@chakra-ui/react"
 import { useMachine } from "@zag-js/react"
 import {
@@ -52,6 +48,7 @@ import {
 } from "react"
 import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
+import { DesktopSelect } from "./desktop-select"
 import { CurrentCommandContent } from "./current-command-content"
 import type { DesktopCore } from "./desktop-core"
 import { openAppFolder } from "./steam"
@@ -175,7 +172,7 @@ const pageInsets = {
 }
 
 export function Editor(props: EditorProps) {
-  const { session, notice, operation, back, reload } = props.state
+  const { session, notice, back, reload } = props.state
   if (!session)
     return (
       <HStack css={pageInsets} px="var(--page-x)" py="var(--page-y)">
@@ -183,14 +180,8 @@ export function Editor(props: EditorProps) {
           <ArrowLeft />
           Back to apps
         </Button>
-        {operation !== "idle" ? (
-          <Spinner />
-        ) : (
-          <>
-            <Text role="alert">{notice}</Text>
-            <Button onClick={reload}>Reload</Button>
-          </>
-        )}
+        <Text role="alert">{notice}</Text>
+        <Button onClick={reload}>Reload</Button>
       </HStack>
     )
   return <Details {...props} session={session} />
@@ -407,7 +398,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     aria-label="Add launch option"
                   >
                     <Plus />
-                    <Box as="span" hideBelow="md">
+                    <Box as="span" hideBelow="lg">
                       Add launch option
                     </Box>
                   </Button>
@@ -626,7 +617,8 @@ function AppPanel({
   }
   const back = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    back.current?.focus({ preventScroll: true })
+    if (document.activeElement === document.body)
+      back.current?.focus({ preventScroll: true })
   }, [])
   useEffect(() => {
     setGroupsQuery("")
@@ -837,17 +829,21 @@ function Actions({
   label,
   items,
   disabled,
+  size = "xs",
 }: {
   label: string
   items: Record<string, () => void>
   disabled: boolean
+  size?: "xs" | "sm"
 }) {
   return (
     <Menu.Root onSelect={({ value }) => items[value]()}>
       <Menu.Trigger asChild>
         <IconButton
           variant="ghost"
-          size="xs"
+          size={size}
+          // Let the larger hit area extend into the existing row padding.
+          my={size === "sm" ? "-0.5" : undefined}
           color={muted}
           aria-label={label}
           disabled={disabled}
@@ -897,99 +893,14 @@ function activateOption(event: MouseEvent<HTMLDivElement>) {
   )
     return
   const control = card.querySelector<HTMLElement>(
-    'input[type="checkbox"], select, button[role="combobox"]',
+    'input[type="checkbox"], button[role="combobox"]',
   )
   if (!control) return
   control.focus({ preventScroll: true })
-  if (control instanceof HTMLSelectElement) control.showPicker()
-  else control.click()
+  control.click()
 }
 
-// WebKitGTK lacks select.showPicker(), and a synthetic click only focuses
-// a native select there. Use the same accessible trigger for field and card.
-function OptionPicker({
-  row,
-  label,
-  disabled,
-  select,
-}: {
-  row: Row
-  label: string
-  disabled: boolean
-  select: (id: string) => void
-}) {
-  const items = row.choices.map((option) => ({
-    value: option.id,
-    label: option.valueName || option.on || option.name,
-  }))
-  const root = { w: "min(44%,174px)", size: "sm", disabled } as const
-  const field = {
-    "aria-label": label,
-    rounded: "md",
-    bg: "bg.control",
-    borderColor: "border",
-  }
-  if (typeof HTMLSelectElement.prototype.showPicker === "function")
-    return (
-      <NativeSelect.Root {...root}>
-        <NativeSelect.Field
-          {...field}
-          value={row.selectedId ?? ""}
-          onChange={(event) => select(event.target.value)}
-        >
-          {!row.selectedId && (
-            <option value="" disabled>
-              None
-            </option>
-          )}
-          {items.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </NativeSelect.Field>
-        <NativeSelect.Indicator />
-      </NativeSelect.Root>
-    )
-  return (
-    <Select.Root
-      {...root}
-      minW="0"
-      collection={createListCollection({ items })}
-      value={row.selectedId ? [row.selectedId] : []}
-      onValueChange={({ value }) => {
-        if (value[0]) select(value[0])
-      }}
-      positioning={{ placement: "bottom-end", sameWidth: false }}
-      lazyMount
-      unmountOnExit
-    >
-      <Select.Trigger {...field} gap="2">
-        <Select.ValueText truncate placeholder="None" />
-        <Select.Indicator flexShrink="0" boxSize="4" />
-      </Select.Trigger>
-      <Portal>
-        <Select.Positioner>
-          <Select.Content
-            aria-label={label}
-            minW="var(--reference-width)"
-            maxW="min(420px, 90vw)"
-            maxH="min(24rem, var(--available-height))"
-          >
-            {items.map((item) => (
-              <Select.Item key={item.value} item={item}>
-                <Select.ItemText overflowWrap="anywhere">
-                  {item.label}
-                </Select.ItemText>
-                <Select.ItemIndicator />
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select.Positioner>
-      </Portal>
-    </Select.Root>
-  )
-}
+const optionControlSize = "sm"
 
 // The core rebuilds row objects and actions on each snapshot. Its actions
 // capture the immutable catalog, including choices outside the visible group.
@@ -1099,11 +1010,17 @@ function OptionRowView({
         )}
       </Box>
       {item.valueId ? (
-        <OptionPicker
-          row={row}
+        <DesktopSelect
+          size={optionControlSize}
+          width="min(44%,174px)"
           label={label}
           disabled={disabled}
-          select={(id) => api.selectValueId(item.valueId, id)}
+          value={row.selectedId}
+          items={row.choices.map((option) => ({
+            value: option.id,
+            label: option.valueName || option.on || option.name,
+          }))}
+          onChange={(id) => api.selectValueId(item.valueId, id)}
         />
       ) : (
         <Toggle
@@ -1115,6 +1032,7 @@ function OptionRowView({
         />
       )}
       <Actions
+        size={optionControlSize}
         label={label + " actions"}
         disabled={disabled}
         items={{

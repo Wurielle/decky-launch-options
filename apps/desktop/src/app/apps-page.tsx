@@ -1,5 +1,4 @@
 import {
-  chakra,
   Alert,
   Badge,
   Box,
@@ -14,7 +13,6 @@ import {
   Input,
   InputGroup,
   Kbd,
-  NativeSelect,
   Portal,
   Spinner,
   Stack,
@@ -23,7 +21,6 @@ import {
 } from "@chakra-ui/react"
 import {
   ArrowDownWideNarrow,
-  ChevronDown,
   LayoutGrid,
   List,
   RefreshCw,
@@ -43,6 +40,7 @@ import {
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { themeNames, useDesktopTheme } from "./theme"
+import { DesktopSelect } from "./desktop-select"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
@@ -88,6 +86,12 @@ const field = {
   fontSize: "sm",
   h: "40px",
 }
+const searchKey = {
+  bg: "bg.indicator",
+  color: "fg",
+  fontFamily: "inherit",
+  px: "1.5",
+} as const
 
 function LibrarySettings({
   theme,
@@ -141,60 +145,40 @@ function LibrarySettings({
                     Unable to save preferences.
                   </Text>
                 )}
-                <Box>
-                  <chakra.label
-                    htmlFor="desktop-theme"
-                    fontSize="sm"
-                    fontWeight="medium"
-                  >
-                    Theme
-                  </chakra.label>
-                  <NativeSelect.Root mt="2">
-                    <NativeSelect.Field
-                      {...field}
-                      id="desktop-theme"
-                      value={theme.name}
-                      onChange={(event) =>
-                        save(() => theme.select(event.target.value))
-                      }
-                    >
-                      {themeNames.map((name) => (
-                        <option key={name}>{name}</option>
-                      ))}
-                    </NativeSelect.Field>
-                    <NativeSelect.Indicator />
-                  </NativeSelect.Root>
-                </Box>
-                <Box>
-                  <Text as="label" fontSize="sm" fontWeight="medium">
-                    Sort launch options
-                  </Text>
-                  <NativeSelect.Root mt="2">
-                    <NativeSelect.Field
-                      {...field}
-                      aria-label="Sort launch options"
-                      value={prefs.launchOptionSort}
-                      onChange={(event) =>
-                        save(() =>
-                          preferences.setState((state) => {
-                            state.launchOptionSort = event.target
-                              .value as LaunchOptionSort
-                          }),
-                        )
-                      }
-                    >
-                      <option value="local-alphabetical">
-                        Local - Alphabetical
-                      </option>
-                      <option value="local-active">Local - Active</option>
-                      <option value="global-alphabetical">
-                        Global - Alphabetical
-                      </option>
-                      <option value="global-active">Global - Active</option>
-                    </NativeSelect.Field>
-                    <NativeSelect.Indicator />
-                  </NativeSelect.Root>
-                </Box>
+                <DesktopSelect
+                  inSettings
+                  label="Theme"
+                  items={themeNames.map((name) => ({
+                    value: name,
+                    label: name,
+                  }))}
+                  value={theme.name}
+                  onChange={(value) => save(() => theme.select(value))}
+                />
+                <DesktopSelect
+                  inSettings
+                  label="Sort launch options"
+                  items={[
+                    {
+                      value: "local-alphabetical",
+                      label: "Local - Alphabetical",
+                    },
+                    { value: "local-active", label: "Local - Active" },
+                    {
+                      value: "global-alphabetical",
+                      label: "Global - Alphabetical",
+                    },
+                    { value: "global-active", label: "Global - Active" },
+                  ]}
+                  value={prefs.launchOptionSort}
+                  onChange={(value) =>
+                    save(() =>
+                      preferences.setState((state) => {
+                        state.launchOptionSort = value as LaunchOptionSort
+                      }),
+                    )
+                  }
+                />
                 {(
                   [
                     ["steam", "Auto-manage Steam App Launch Options"],
@@ -262,7 +246,7 @@ function LibrarySettings({
 }
 
 export function AppsPage({ state }: { state: LibraryState }) {
-  const { library, game, locked, libraryError, operation } = state
+  const { library, game, locked, libraryError, loading } = state
   const theme = useDesktopTheme()
   const [query, setQuery] = useState("")
   const [list, setList] = useState(false)
@@ -273,8 +257,9 @@ export function AppsPage({ state }: { state: LibraryState }) {
   const [error, setError] = useState<string>()
   const [now, setNow] = useState(Date.now)
   const results = useRef<HTMLDivElement>(null)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const scroll = useRef(0)
-  const previous = useRef<number>()
+  const previous = useRef<number | "refresh">()
   const apps = useMemo(
     () =>
       (library?.games ?? [])
@@ -305,22 +290,23 @@ export function AppsPage({ state }: { state: LibraryState }) {
     return filtered
   }, [apps, query, sort])
   useEffect(() => {
-    if (game) return
+    if (game || loading) return
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
-    if (results.current) {
-      results.current.scrollTop = scroll.current
-      if (previous.current) {
-        results.current
-          .querySelector<HTMLButtonElement>(
-            `[data-app-id="${previous.current}"]`,
-          )
-          ?.focus({ preventScroll: true })
-        previous.current = undefined
-      }
+    if (results.current) results.current.scrollTop = scroll.current
+    if (previous.current && document.activeElement === document.body) {
+      const target =
+        previous.current === "refresh"
+          ? refreshButton.current
+          : results.current?.querySelector<HTMLButtonElement>(
+              `[data-app-id="${previous.current}"]`,
+            )
+      target?.focus({ preventScroll: true })
     }
+    previous.current = undefined
     return () => window.clearInterval(timer)
-  }, [game])
+  }, [game, loading])
   useEffect(() => {
+    scroll.current = 0
     if (results.current) results.current.scrollTop = 0
   }, [query, sort, list, showRedists, steamOnly])
 
@@ -329,7 +315,12 @@ export function AppsPage({ state }: { state: LibraryState }) {
   const artwork = backgroundApp && artworkUrl(backgroundApp.appId)
   const art = artwork ? `url("${artwork}")` : "none"
   const disabled = locked || !!libraryError
-  const loading = operation === "refresh"
+  function refresh() {
+    previous.current = "refresh"
+    scroll.current = results.current?.scrollTop ?? 0
+    setError(undefined)
+    state.refresh()
+  }
   function open(app: InstalledGame) {
     previous.current = app.appId
     scroll.current = results.current?.scrollTop ?? 0
@@ -362,7 +353,6 @@ export function AppsPage({ state }: { state: LibraryState }) {
         as="aside"
         position="relative"
         isolation="isolate"
-        display={game ? { base: "none", lg: "flex" } : "flex"}
         w={{ base: "208px", lg: "248px" }}
         flexShrink="0"
         direction="column"
@@ -407,7 +397,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
             {...navButton}
             aria-current={!steamOnly ? "page" : undefined}
             onClick={() => {
-              if (game) return void state.back()
+              if (game) return void state.back(() => setSteamOnly(false))
               setSteamOnly(false)
               setQuery("")
             }}
@@ -416,7 +406,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
           </Button>
           <Button
             {...navButton}
-            disabled={disabled || !apps.length}
+            disabled={disabled || !apps.length || (!!game && !state.session)}
             onClick={() =>
               game
                 ? document.getElementById("game-search")?.focus()
@@ -443,7 +433,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         </Stack>
         <Stack mt="auto">
           <LibrarySettings
-            key={state.session?.appId ?? "home"}
+            key={game?.appId ?? "home"}
             theme={theme}
             session={state.session}
             library={library}
@@ -455,6 +445,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
 
       <Flex
         as="main"
+        aria-busy={loading}
         minW="0"
         flex="1"
         direction="column"
@@ -473,7 +464,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
           h="66%"
           zIndex="-3"
           filter="blur(40px)"
-          opacity=".55"
+          opacity={loading ? 0 : 0.55}
           pointerEvents="none"
         >
           <Backdrop src={artwork} />
@@ -485,7 +476,18 @@ export function AppsPage({ state }: { state: LibraryState }) {
           background="var(--dlo-backdrop-fade)"
         />
         <Box position="absolute" inset="0" zIndex="-1" background={dots} />
-        {game ? (
+        {loading ? (
+          <Center flex="1">
+            <Spinner
+              role="status"
+              aria-label="Loading"
+              size="lg"
+              color="brand.solid"
+              animationDuration="500ms"
+              _motionReduce={{ animation: "none" }}
+            />
+          </Center>
+        ) : game ? (
           <Editor
             key={game.appId}
             state={state}
@@ -516,13 +518,9 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 h="9"
                 ms="auto"
                 rounded="4px"
-                loading={loading}
-                loadingText="Scanning"
+                ref={refreshButton}
                 disabled={locked}
-                onClick={() => {
-                  setError(undefined)
-                  state.refresh()
-                }}
+                onClick={refresh}
               >
                 <RefreshCw /> Refresh library
               </Button>
@@ -534,15 +532,19 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 startElement={<Search size={16} color="var(--dlo-muted)" />}
                 endElement={
                   !query && (
-                    <Kbd
+                    <HStack
+                      as="span"
+                      aria-hidden="true"
                       hideBelow="lg"
-                      size="md"
-                      bg="bg.indicator"
-                      color="fg"
-                      fontFamily="inherit"
+                      gap="1"
+                      color="fg.muted"
+                      fontSize="sm"
+                      pointerEvents="none"
                     >
-                      Ctrl F
-                    </Kbd>
+                      <Kbd {...searchKey}>Ctrl</Kbd>
+                      <span>+</span>
+                      <Kbd {...searchKey}>F</Kbd>
+                    </HStack>
                   )
                 }
               >
@@ -552,8 +554,10 @@ export function AppsPage({ state }: { state: LibraryState }) {
                   autoComplete="off"
                   spellCheck={false}
                   aria-label="Search apps by name or ID"
+                  aria-keyshortcuts="Control+f Meta+f"
                   placeholder="Search apps"
                   {...field}
+                  pe={!query ? { lg: "6rem" } : undefined}
                   _placeholder={{ color: "fg.muted" }}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -572,34 +576,19 @@ export function AppsPage({ state }: { state: LibraryState }) {
                   }}
                 />
               </InputGroup>
-              <NativeSelect.Root w="153px" flexShrink="0">
-                <Box position="absolute" left="3" top="3" pointerEvents="none">
-                  <ArrowDownWideNarrow size={16} />
-                </Box>
-                <NativeSelect.Field
-                  {...field}
-                  aria-label="Sort apps"
-                  ps="9"
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value)}
-                >
-                  <option value="recent">Last played</option>
-                  <option value="name">Name</option>
-                  <option value="size">Size</option>
-                </NativeSelect.Field>
-                <NativeSelect.Indicator>
-                  <ChevronDown size={16} />
-                </NativeSelect.Indicator>
-              </NativeSelect.Root>
-              <HStack
-                role="group"
-                aria-label="View"
-                gap="0"
-                p="1"
-                bg="bg.control"
-                rounded="6px"
-                h="10"
-              >
+              <DesktopSelect
+                label="Sort apps"
+                icon={<ArrowDownWideNarrow size={16} />}
+                width="153px"
+                value={sort}
+                onChange={setSort}
+                items={[
+                  { value: "recent", label: "Last played" },
+                  { value: "name", label: "Name" },
+                  { value: "size", label: "Size" },
+                ]}
+              />
+              <Flex role="group" aria-label="View" layerStyle="viewSelector">
                 {(
                   [
                     ["Grid", LayoutGrid],
@@ -611,8 +600,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
                     aria-label={name + " view"}
                     aria-pressed={list === (i === 1)}
                     onClick={() => setList(i === 1)}
-                    w={{ base: "9", lg: "46px" }}
-                    h="8"
+                    boxSize="8"
+                    minW="8"
                     size="sm"
                     variant="ghost"
                     color="fg.muted"
@@ -622,7 +611,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                     <Icon />
                   </IconButton>
                 ))}
-              </HStack>
+              </Flex>
             </HStack>
             {error && (
               <Alert.Root status="error" role="alert">
@@ -647,11 +636,15 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 minH="0"
                 gap={list ? "2" : "4"}
                 alignContent="start"
-                autoRows={list ? "60px" : "176px"}
+                autoRows={list ? "60px" : "max-content"}
                 templateColumns={
                   list
                     ? "minmax(0, 1fr)"
-                    : "repeat(auto-fill, minmax(222px, 1fr))"
+                    : {
+                        base: "repeat(auto-fill, minmax(222px, 1fr))",
+                        xl: "repeat(4, minmax(0, 1fr))",
+                        "2xl": "repeat(5, minmax(0, 1fr))",
+                      }
                 }
               >
                 {visible.map((app) => (
@@ -673,12 +666,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
               </Grid>
             ) : (
               <Center flex="1" textAlign="center" color="fg.muted">
-                {loading ? (
-                  <HStack role="status">
-                    <Spinner /> Scanning Steam libraries…
-                  </HStack>
-                ) : libraryError ? (
-                  <Button onClick={state.refresh}>Try again</Button>
+                {libraryError ? (
+                  <Button onClick={refresh}>Try again</Button>
                 ) : query.trim() ? (
                   "No apps match this search."
                 ) : (
