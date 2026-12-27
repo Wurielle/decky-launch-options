@@ -1,5 +1,5 @@
 .mode:has(input:focus-visible) {
-  outline: 2px solid #8cdaff;
+  outline: 2px solid var(--dlo-accent);
   outline-offset: 0;
 }
 
@@ -18,28 +18,18 @@
 }
 
 .parts li + li {
-  border-top: 1px solid #ffffff14;
+  border-top: 1px solid var(--dlo-border);
 }
 
 .parts span {
   font-family: var(--chakra-fonts-body);
   font-size: 0.75rem;
   font-weight: 500;
-  color: #b2c5d8;
+  color: var(--dlo-muted);
   text-transform: capitalize;
   user-select: none;
 }
 
-.parts [data-kind="env"] {
-  color: #93dfbf;
-}
-
 .parts [data-kind="command"] {
-  color: #87caff;
   font-weight: 600;
-}
-
-.parts [data-kind="operator"],
-.parts [data-kind="separator"] {
-  color: #efc88e;
 }

@@ -32,13 +32,7 @@ export default function App() {
   }, [])
 
   return (
-    <Flex
-      direction="column"
-      h="100vh"
-      bg="#0f1723"
-      color="gray.100"
-      colorPalette="cyan"
-    >
+    <Flex direction="column" h="100vh" bg="bg" color="fg">
       {closeError && (
         <Alert.Root status="error" role="alert" rounded="none">
           <Alert.Indicator />

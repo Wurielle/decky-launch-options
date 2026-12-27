@@ -55,20 +55,20 @@ export function AppCard({
   const configured = count > 0
   const played = lastPlayedLabel(app.lastPlayed, now)
   const hue = app.appId % 360
-  const fallback = `linear-gradient(125deg, hsl(${hue} 42% 34%), #11243a 85%)`
+  const fallback = `linear-gradient(125deg, hsl(${hue} 42% 34%), var(--dlo-control) 85%)`
 
   return (
     <Flex
       as="article"
       position="relative"
       direction={list ? "row" : "column"}
-      bg="#19293b"
+      bg="bg.muted"
       rounded="6px"
       overflow="hidden"
       align={list ? "center" : "stretch"}
       gap={list ? "3" : "0"}
       p={list ? "2" : "0"}
-      _hover={{ boxShadow: "0 0 0 1px #66c0f4" }}
+      _hover={{ boxShadow: "0 0 0 1px var(--dlo-accent)" }}
     >
       <Flex
         align="center"
@@ -94,7 +94,7 @@ export function AppCard({
             onError={() => setImage("missing")}
           />
         ) : (
-          <AppWindow size={list ? 22 : 36} color="#ffffff80" />
+          <AppWindow size={list ? 22 : 36} color="var(--dlo-muted)" />
         )}
       </Flex>
       <Flex
@@ -125,8 +125,8 @@ export function AppCard({
             <Box
               position="absolute"
               inset="0"
-              borderTop="1px solid #ffffff30"
-              background="radial-gradient(circle at .5px .5px, #0000001f .55px, transparent .6px) 0 0 / 2px 2px, linear-gradient(#09111c90, #09111cc7)"
+              borderTop="1px solid var(--dlo-border)"
+              background="radial-gradient(circle at .5px .5px, #0000001f .55px, transparent .6px) 0 0 / 2px 2px, var(--dlo-reflection)"
             />
           </>
         )}
@@ -144,12 +144,14 @@ export function AppCard({
         <HStack
           position="relative"
           fontSize="xs"
-          color="#e1ebf5"
+          color="fg.muted"
           lineHeight="16px"
           gap="1.5"
         >
           <SiSteam size={14} aria-hidden style={{ flexShrink: 0 }} />
-          <Text truncate>Steam · {played}</Text>
+          <Text color="fg" truncate>
+            Steam · {played}
+          </Text>
         </HStack>
       </Flex>
       <chakra.button
@@ -179,9 +181,9 @@ export function AppCard({
           rounded="6px"
           gap="1"
           borderWidth="1px"
-          color={configured ? "#8fd7ff" : "#e1ebf5"}
-          borderColor={configured ? "#6dcaff59" : "#ffffff36"}
-          bg={configured ? "#082139da" : "#081421bc"}
+          color={configured ? "brand.solid" : "fg.muted"}
+          borderColor="border"
+          bg="bg.indicator"
           backdropFilter="blur(6px)"
           fontSize="xs"
           fontWeight="semibold"
@@ -200,10 +202,7 @@ export function AppCard({
         flexShrink="0"
         size="xs"
         rounded="6px"
-        bg="#0b231e91"
-        color="#a3de8c"
-        border="1px solid #afe3b440"
-        _hover={{ bg: "#214d35", color: "#c8ffaa" }}
+        variant="outline"
         disabled={disabled || runningId !== undefined}
         loading={runningId === app.appId}
         onClick={onRun}

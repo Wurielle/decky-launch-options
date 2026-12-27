@@ -115,19 +115,19 @@ function commandExpanded() {
 }
 
 const field = {
-  bg: "#0d1928",
-  borderColor: "#40566d",
+  bg: "bg.control",
+  borderColor: "border",
   rounded: "6px",
-  _placeholder: { color: "#adbed0" },
+  _placeholder: { color: "fg.muted" },
 }
 const card = {
-  bg: "#1a293b",
+  bg: "bg.muted",
   rounded: "8px",
-  border: "1px solid #ffffff17",
+  border: "1px solid var(--dlo-border)",
   px: "4",
   py: "2",
 }
-const muted = "#b2c5d8"
+const muted = "var(--dlo-muted)"
 
 type EditorProps = {
   state: LibraryState
@@ -402,9 +402,6 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     update={setQuery}
                   />
                   <Button
-                    bg="#219ffc"
-                    color="#071e33"
-                    _hover={{ bg: "#53b6ff" }}
                     disabled={disabled}
                     onClick={() => setEdit({})}
                     aria-label="Add launch option"
@@ -472,20 +469,24 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             className={styles.command}
             px="1"
             py="0"
-            bg="#122335"
+            bg="bg.panel"
           >
             <Button
               variant="ghost"
               w="full"
+              my="1"
               justifyContent="start"
-              color="#cbddeb"
+              color="fg"
               flexShrink="0"
+              _expanded={{ bg: "transparent", _hover: { bg: "bg.active" } }}
               aria-expanded={expanded}
               onClick={toggleCommand}
             >
-              <Terminal color="#77caff" />
+              <Terminal color="var(--dlo-accent)" />
               Current launch command
-              <Box ms="auto">{expanded ? <ChevronUp /> : <ChevronDown />}</Box>
+              <Box ms="auto" color="fg.muted">
+                {expanded ? <ChevronUp /> : <ChevronDown />}
+              </Box>
             </Button>
             {expanded && (
               <CurrentCommandContent
@@ -641,9 +642,9 @@ function AppPanel({
       insetY="var(--page-y)"
       w="var(--panel-width)"
       zIndex="1"
-      bg="#121f2f"
+      bg="bg.panel"
       rounded="12px"
-      border="1px solid #ffffff17"
+      border="1px solid var(--dlo-border)"
       overflow="hidden"
       gap={panelGap}
     >
@@ -660,22 +661,20 @@ function AppPanel({
           right="0"
           w="53%"
           zIndex="-1"
-          background={`linear-gradient(90deg,#121f2f 0%, #121f2fa6 35%,transparent), linear-gradient(transparent 40%,#121f2f), ${dots}, ${art} center / cover`}
+          background={`var(--dlo-header), ${dots}, ${art} center / cover`}
         />
         <IconButton
           ref={back}
           aria-label="Back to apps"
           title="Back to apps"
           size="sm"
-          bg="#1a2b41"
-          color="white"
-          border="1px solid #40566d"
+          variant="outline"
           disabled={locked}
           onClick={() => state.back()}
         >
           <ArrowLeft />
         </IconButton>
-        <Box minW="0" flex="1" textShadow="0 1px 5px #071323">
+        <Box minW="0" flex="1" textShadow="0 1px 5px var(--dlo-canvas)">
           <Heading
             as="h1"
             title={game.name}
@@ -686,7 +685,11 @@ function AppPanel({
           >
             {game.name}
           </Heading>
-          <HStack gap="1.5" color="#e1ebf5" fontSize={{ base: "xs", xl: "sm" }}>
+          <HStack
+            gap="1.5"
+            color="fg.muted"
+            fontSize={{ base: "xs", xl: "sm" }}
+          >
             <SiSteam />
             <span>Steam</span>
             <span>·</span>
@@ -703,10 +706,6 @@ function AppPanel({
         <Button
           w="full"
           size="sm"
-          bg="#1c3431"
-          color="#a9e790"
-          border="1px solid #446554"
-          _hover={{ bg: "#295041" }}
           disabled={locked || running || !!state.libraryError}
           loading={running}
           title={"Run in Steam"}
@@ -717,10 +716,7 @@ function AppPanel({
         <Button
           w="full"
           size="sm"
-          bg="#1a2b41"
-          color="#d1deeb"
-          border="1px solid #40566d"
-          _hover={{ bg: "#243d54" }}
+          variant="outline"
           disabled={locked || openingFolder || !!state.libraryError}
           loading={openingFolder}
           onClick={openFolder}
@@ -751,17 +747,17 @@ function AppPanel({
             </Text>
           )}
         </Stack>
-        <Box borderTop="1px solid #2a4057" pt={panelGap}>
+        <Box borderTop="1px solid var(--dlo-border)" pt={panelGap}>
           <Button
             w="full"
             justifyContent="start"
             variant="ghost"
-            color="#d1deeb"
+            color="fg"
             aria-pressed={advanced}
-            _pressed={{ bg: "#1c4262" }}
+            _pressed={{ bg: "bg.emphasized", color: "brand.solid" }}
             onClick={() => api.selectTab("__advanced")}
           >
-            <SlidersHorizontal />
+            <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced
           </Button>
         </Box>
@@ -795,9 +791,9 @@ const GroupRow = memo(function GroupRow({
       pe="1"
       h="44px"
       rounded="sm"
-      bg={selected ? "#1c4262" : undefined}
-      color={selected ? "#c8edff" : "#d1deeb"}
-      _hover={{ bg: "#243d54" }}
+      bg={selected ? "bg.emphasized" : undefined}
+      color={selected ? "brand.solid" : "fg"}
+      _hover={{ bg: "bg.active" }}
     >
       <Button
         flex="1"
@@ -816,11 +812,11 @@ const GroupRow = memo(function GroupRow({
         title={name}
         onClick={select}
       >
-        <Icon />
+        <Icon color={selected ? undefined : muted} />
         <Text as="span" truncate>
           {name}
         </Text>
-        <Badge ms="auto" bg="#ffffff13" color="inherit">
+        <Badge ms="auto" bg="bg.indicator" color="fg">
           {count}
         </Badge>
       </Button>
@@ -927,7 +923,12 @@ function OptionPicker({
     label: option.valueName || option.on || option.name,
   }))
   const root = { w: "min(44%,174px)", size: "sm", disabled } as const
-  const field = { "aria-label": label, rounded: "md", borderColor: "#53697f" }
+  const field = {
+    "aria-label": label,
+    rounded: "md",
+    bg: "bg.control",
+    borderColor: "border",
+  }
   if (typeof HTMLSelectElement.prototype.showPicker === "function")
     return (
       <NativeSelect.Root {...root}>
@@ -1037,7 +1038,7 @@ function OptionRowView({
   const { command, isActive } = row
   const on = item.on.trim()
   const off = item.off.trim()
-  const active = "#87caff"
+  const active = "var(--dlo-accent)"
   return (
     <HStack
       {...card}
@@ -1048,7 +1049,7 @@ function OptionRowView({
       cursor={disabled ? undefined : "pointer"}
       onClick={disabled ? undefined : activateOption}
       data-checked={isActive ? "" : undefined}
-      _checked={{ bg: "#1c3b56" }}
+      _checked={{ bg: "bg.active" }}
     >
       <Box flex="1" minW="0" overflowWrap="anywhere">
         <Text fontWeight="semibold" fontSize="sm">

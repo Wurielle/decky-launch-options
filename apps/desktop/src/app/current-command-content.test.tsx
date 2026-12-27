@@ -1,5 +1,7 @@
-import { ChakraProvider, defaultSystem } from "@chakra-ui/react"
+import { desktopSystem } from "./theme"
+import { ChakraProvider } from "@chakra-ui/react"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,26 +13,35 @@ import { afterEach, expect, test, vi } from "vitest"
 import { CurrentCommandContent } from "./current-command-content"
 
 const view = (command: string) => (
-  <ChakraProvider value={defaultSystem}>
+  <ChakraProvider value={desktopSystem}>
     <CurrentCommandContent command={command} className="commandText" />
   </ChakraProvider>
 )
 const preview = () =>
   screen.getByRole("region", { name: "Launch command preview" })
+const field = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Launch command preview",
+  })
+const copy = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Copy to clipboard" })
 const radio = (name: string) =>
   screen.getByRole<HTMLInputElement>("radio", { name })
 
 async function select(mode: "Inline" | "Pretty") {
   fireEvent.click(radio(mode))
   await waitFor(() =>
-    expect(preview().closest(".commandText")?.getAttribute("data-mode")).toBe(
-      mode.toLowerCase(),
-    ),
+    expect(
+      (mode === "Pretty" ? preview() : field())
+        .closest(".commandText")
+        ?.getAttribute("data-mode"),
+    ).toBe(mode.toLowerCase()),
   )
 }
 
 afterEach(() => {
   cleanup()
+  Reflect.deleteProperty(navigator, "clipboard")
   vi.restoreAllMocks()
   localStorage.clear()
 })
@@ -62,7 +73,7 @@ test("switches between the exact preview and ordered, individually readable toke
     ["argument", '""'],
   ])
   await select("Inline")
-  expect(preview().textContent).toBe(command)
+  expect(field().value).toBe(command)
   await select("Pretty")
   rerender(view("-new"))
   expect(within(preview()).getByText("-new")).toBeTruthy()
@@ -77,11 +88,13 @@ test("remembers only the desktop mode across mounts and keeps the empty state", 
   expect(radio("Pretty").checked).toBe(true)
   await select("Inline")
   expect(localStorage.getItem("dlo.desktop.currentCommandMode")).toBe("inline")
-  expect(preview().textContent).toBe("(empty)")
+  expect(field().value).toBe("")
+  expect(field().placeholder).toBe("(empty)")
+  expect(copy().disabled).toBe(true)
   unmount()
   render(view("%command% -new"))
   expect(radio("Inline").checked).toBe(true)
-  expect(preview().textContent).toBe("%command% -new")
+  expect(field().value).toBe("%command% -new")
   await select("Pretty")
   expect(localStorage.getItem("dlo.desktop.currentCommandMode")).toBe("pretty")
   expect(within(preview()).getAllByRole("listitem")).toHaveLength(2)
@@ -111,5 +124,72 @@ test("can switch modes without storage and renders text literally", async () => 
   expect(radio("Pretty").checked).toBe(true)
   expect(within(preview()).getByText('"<b>$HOME</b>"')).toBeTruthy()
   await select("Inline")
-  expect(preview().textContent).toBe(command)
+  expect(field().value).toBe(command)
+})
+
+function setupClipboard() {
+  const writeText = vi
+    .fn<(value: string) => Promise<void>>()
+    .mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  })
+  return writeText
+}
+
+test("copies the exact raw preview even with a partial selection and resets feedback on updates", async () => {
+  const write = setupClipboard()
+  const command = '  HUD="a b"\t%command%  \r\n-dir "C:\\App Data"  \n'
+  const { rerender } = render(view(command))
+  expect(screen.queryByRole("button", { name: "Copy to clipboard" })).toBeNull()
+  await select("Inline")
+  expect(field().readOnly).toBe(true)
+  expect(field().disabled).toBe(false)
+  expect(copy().title).toBe("Copy to clipboard")
+  field().setSelectionRange(3, 8)
+  fireEvent.click(copy())
+  await screen.findByText("Copied")
+  expect(write).toHaveBeenCalledExactlyOnceWith(command)
+  rerender(view("-new"))
+  expect(field().value).toBe("-new")
+  expect(screen.queryByText("Copied")).toBeNull()
+  fireEvent.click(copy())
+  await screen.findByText("Copied")
+  expect(write).toHaveBeenLastCalledWith("-new")
+  rerender(view(""))
+  expect(copy().disabled).toBe(true)
+  fireEvent.click(copy())
+  expect(write).toHaveBeenCalledTimes(2)
+})
+
+test("selects the read-only text for manual copy after a clipboard failure", async () => {
+  const write = setupClipboard()
+  write.mockRejectedValueOnce(new Error("denied"))
+  localStorage.setItem("dlo.desktop.currentCommandMode", "inline")
+  render(view("-test"))
+  fireEvent.click(copy())
+  await screen.findByText(/Copy failed/)
+  expect(field().selectionStart).toBe(0)
+  expect(field().selectionEnd).toBe(5)
+  fireEvent.click(copy())
+  await screen.findByText("Copied")
+  expect(write).toHaveBeenCalledTimes(2)
+})
+
+test("ignores clipboard results for an outdated preview", async () => {
+  const write = setupClipboard()
+  let done!: () => void
+  write.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      done = resolve
+    }),
+  )
+  localStorage.setItem("dlo.desktop.currentCommandMode", "inline")
+  const { rerender } = render(view("-first"))
+  fireEvent.click(copy())
+  rerender(view("-second"))
+  await act(async () => done())
+  expect(screen.queryByText("Copied")).toBeNull()
+  expect(field().value).toBe("-second")
 })

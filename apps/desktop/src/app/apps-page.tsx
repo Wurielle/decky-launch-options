@@ -1,4 +1,5 @@
 import {
+  chakra,
   Alert,
   Badge,
   Box,
@@ -41,6 +42,7 @@ import {
 } from "./desktop-core"
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
+import { themeNames, useDesktopTheme } from "./theme"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
@@ -57,7 +59,7 @@ const dots =
 const sectionLabel = {
   fontSize: "xs",
   fontWeight: "semibold",
-  color: "#adbed0",
+  color: "fg.muted",
   letterSpacing: "0.6px",
   px: "3",
   lineHeight: "24px",
@@ -65,28 +67,36 @@ const sectionLabel = {
 const navButton = {
   variant: "ghost",
   justifyContent: "start",
-  color: "#d1deeb",
+  color: "fg",
   gap: "3",
   px: "3",
   borderRadius: "4px",
   fontWeight: "medium",
-  _hover: { bg: "#ffffff12" },
-  _currentPage: { bg: "#1c4262", color: "#66c0f4", fontWeight: "semibold" },
+  _icon: { color: "fg.muted" },
+  _hover: { bg: "bg.active" },
+  _currentPage: {
+    bg: "bg.emphasized",
+    color: "brand.solid",
+    _icon: { color: "inherit" },
+    fontWeight: "semibold",
+  },
 } as const
 const field = {
-  bg: "#00000060",
-  borderColor: "#ffffff55",
+  bg: "bg.control",
+  borderColor: "border",
   borderRadius: "4px",
   fontSize: "sm",
   h: "40px",
 }
 
 function LibrarySettings({
+  theme,
   session,
   library,
   showRedists,
   onChange,
 }: {
+  theme: ReturnType<typeof useDesktopTheme>
   session?: DesktopCore
   library: LibrarySnapshot | undefined
   showRedists: boolean
@@ -96,9 +106,9 @@ function LibrarySettings({
   const preferences = session?.preferences ?? fallback
   const prefs = useStore(preferences)
   const [failed, setFailed] = useState(false)
-  function save(update: Parameters<typeof preferences.setState>[0]) {
+  function save(update: () => void) {
     try {
-      preferences.setState(update)
+      update()
       setFailed(false)
     } catch {
       setFailed(true)
@@ -120,17 +130,41 @@ function LibrarySettings({
       <Portal>
         <Dialog.Backdrop />
         <Dialog.Positioner>
-          <Dialog.Content bg="#182437" color="#f3f8fc">
+          <Dialog.Content bg="bg.panel" color="fg">
             <Dialog.Header>
               <Dialog.Title>Settings</Dialog.Title>
             </Dialog.Header>
             <Dialog.Body>
               <Stack gap="5">
                 {failed && (
-                  <Text role="alert" color="red.300">
+                  <Text role="alert" color="fg.error">
                     Unable to save preferences.
                   </Text>
                 )}
+                <Box>
+                  <chakra.label
+                    htmlFor="desktop-theme"
+                    fontSize="sm"
+                    fontWeight="medium"
+                  >
+                    Theme
+                  </chakra.label>
+                  <NativeSelect.Root mt="2">
+                    <NativeSelect.Field
+                      {...field}
+                      id="desktop-theme"
+                      value={theme.name}
+                      onChange={(event) =>
+                        save(() => theme.select(event.target.value))
+                      }
+                    >
+                      {themeNames.map((name) => (
+                        <option key={name}>{name}</option>
+                      ))}
+                    </NativeSelect.Field>
+                    <NativeSelect.Indicator />
+                  </NativeSelect.Root>
+                </Box>
                 <Box>
                   <Text as="label" fontSize="sm" fontWeight="medium">
                     Sort launch options
@@ -141,10 +175,12 @@ function LibrarySettings({
                       aria-label="Sort launch options"
                       value={prefs.launchOptionSort}
                       onChange={(event) =>
-                        save((state) => {
-                          state.launchOptionSort = event.target
-                            .value as LaunchOptionSort
-                        })
+                        save(() =>
+                          preferences.setState((state) => {
+                            state.launchOptionSort = event.target
+                              .value as LaunchOptionSort
+                          }),
+                        )
                       }
                     >
                       <option value="local-alphabetical">
@@ -169,18 +205,19 @@ function LibrarySettings({
                   <Switch.Root
                     key={key}
                     justifyContent="space-between"
-                    colorPalette="blue"
                     checked={
                       key === "steam"
                         ? prefs.autoManageByScope.steam
                         : prefs[key]
                     }
                     onCheckedChange={({ checked }) =>
-                      save((state) => {
-                        if (key === "steam")
-                          state.autoManageByScope.steam = checked
-                        else state[key] = checked
-                      })
+                      save(() =>
+                        preferences.setState((state) => {
+                          if (key === "steam")
+                            state.autoManageByScope.steam = checked
+                          else state[key] = checked
+                        }),
+                      )
                     }
                   >
                     <Switch.HiddenInput />
@@ -193,7 +230,6 @@ function LibrarySettings({
                 <Switch.Root
                   checked={showRedists}
                   onCheckedChange={({ checked }) => onChange(checked)}
-                  colorPalette="blue"
                   justifyContent="space-between"
                 >
                   <Switch.HiddenInput />
@@ -203,8 +239,8 @@ function LibrarySettings({
                   </Switch.Control>
                 </Switch.Root>
                 {library && (
-                  <Stack gap="1" color="#adbed0" fontSize="sm">
-                    <Text color="white" fontWeight="semibold">
+                  <Stack gap="1" color="fg.muted" fontSize="sm">
+                    <Text color="fg" fontWeight="semibold">
                       Steam
                     </Text>
                     <Text overflowWrap="anywhere">{library.steamPath}</Text>
@@ -227,6 +263,7 @@ function LibrarySettings({
 
 export function AppsPage({ state }: { state: LibraryState }) {
   const { library, game, locked, libraryError, operation } = state
+  const theme = useDesktopTheme()
   const [query, setQuery] = useState("")
   const [list, setList] = useState(false)
   const [sort, setSort] = useState("recent")
@@ -318,8 +355,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
       flex="1"
       minH="0"
       fontFamily="'Inter Variable', sans-serif"
-      color="#f3f8fc"
-      bg="#101a27"
+      color="fg"
+      bg="bg"
     >
       <Flex
         as="aside"
@@ -334,7 +371,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         pb="4"
         gap="4"
         overflowY="auto"
-        background="linear-gradient(#173654, #14263a 17%, #101b29 47%, #0f1c2a)"
+        background="var(--dlo-sidebar)"
       >
         <Box
           position="absolute"
@@ -349,12 +386,12 @@ export function AppsPage({ state }: { state: LibraryState }) {
           <Box
             position="absolute"
             inset="0"
-            background="linear-gradient(#101b29 6%,#101b29ed 23%,#101b29b0 44%,#101b292a 69%,#101b29fb 86%,#101b29)"
+            background="var(--dlo-sidebar-fade)"
           />
         </Box>
         <Box position="absolute" zIndex="-1" inset="0" background={dots} />
         <HStack minH="10" ps={{ base: "0", lg: "2" }} gap="2">
-          <SquareTerminal size={28} color="#66c0f4" />
+          <SquareTerminal size={28} color="var(--dlo-accent)" />
           <Text
             fontSize={{ base: "md", lg: "17px" }}
             whiteSpace="nowrap"
@@ -407,6 +444,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         <Stack mt="auto">
           <LibrarySettings
             key={state.session?.appId ?? "home"}
+            theme={theme}
             session={state.session}
             library={library}
             showRedists={showRedists}
@@ -426,7 +464,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         overflow="hidden"
         px={game ? "0" : { base: "4", lg: "8" }}
         py={game ? "0" : { base: "4", lg: "6" }}
-        background="radial-gradient(ellipse at 98% 105%,#1b3d5a,transparent 36%),linear-gradient(180deg,#1b4972,#101a27 46%)"
+        background="var(--dlo-backdrop)"
       >
         <Box
           position="absolute"
@@ -444,7 +482,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
           position="absolute"
           inset="0"
           zIndex="-2"
-          background="linear-gradient(#101a2733,#101a27c0 29%,#101a2780 48%,#101a2710)"
+          background="var(--dlo-backdrop-fade)"
         />
         <Box position="absolute" inset="0" zIndex="-1" background={dots} />
         {game ? (
@@ -470,16 +508,13 @@ export function AppsPage({ state }: { state: LibraryState }) {
               >
                 {steamOnly ? "Steam apps" : "All apps"}
               </Heading>
-              <Badge bg="#2a435c" color="#d1deeb" size="lg">
+              <Badge bg="bg.indicator" color="fg" size="lg">
                 {visible.length}
               </Badge>
               <Button
                 size="sm"
                 h="9"
                 ms="auto"
-                bg="#1a9fff"
-                color="#061728"
-                _hover={{ bg: "#66c0f4" }}
                 rounded="4px"
                 loading={loading}
                 loadingText="Scanning"
@@ -492,18 +527,18 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 <RefreshCw /> Refresh library
               </Button>
             </HStack>
-            <HStack gap="3" color="#f3f8fc">
+            <HStack gap="3" color="fg">
               <InputGroup
                 flex="1"
                 minW="0"
-                startElement={<Search size={16} color="#adbed0" />}
+                startElement={<Search size={16} color="var(--dlo-muted)" />}
                 endElement={
                   !query && (
                     <Kbd
                       hideBelow="lg"
                       size="md"
-                      bg="#2a435c"
-                      color="#d1deeb"
+                      bg="bg.indicator"
+                      color="fg"
                       fontFamily="inherit"
                     >
                       Ctrl F
@@ -519,7 +554,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                   aria-label="Search apps by name or ID"
                   placeholder="Search apps"
                   {...field}
-                  _placeholder={{ color: "#adbed0" }}
+                  _placeholder={{ color: "fg.muted" }}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
@@ -561,7 +596,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 aria-label="View"
                 gap="0"
                 p="1"
-                bg="#00000060"
+                bg="bg.control"
                 rounded="6px"
                 h="10"
               >
@@ -580,9 +615,9 @@ export function AppsPage({ state }: { state: LibraryState }) {
                     h="8"
                     size="sm"
                     variant="ghost"
-                    color="#d1deeb"
-                    _pressed={{ bg: "#2a435c", color: "white" }}
-                    _hover={{ bg: "#2a435c" }}
+                    color="fg.muted"
+                    _pressed={{ bg: "bg.emphasized", color: "brand.solid" }}
+                    _hover={{ bg: "bg.active" }}
                   >
                     <Icon />
                   </IconButton>
@@ -605,6 +640,9 @@ export function AppsPage({ state }: { state: LibraryState }) {
             {visible.length ? (
               <Grid
                 ref={results}
+                // Leave room inside the scrollport for the outer card hover ring.
+                p="1px"
+                m="-1px"
                 overflowY="auto"
                 minH="0"
                 gap={list ? "2" : "4"}
@@ -634,7 +672,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 ))}
               </Grid>
             ) : (
-              <Center flex="1" textAlign="center" color="#adbed0">
+              <Center flex="1" textAlign="center" color="fg.muted">
                 {loading ? (
                   <HStack role="status">
                     <Spinner /> Scanning Steam libraries…

@@ -40,7 +40,7 @@ export function Modal({
       <Portal>
         <Dialog.Backdrop />
         <Dialog.Positioner>
-          <Dialog.Content bg="#182437" color="#f3f8fc">
+          <Dialog.Content bg="bg.panel" color="fg">
             <Dialog.Header>
               <Dialog.Title>{title}</Dialog.Title>
             </Dialog.Header>
@@ -77,7 +77,7 @@ export function Confirmation({
       close={api.cancel}
       actions={
         <Button
-          colorPalette={action === "Delete" ? "red" : "blue"}
+          colorPalette={action === "Delete" ? "red" : undefined}
           onClick={api.confirm}
         >
           {action}
@@ -106,7 +106,6 @@ export function Toggle({
     <Switch.Root
       disabled={disabled}
       checked={checked}
-      colorPalette="blue"
       justifyContent="space-between"
       onCheckedChange={({ checked }) => change(checked)}
     >
@@ -173,7 +172,7 @@ export function OptionDialog({
         {label}
         <Input
           mt="1"
-          bg="#0d1928"
+          bg="bg.control"
           disabled={api.submitting}
           value={data![key]}
           onChange={(event) => api.setField(key, event.target.value)}
@@ -196,11 +195,7 @@ export function OptionDialog({
       close={close}
       actions={
         id ? undefined : (
-          <Button
-            colorPalette="blue"
-            disabled={!api.canSubmit}
-            onClick={api.submit}
-          >
+          <Button disabled={!api.canSubmit} onClick={api.submit}>
             Add launch option
           </Button>
         )
@@ -255,7 +250,7 @@ export function OptionDialog({
       )}
       {api.hidePerValue &&
         api.siblings.map((item, index) => (
-          <Stack key={item.id} p="3" bg="#0d1928" rounded="md">
+          <Stack key={item.id} p="3" bg="bg.control" rounded="md">
             <Text>{item.valueName || item.on || item.name}</Text>
             <Toggle
               label="Set as fallback value"

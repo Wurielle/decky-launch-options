@@ -1,4 +1,5 @@
-import { ChakraProvider, defaultSystem } from "@chakra-ui/react"
+import { desktopSystem } from "./theme"
+import { ChakraProvider } from "@chakra-ui/react"
 import { emit, TauriEvent } from "@tauri-apps/api/event"
 import {
   clearMocks,
@@ -92,7 +93,7 @@ function start(snapshot = library, native = false) {
     },
   )
   render(
-    <ChakraProvider value={defaultSystem}>
+    <ChakraProvider value={desktopSystem}>
       {native ? (
         <StrictMode>
           <App />
@@ -133,6 +134,11 @@ const change = (value: string) =>
   fireEvent.change(editor(), { target: { value } })
 const waitForOptions = (value: string) =>
   waitFor(() => expect(editor().value).toBe(value))
+
+const inlinePreview = () =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Launch command preview",
+  })
 
 function openInlineCommand() {
   localStorage.setItem("dlo.desktop.currentCommandMode", "inline")
@@ -215,7 +221,7 @@ test("counts inherited options on untouched cards and updates every app after a 
   expect(api.save_launch_options).not.toHaveBeenCalled()
   await openEditor()
   openInlineCommand()
-  expect(screen.getByText("-current")).toBeTruthy()
+  expect(inlinePreview().value).toBe("-current")
   await selectGroup("Graphics")
   const picker = screen.getByLabelText<HTMLSelectElement>("Mode")
   fireEvent.change(picker, { target: { value: "none" } })
@@ -273,6 +279,77 @@ test("respects app overrides and reconciles external Steam commands without writ
     [302, 5],
   ])
   expect(localStorage.getItem(key)).toBe(saved)
+})
+
+test("applies all six themes from Settings immediately and restores the choice without Steam writes", async () => {
+  const api = start()
+  await screen.findByText("Skylight")
+  const root = document.documentElement
+  expect(root.dataset.desktopTheme).toBe("Black & White")
+  fireEvent.click(button("Settings"))
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "Theme",
+  })
+  const names = [
+    "Black & White",
+    "Amber & Walnut",
+    "Mint & Forest",
+    "Orchid & Aubergine",
+    "Coral & Charcoal",
+    "Black & Orange",
+  ]
+  expect(Array.from(select.options, (option) => option.value)).toEqual(names)
+  expect(select.value).toBe(names[0])
+  for (const value of names.slice(1)) {
+    fireEvent.change(select, { target: { value } })
+    expect(root.dataset.desktopTheme).toBe(value)
+    expect(localStorage.getItem("dlo.desktop.theme")).toBe(value)
+  }
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(api.get_library).toHaveBeenCalledTimes(1)
+  cleanup()
+  start()
+  await screen.findByText("Skylight")
+  expect(root.dataset.desktopTheme).toBe("Black & Orange")
+  fireEvent.click(button("Settings"))
+  expect((await screen.findByLabelText<HTMLSelectElement>("Theme")).value).toBe(
+    "Black & Orange",
+  )
+})
+
+test("falls back to neutral for an unknown theme and reports a failed save without undoing the live choice", async () => {
+  localStorage.setItem("dlo.desktop.theme", "unknown")
+  start()
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Settings"))
+  const select = await screen.findByLabelText<HTMLSelectElement>("Theme")
+  expect(select.value).toBe("Black & White")
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new Error("storage full")
+  })
+  fireEvent.change(select, { target: { value: "Mint & Forest" } })
+  expect(document.documentElement.dataset.desktopTheme).toBe("Mint & Forest")
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Unable to save preferences",
+  )
+})
+
+test("keeps a compensated hover ring gutter around grid and list cards in both libraries", async () => {
+  start()
+  await screen.findByText("Skylight")
+  for (const store of ["Apps", "Steam"]) {
+    fireEvent.click(
+      screen.getByRole("button", { name: new RegExp("^" + store) }),
+    )
+    for (const layout of ["Grid view", "List view"]) {
+      fireEvent.click(button(layout))
+      const results = screen.getAllByRole("article")[0].parentElement!
+      const styles = getComputedStyle(results)
+      expect(styles.overflowY).toBe("auto")
+      expect(styles.padding).toBe("1px")
+      expect(styles.margin).toBe("-1px")
+    }
+  }
 })
 
 test("shows Steam status and can include redistributables in the library", async () => {
@@ -745,9 +822,7 @@ test("keeps app, tab and search activity aligned with the contributing commands"
     screen.getAllByRole("checkbox").map((el) => el.getAttribute("aria-label")),
   ).toEqual(["Window mode", "Blank mode"])
   openInlineCommand()
-  expect(
-    screen.getByText("-current -windowed -shared -fast -auto"),
-  ).toBeTruthy()
+  expect(inlinePreview().value).toBe("-current -windowed -shared -fast -auto")
   await selectGroup("Graphics")
   expect(screen.getByLabelText<HTMLSelectElement>("Preset mode").value).toBe(
     "fast",
@@ -913,19 +988,19 @@ test("updates the editor while a previous Steam write is still being verified", 
   )
   await openEditor()
   openInlineCommand()
-  const preview = screen.getByRole("region", { name: "Launch command preview" })
+  const preview = inlinePreview()
   const log = screen.getByLabelText<HTMLInputElement>("Log")
   log.focus()
   fireEvent.click(log)
   await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
-  await waitFor(() => expect(preview.textContent).toBe("-current -log"))
+  await waitFor(() => expect(preview.value).toBe("-current -log"))
   expect(log.checked).toBe(true)
   expect(log.closest("[data-checked]")).toBeTruthy()
   expect(screen.getByTitle("Local").textContent).toBe("Local2")
   expect(screen.getAllByRole("listitem")[0].contains(log)).toBe(true)
   expect(document.activeElement).toBe(log)
   fireEvent.click(log)
-  await waitFor(() => expect(preview.textContent).toBe("-current"))
+  await waitFor(() => expect(preview.value).toBe("-current"))
   expect(log.checked).toBe(false)
   expect(log.closest("[data-checked]")).toBeNull()
   expect(screen.getByTitle("Local").textContent).toBe("Local1")
@@ -1193,8 +1268,7 @@ test("previews inherited commands before editing without saving a profile or ove
   )
   await waitForOptions("")
   openInlineCommand()
-  const command = () =>
-    screen.getByRole("region", { name: "Launch command preview" }).textContent
+  const command = () => inlinePreview().value
   expect(command()).toBe("HUD=1 %command% -low")
   fireEvent.click(button("Back to apps"))
   await openEditor()
@@ -1240,7 +1314,7 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
     .mockResolvedValueOnce("-live")
   await openEditor()
   openInlineCommand()
-  expect(screen.getByText("-current -skip")).toBeTruthy()
+  expect(inlinePreview().value).toBe("-current -skip")
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
     await screen.findByRole("button", {
@@ -1248,7 +1322,7 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
     }),
   )
   await waitForOptions("-draft")
-  expect(screen.getByText("-live")).toBeTruthy()
+  expect(inlinePreview().value).toBe("-live")
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
@@ -1337,7 +1411,7 @@ test("remembers the current command disclosure across apps and restarts", async 
   const disclosure = () => button("Current launch command")
   expect(disclosure().getAttribute("aria-expanded")).toBe("false")
   openInlineCommand()
-  expect(screen.getByText("-current")).toBeTruthy()
+  expect(inlinePreview().value).toBe("-current")
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
     await screen.findByRole("button", {

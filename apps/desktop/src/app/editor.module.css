@@ -76,7 +76,7 @@
 .tree {
   --indent: 28px;
   --gap: 8px;
-  --branch: 1px solid #ffffff30;
+  --branch: 1px solid var(--dlo-border);
   flex-shrink: 0;
   list-style: none;
   padding: 0;
