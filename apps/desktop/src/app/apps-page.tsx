@@ -365,22 +365,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
               setQuery("")
             }}
           >
-            <LayoutGrid /> Apps
+            <LayoutGrid /> All apps
           </Button>
-          <Button
-            {...navButton}
-            disabled={disabled || !apps.length || (!!game && !state.session)}
-            onClick={() =>
-              game
-                ? document.getElementById("game-search")?.focus()
-                : open(apps[0])
-            }
-          >
-            <Terminal /> Launch options
-          </Button>
-        </Stack>
-        <Stack as="nav" aria-label="Stores" gap="1" mt="4">
-          <Text {...sectionLabel}>STORES</Text>
           <Button
             {...navButton}
             aria-current={steamOnly ? "page" : undefined}
@@ -392,6 +378,20 @@ export function AppsPage({ state }: { state: LibraryState }) {
             <Text as="span" ms="auto" fontSize="xs">
               {apps.length}
             </Text>
+          </Button>
+        </Stack>
+        <Stack as="nav" aria-label="Launch options" gap="1" mt="4">
+          <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
+          <Button
+            {...navButton}
+            disabled={disabled || !apps.length || (!!game && !state.session)}
+            onClick={() =>
+              game
+                ? document.getElementById("game-search")?.focus()
+                : open(apps[0])
+            }
+          >
+            <Terminal /> My launch options
           </Button>
         </Stack>
         <Stack mt="auto">

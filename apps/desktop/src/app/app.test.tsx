@@ -200,7 +200,7 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(cards()[0].textContent).toContain("Lighthouse")
   fireEvent.change(search, { target: { value: "missing" } })
   expect(screen.getByText("No apps match this search.")).toBeTruthy()
-  fireEvent.click(button("Apps"))
+  fireEvent.click(button("All apps"))
   fireEvent.click(button("Refresh library"))
   await waitFor(() => expect(button("Refresh library").disabled).toBe(false))
   expect(api.get_library).toHaveBeenCalledTimes(2)
@@ -413,7 +413,7 @@ test("falls back to neutral for an unknown theme and reports a failed save witho
 test("keeps a compensated hover ring gutter around grid and list cards in both libraries", async () => {
   start()
   await screen.findByText("Skylight")
-  for (const store of ["Apps", "Steam"]) {
+  for (const store of ["All apps", "Steam"]) {
     fireEvent.click(
       screen.getByRole("button", { name: new RegExp("^" + store) }),
     )
@@ -529,6 +529,35 @@ test("reports a missing app folder and allows retry even in read-only mode", asy
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
+test("groups both libraries above the launch options shortcut and retains the selected store", async () => {
+  const api = start()
+  await screen.findByText("Skylight")
+  const [libraryNav, optionNav] = screen.getAllByRole("navigation")
+  expect(libraryNav.getAttribute("aria-label")).toBe("Library")
+  expect(optionNav.getAttribute("aria-label")).toBe("Launch options")
+  const steam = button("Steam 2")
+  const shortcut = button("My launch options")
+  expect(within(libraryNav).getAllByRole("button")).toEqual([
+    button("All apps"),
+    steam,
+  ])
+  expect(within(optionNav).getAllByRole("button")).toEqual([shortcut])
+  fireEvent.click(steam)
+  expect(screen.getByRole("heading", { name: "Steam apps" })).toBeTruthy()
+  fireEvent.click(shortcut)
+  await waitForOptions("-current")
+  expect(steam.getAttribute("aria-current")).toBe("page")
+  fireEvent.click(shortcut)
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("Search launch options"),
+  )
+  fireEvent.click(button("All apps"))
+  await screen.findByRole("heading", { name: "All apps" })
+  expect(button("All apps").getAttribute("aria-current")).toBe("page")
+  expect(steam.hasAttribute("aria-current")).toBe(false)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("the sidebar shortcut opens the most recent app even when cover art is missing", async () => {
   const api = start()
   await screen.findByText("Skylight")
@@ -536,7 +565,7 @@ test("the sidebar shortcut opens the most recent app even when cover art is miss
   fireEvent.error(card.querySelector("img")!)
   expect(card.querySelector("img")).toBeNull()
   expect(button("Edit launch options for Skylight").textContent).toBe("1")
-  fireEvent.click(button("Launch options"))
+  fireEvent.click(button("My launch options"))
   await waitForOptions("-current")
   expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
     appId: 100,
@@ -553,7 +582,7 @@ test("keeps navigation mounted during page loads and ignores a cancelled app rea
     expect(main.getAttribute("aria-busy")).toBe("true")
     expect(within(main).getByRole("status", { name: "Loading" })).toBeTruthy()
     expect(main.textContent).toBe("")
-    expect(button("Apps").disabled).toBe(false)
+    expect(button("All apps").disabled).toBe(false)
     expect(button("Settings").disabled).toBe(false)
   }
   loading()
@@ -569,8 +598,8 @@ test("keeps navigation mounted during page loads and ignores a cancelled app rea
     expect(api.get_live_launch_options).toHaveBeenCalledOnce(),
   )
   loading()
-  fireEvent.click(button("Apps"))
-  await screen.findByText("All apps")
+  fireEvent.click(button("All apps"))
+  await screen.findByRole("heading", { name: "All apps" })
   fireEvent.click(button("Edit launch options for Lighthouse"))
   await waitForOptions("-current")
   await act(async () => finish("-stale"))
@@ -711,7 +740,7 @@ test("uses the current value and account without exposing a badge or manual save
   change("-edited again")
   await waitForOptions("-edited again")
   fireEvent.click(button("Back to apps"))
-  await screen.findByText("All apps")
+  await screen.findByRole("heading", { name: "All apps" })
   expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
     activeUser: 1234,
     appId: 100,
@@ -744,7 +773,7 @@ test("places Active above Local but opens each app on Local", async () => {
   expect(scopeHeadings()).toEqual(["Local"])
   expect(editor().value).toBe("-current")
   fireEvent.click(button("Back to apps"))
-  await screen.findByText("All apps")
+  await screen.findByRole("heading", { name: "All apps" })
   await openEditor()
   expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
   expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -1282,7 +1311,7 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   change("-inactive")
   await waitForOptions("-inactive")
   fireEvent.click(button("Back to apps"))
-  await screen.findByText("All apps")
+  await screen.findByRole("heading", { name: "All apps" })
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(button("Edit launch options for Skylight"))
   await waitForOptions("-inactive")
@@ -2244,7 +2273,7 @@ test("group rename retains a failed draft, retries on Enter and closes unchanged
   expect(savedGroups()).toEqual(["Video", "local", "local"])
   await waitFor(() =>
     expect(document.activeElement).toBe(
-      screen.getByText("Video").closest("button"),
+      screen.getByRole("button", { name: /Video/, pressed: true }),
     ),
   )
   const reopened = await editGroup("Video")
