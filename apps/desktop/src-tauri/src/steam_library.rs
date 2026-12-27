@@ -398,4 +398,5 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
 }
 
 #[cfg(test)]
+#[path = "steam_library/tests.rs"]
 mod tests;

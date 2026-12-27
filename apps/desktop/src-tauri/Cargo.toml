@@ -32,3 +32,7 @@ winreg = "0.56"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 libloading = "0.9"
+
+[[example]]
+name = "browser"
+path = "../browser/main.rs"

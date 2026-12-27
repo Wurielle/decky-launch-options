@@ -1,0 +1,186 @@
+//! Cargo example for dev:browser. Only stdin/stdout connect this process to Node.
+//! Use the desktop read paths. Only the explicit fixture process can save to disk.
+#![cfg(not(test))]
+#[path = "../src-tauri/src/artwork.rs"]
+mod artwork;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(dead_code)]
+#[path = "../src-tauri/src/linux_ipc.rs"]
+mod linux_ipc;
+#[allow(dead_code)]
+#[path = "../src-tauri/src/platform.rs"]
+mod native;
+#[path = "../src-tauri/src/offline.rs"]
+mod offline;
+#[cfg(target_os = "linux")]
+#[path = "../src-tauri/src/runner.rs"]
+mod runner;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "../src-tauri/src/steam_ipc.rs"]
+mod steam_ipc;
+#[allow(dead_code)]
+#[path = "../src-tauri/src/steam_library.rs"]
+mod steam_library;
+#[path = "../src-tauri/src/vdf.rs"]
+mod vdf;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, Write};
+use steam_library::Steam;
+
+mod platform {
+    use std::path::PathBuf;
+
+    pub use crate::native::State;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub use crate::native::client_dll;
+
+    // The browser cannot influence the process arguments or the fixture root.
+    pub fn fixtures() -> bool {
+        std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--fixtures")
+    }
+
+    pub fn state() -> Result<State, String> {
+        if fixtures() {
+            Ok(State::Closed)
+        } else {
+            crate::native::state()
+        }
+    }
+
+    pub fn steam_path() -> Result<PathBuf, String> {
+        if !fixtures() {
+            return crate::native::steam_path();
+        }
+        let home = std::env::current_dir().map_err(|e| e.to_string())?;
+        if !home.join(".browser-fixture").is_file() {
+            return Err("Missing temporary Steam fixture".into());
+        }
+        #[cfg(target_os = "linux")]
+        if std::env::home_dir().as_ref() != Some(&home) {
+            return Err("Missing temporary HOME".into());
+        }
+        Ok(home.join("Steam"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "command",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Request {
+    GetLibrary,
+    Artwork {
+        app_id: u32,
+    },
+    GetLiveLaunchOptions {
+        app_id: u32,
+        active_user: u32,
+    },
+    SaveLaunchOptions {
+        app_id: u32,
+        active_user: u32,
+        launch_options: String,
+        expected_value: String,
+        expected_settings: Option<String>,
+    },
+    #[cfg(target_os = "linux")]
+    ReadRunner,
+    #[cfg(target_os = "linux")]
+    SaveRunnerSettings {
+        change: runner::Change,
+    },
+    #[cfg(target_os = "linux")]
+    RunnerHistory {
+        app_id: u32,
+        active_user: u32,
+        operation: runner::History,
+    },
+}
+
+fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
+    use Request::*;
+    let steam = Steam::discover()?;
+    Ok(match request {
+        Artwork { .. } => return Err("Invalid request".into()),
+        GetLibrary => {
+            let mut snapshot = steam.snapshot()?;
+            cache.set_root(&snapshot.steam_path);
+            if !platform::fixtures() {
+                snapshot.steam_path.clear();
+                for game in &mut snapshot.games {
+                    game.library_path.clear();
+                    game.install_dir.clear();
+                }
+            }
+            json!(snapshot)
+        }
+        GetLiveLaunchOptions {
+            app_id,
+            active_user,
+        } => json!(steam.options(app_id, active_user)?),
+        SaveLaunchOptions {
+            app_id,
+            active_user,
+            launch_options,
+            expected_value,
+            expected_settings,
+        } => {
+            if !platform::fixtures() {
+                return Err("Steam writes disabled".into());
+            }
+            #[cfg(target_os = "linux")]
+            runner::Library::current()?
+                .before_apply(expected_settings.as_deref(), &launch_options)?;
+            #[cfg(not(target_os = "linux"))]
+            let _ = expected_settings;
+            json!(steam.save(app_id, active_user, &launch_options, &expected_value)?)
+        }
+        #[cfg(target_os = "linux")]
+        ReadRunner => json!(runner::Library::current()?.snapshot()?),
+        #[cfg(target_os = "linux")]
+        SaveRunnerSettings { change } => {
+            if !platform::fixtures() {
+                return Err("Runner writes disabled".into());
+            }
+            steam.save_runner_settings(&runner::Library::current()?, &change)?;
+            Value::Null
+        }
+        #[cfg(target_os = "linux")]
+        RunnerHistory {
+            app_id,
+            active_user,
+            operation,
+        } => {
+            if !platform::fixtures() && !matches!(operation, runner::History::List) {
+                return Err("History writes disabled".into());
+            }
+            steam.options(app_id, active_user)?;
+            json!(runner::Library::current()?.history(app_id, operation)?)
+        }
+    })
+}
+
+// Framing lets us return the desktop artwork response as raw JPEG bytes.
+fn main() -> io::Result<()> {
+    let cache = artwork::Cache::default();
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let request =
+            serde_json::from_str(&line?).map_err(|_| "Unsupported browser request".to_owned());
+        let reply = match request {
+            Ok(Request::Artwork { app_id }) => cache.response(&format!("/{app_id}")).into_body(),
+            other => serde_json::to_vec(&other.and_then(|req| dispatch(&cache, req)))?,
+        };
+        out.write_all(&(reply.len() as u32).to_be_bytes())?;
+        out.write_all(&reply)?;
+        out.flush()?;
+    }
+    Ok(())
+}

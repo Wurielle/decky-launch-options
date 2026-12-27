@@ -729,8 +729,24 @@ pnpm install --frozen-lockfile
 pnpm exec nx run desktop:tauri-dev
 ```
 
-The native app starts Vite on port 1420. Use `pnpm exec nx dev desktop` for a browser preview at
-`http://localhost:1420`. Steam access requires the native app.
+The native app starts Vite on port 1420.
+
+#### Preview the desktop editor in a browser
+
+Run `pnpm dev:browser` from the repository root and open the printed `file:///…/open.html`
+link in a local browser. That private file signs the tab into a loopback-only server. Keep
+it private. The first run builds a separate Rust example. Orca is optional.
+
+The preview reads the real Steam library, account, launch options and cached artwork using
+the desktop backend. On Linux it also reads shared `~/.dlo` settings and backup history.
+**Edits stay in server memory** and survive page reloads. Refresh reads untouched records
+again. The preview cannot write to Steam or your runner, launch games or open folders.
+Browser preferences are tab-local. To use only sample data and temporary files, run
+`pnpm dev:browser --fixtures` instead.
+
+Frontend changes reload the page. Restart for Rust changes. Press **Ctrl+C** to discard
+session edits and remove the temporary folder, then close the tab. After a forced stop
+you can remove the `dlo-browser-*` folder containing that session's `open.html`.
 
 #### Test and build
 
