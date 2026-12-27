@@ -74,6 +74,7 @@ function start(snapshot = library, native = false) {
     get_library: vi.fn().mockResolvedValue(snapshot),
     read_runner: vi.fn(),
     save_runner_settings: vi.fn(),
+    save_runner_catalog: vi.fn(),
     get_live_launch_options: vi.fn().mockResolvedValue("-current"),
     save_launch_options: vi.fn(
       async ({
@@ -529,28 +530,31 @@ test("reports a missing app folder and allows retry even in read-only mode", asy
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("groups both libraries above the launch options shortcut and retains the selected store", async () => {
+test("groups both libraries above the independent definition managers", async () => {
   const api = start()
   await screen.findByText("Skylight")
   const [libraryNav, optionNav] = screen.getAllByRole("navigation")
   expect(libraryNav.getAttribute("aria-label")).toBe("Library")
   expect(optionNav.getAttribute("aria-label")).toBe("Launch options")
   const steam = button("Steam 2")
-  const shortcut = button("My launch options")
+  const shortcut = button("Launch options")
   expect(within(libraryNav).getAllByRole("button")).toEqual([
     button("All apps"),
     steam,
   ])
-  expect(within(optionNav).getAllByRole("button")).toEqual([shortcut])
+  expect(within(optionNav).getAllByRole("button")).toEqual([
+    shortcut,
+    button("Env. variable merges"),
+  ])
   fireEvent.click(steam)
   expect(screen.getByRole("heading", { name: "Steam apps" })).toBeTruthy()
   fireEvent.click(shortcut)
-  await waitForOptions("-current")
-  expect(steam.getAttribute("aria-current")).toBe("page")
-  fireEvent.click(shortcut)
-  expect(document.activeElement).toBe(
-    screen.getByLabelText("Search launch options"),
-  )
+  await screen.findByText("New launch option")
+  expect(shortcut.getAttribute("aria-current")).toBe("page")
+  expect(steam.hasAttribute("aria-current")).toBe(false)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(steam)
+  await screen.findByRole("heading", { name: "Steam apps" })
   fireEvent.click(button("All apps"))
   await screen.findByRole("heading", { name: "All apps" })
   expect(button("All apps").getAttribute("aria-current")).toBe("page")
@@ -558,20 +562,238 @@ test("groups both libraries above the launch options shortcut and retains the se
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("the sidebar shortcut opens the most recent app even when cover art is missing", async () => {
+test("the card opens its editor even when cover art is missing", async () => {
   const api = start()
   await screen.findByText("Skylight")
   const card = screen.getAllByRole("article")[0]
   fireEvent.error(card.querySelector("img")!)
   expect(card.querySelector("img")).toBeNull()
   expect(button("Edit launch options for Skylight").textContent).toBe("1")
-  fireEvent.click(button("My launch options"))
+  fireEvent.click(button("Edit launch options for Skylight"))
   await waitForOptions("-current")
   expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
     appId: 100,
     activeUser: 1234,
   })
 })
+
+const mergeNav = "Env. variable merges"
+const catalogInput = (name: string) =>
+  screen.getByRole<HTMLInputElement>("textbox", { name })
+function fillCatalog(name: string, value: string) {
+  fireEvent.change(catalogInput(name), { target: { value } })
+}
+
+test("launch manager preserves a New draft and edits and removes individual dropdown members without a game", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const initial = JSON.stringify({
+    launchOptions: [
+      launchOptionFactory({
+        id: "new",
+        name: "Zoom",
+        valueId: "zoom",
+        valueName: "Large",
+        on: "-large",
+      }),
+      launchOptionFactory({
+        id: "two",
+        name: "Zoom",
+        valueId: "zoom",
+        valueName: "Small",
+        on: "-small",
+      }),
+      launchOptionFactory({ id: "empty" }),
+    ],
+  })
+  localStorage.setItem(key, initial)
+  const api = start({ ...library, games: [] })
+  await screen.findByRole("heading", { name: "All apps" })
+  fireEvent.click(button("Launch options"))
+  const nav = await screen.findByRole("navigation", {
+    name: "Launch options list",
+  })
+  expect(
+    within(nav)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["New launch option", "Zoom", "Zoom", "Unnamed"])
+  fillCatalog("Name", "Test draft")
+  const zoom = () => within(nav).getAllByRole("button", { name: "Zoom" })
+  fireEvent.click(zoom()[0])
+  await screen.findByDisplayValue("-large")
+  expect(localStorage.getItem(key)).toBe(initial)
+  fireEvent.click(button("Advanced"))
+  await screen.findByDisplayValue("Large")
+  fillCatalog("Name", "Changed")
+  const saved = () => JSON.parse(localStorage.getItem(key)!).launchOptions
+  await waitFor(() => expect(saved()[0].name).toBe("Changed"))
+  expect(saved()[1].name).toBe("Zoom")
+  fireEvent.click(button("Remove launch option"))
+  fireEvent.click(await screen.findByText("Cancel"))
+  expect(saved()).toHaveLength(3)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Remove launch option"))
+  fireEvent.click(await screen.findByText("Confirm"))
+  await waitFor(() =>
+    expect(saved().map((row: { id: string }) => row.id)).toEqual([
+      "two",
+      "empty",
+    ]),
+  )
+  await screen.findByDisplayValue("Test draft")
+  fireEvent.click(button("Add launch option"))
+  await waitFor(() => expect(saved()[0].name).toBe("Test draft"))
+  await waitFor(() => expect(catalogInput("Name").value).toBe(""))
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  fireEvent.click(button("Launch options"))
+  await screen.findByText("Test draft")
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 20000)
+
+test("merge manager persists settings only and details use the changed delimiter", async () => {
+  const launchOptions = ["one", "two"].map((v) =>
+    launchOptionFactory({
+      id: v,
+      name: v,
+      on: "TEST=" + v,
+      enableGlobally: true,
+    }),
+  )
+  let settings = JSON.stringify({
+    profiles: { "100": { state: {}, originalLaunchOptions: "-base" } },
+    launchOptions,
+    environmentVariableMerges: [],
+    extra: true,
+  })
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockImplementation(async () => ({
+    home: "/fixture",
+    ready: true,
+    settings,
+  }))
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
+  api.save_runner_catalog.mockImplementation(async ({ change }) => {
+    expect(change).toEqual({
+      activeUser: 1234,
+      expectedSettings: settings,
+      settings: expect.any(String),
+    })
+    settings = change.settings
+  })
+  await screen.findByText("Skylight")
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  fillCatalog("Environment variable name", "TEST")
+  fillCatalog("Delimiter", ":")
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  fireEvent.click(button("Add environment variable merge"))
+  await waitFor(() => expect(catalogInput("Delimiter").value).toBe(""))
+  fillCatalog("Environment variable name", "Unsubmitted")
+  fireEvent.click(button("TEST"))
+  await screen.findByDisplayValue(":")
+  fireEvent.click(button("New merge"))
+  await screen.findByDisplayValue("Unsubmitted")
+  fireEvent.click(button("TEST"))
+  await screen.findByDisplayValue(":")
+  fillCatalog("Delimiter", ";")
+  fireEvent.click(button("All apps"))
+  await screen.findByText("Skylight")
+  expect(JSON.parse(settings)).toMatchObject({
+    extra: true,
+    profiles: { "100": { originalLaunchOptions: "-base" } },
+    environmentVariableMerges: [{ name: "TEST", delimiter: ";" }],
+  })
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Edit launch options for Skylight"))
+  await waitForOptions("-base")
+  openInlineCommand()
+  await waitFor(() =>
+    expect(inlinePreview().value).toBe("TEST=one;two %command% -base"),
+  )
+  fireEvent.click(button(mergeNav))
+  fireEvent.click(await screen.findByText("TEST"))
+  await screen.findByDisplayValue(";")
+  fillCatalog("Environment variable name", "RENAMED")
+  await screen.findByText("RENAMED")
+  fireEvent.click(button("Remove environment variable merge"))
+  fireEvent.click(await screen.findByText("Confirm"))
+  await waitFor(() =>
+    expect(JSON.parse(settings).environmentVariableMerges).toEqual([]),
+  )
+  await waitFor(() =>
+    expect(button("New merge").getAttribute("aria-pressed")).toBe("true"),
+  )
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 20000)
+
+test("launch manager confirms global enablement and updates all cards without writing to Steam", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const initial = JSON.stringify({
+    launchOptions: [
+      launchOptionFactory({ id: "opt", name: "Logging", on: "LOG=1" }),
+    ],
+    profiles: {
+      "100": { state: { opt: false }, originalLaunchOptions: "-snapshot" },
+    },
+  })
+  localStorage.setItem(key, initial)
+  const api = start()
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Launch options"))
+  fireEvent.click(await screen.findByText("Logging"))
+  await screen.findByDisplayValue("LOG=1")
+  fireEvent.click(screen.getByLabelText("Enable globally"))
+  await screen.findByText("Confirm")
+  expect(localStorage.getItem(key)).toBe(initial)
+  fireEvent.click(button("Confirm"))
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem(key)!).launchOptions[0].enableGlobally,
+    ).toBe(true),
+  )
+  expect(
+    JSON.parse(localStorage.getItem(key)!).profiles["100"].state.opt,
+  ).toBeUndefined()
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("All apps"))
+  await screen.findByText("Skylight")
+  expect(button("Edit launch options for Skylight").textContent).toBe("2")
+  expect(button("Edit launch options for Lighthouse").textContent).toBe("1")
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 15000)
+
+test("a failed manager save keeps the draft for retry without changing Steam", async () => {
+  const api = start({ ...library, usesRunner: true, games: [] })
+  api.read_runner.mockResolvedValue({
+    home: "/fixture",
+    ready: false,
+    settings: null,
+  })
+  api.save_runner_catalog.mockRejectedValueOnce(
+    new Error("Settings changed externally"),
+  )
+  await screen.findByRole("heading", { name: "All apps" })
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  await screen.findByText("WINEDLLOVERRIDES")
+  fillCatalog("Environment variable name", "TEST")
+  fireEvent.click(button("Add environment variable merge"))
+  await screen.findByText(/Settings changed externally/)
+  expect(catalogInput("Environment variable name").value).toBe("TEST")
+  expect(screen.queryByRole("button", { name: "TEST" })).toBeNull()
+  fireEvent.click(button("Add environment variable merge"))
+  await screen.findByText("TEST")
+  await waitFor(() =>
+    expect(catalogInput("Environment variable name").value).toBe(""),
+  )
+  expect(api.save_runner_catalog).toHaveBeenCalledTimes(2)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 15000)
 
 test("keeps navigation mounted during page loads and ignores a cancelled app read", async () => {
   const api = start()

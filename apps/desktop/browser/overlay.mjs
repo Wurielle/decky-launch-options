@@ -111,6 +111,24 @@ export function preview(read) {
     }
     if (command === "read_runner" && runner) return settings()
 
+    if (command === "save_runner_catalog" && runner) {
+      const { change } = request
+      if (
+        !user ||
+        change.activeUser !== user ||
+        (await settings()).settings !== (change.expectedSettings ?? null)
+      )
+        throw new Error("Library changed. Refresh before editing.")
+      const next = JSON.parse(change.settings)
+      if (
+        !next?.profiles ||
+        !Array.isArray(next.launchOptions) ||
+        !Array.isArray(next.environmentVariableMerges)
+      )
+        throw new Error("Invalid preview settings")
+      edited = change.settings
+      return null
+    }
     const change = command === "save_runner_settings" ? request.change : request
     const { appId, activeUser } = change
     if (!user || activeUser !== user || !installed.has(appId))

@@ -1,26 +1,37 @@
 import { readRunner, type RunnerSnapshot } from "./runner"
 import { useEffect, useRef, useState } from "react"
-import { openCore, type DesktopCore } from "./desktop-core"
+import {
+  openCatalog,
+  openCore,
+  type Catalog,
+  type DesktopCore,
+} from "./desktop-core"
 import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
 import type { Notification } from "launch-options-core/adapters"
 
+export type Manager = "launchOptions" | "environmentVariableMerges"
+type Destination = number | Manager
 export function useLibrary() {
   const [library, setLibrary] = useState<LibrarySnapshot>()
   const [showRedists, setShowRedists] = useState(false)
-  const [selectedId, setSelectedId] = useState<number>()
+  const [selectedId, setSelectedId] = useState<Destination>()
+  const manager = typeof selectedId === "string" ? selectedId : undefined
   const [operation, setOperation] = useState<
     "refresh" | "background" | "read" | "idle"
   >("refresh")
   const [notice, setNotice] = useState<string>()
   const [libraryError, setLibraryError] = useState<string>()
-  const [session, setSession] = useState<DesktopCore>()
-  const active = useRef<DesktopCore>()
+  const [currentSession, setSession] = useState<DesktopCore | Catalog>()
+  const session =
+    currentSession && "appId" in currentSession ? currentSession : undefined
+  const catalog = manager ? currentSession : undefined
+  const active = useRef<DesktopCore | Catalog>()
   const beforeWindowClose = useRef<() => Promise<boolean>>()
   const request = useRef(0)
   const game = library?.games.find((item) => item.appId === selectedId)
   const locked = operation === "refresh" || operation === "background"
   const editable = !!(
-    session &&
+    currentSession &&
     library?.canWrite &&
     library.activeUser &&
     !libraryError &&
@@ -45,7 +56,10 @@ export function useLibrary() {
       await previous?.flush()
     } catch (error) {
       if (!reload) {
-        setNotice("Could not update Steam. " + String(error))
+        setNotice(
+          (manager ? "Could not save changes. " : "Could not update Steam. ") +
+            String(error),
+        )
         return false
       }
     }
@@ -56,40 +70,50 @@ export function useLibrary() {
     setNotice(undefined)
     return true
   }
-  async function read(appId: number, snapshot: LibrarySnapshot) {
-    if (!(await leave(true))) return
+  async function read(
+    target: Destination,
+    snapshot: LibrarySnapshot,
+    reload = false,
+  ) {
+    if (!(await leave(reload))) return
     const id = request.current
-    setSelectedId(appId)
+    setSelectedId(target)
     setOperation("read")
-    const app = snapshot.games.find((item) => item.appId === appId)!
     const { activeUser, canWrite } = snapshot
+    const writable = canWrite && !!activeUser
+    const events = {
+      updateRunner: (runner: RunnerSnapshot) =>
+        setLibrary((prev) => prev && { ...prev, runner }),
+      synced: () => setNotice(undefined),
+      notify: ({ tone, title, body }: Notification) => {
+        if (tone === "error")
+          setNotice([title, body].filter(Boolean).join(". "))
+      },
+    }
     try {
-      const current = activeUser
-        ? await readOptions(appId, activeUser)
-        : app.launchOptions
+      let current = ""
+      if (typeof target === "number")
+        current = activeUser
+          ? await readOptions(target, activeUser)
+          : snapshot.games.find((app) => app.appId === target)!.launchOptions
       if (id !== request.current) return
       const runner = snapshot.usesRunner ? await readRunner() : undefined
       if (id !== request.current) return
-      const updateRunner = (runner: RunnerSnapshot) =>
-        setLibrary((prev) => prev && { ...prev, runner })
-      if (runner) updateRunner(runner)
-      update(appId, current)
-      const core = await openCore(
-        activeUser,
-        appId,
-        current,
-        canWrite && !!activeUser,
-        {
-          updateRunner,
-          updated: (value) => update(appId, value),
-          synced: () => setNotice(undefined),
-          notify: ({ tone, title, body }: Notification) => {
-            if (tone === "error")
-              setNotice([title, body].filter(Boolean).join(". "))
-          },
-        },
-        runner,
-      )
+      if (runner) events.updateRunner(runner)
+      let core: DesktopCore | Catalog
+      if (typeof target === "number") {
+        update(target, current)
+        core = await openCore(
+          activeUser,
+          target,
+          current,
+          writable,
+          { ...events, updated: (value) => update(target, value) },
+          runner,
+        )
+      } else {
+        core = await openCatalog(activeUser, writable, events, runner)
+      }
       if (id !== request.current) {
         core.dispose()
         return
@@ -151,6 +175,8 @@ export function useLibrary() {
   }, [selectedId, operation])
   return {
     library,
+    manager,
+    catalog,
     game,
     notice,
     libraryError,
@@ -161,13 +187,15 @@ export function useLibrary() {
     showRedists,
     setShowRedists,
     refresh: () => {
-      if (!locked) void refresh(selectedId)
+      if (!locked && !manager) void refresh(game?.appId)
     },
     reload: () => {
-      if (!locked && game && library) void read(game.appId, library)
+      if (!locked && selectedId !== undefined && library)
+        void read(selectedId, library, true)
     },
-    select: (appId: number) => {
-      if (library && !locked && appId !== selectedId) void read(appId, library)
+    select: (target: Destination) => {
+      if (library && !locked && target !== selectedId)
+        void read(target, library)
     },
     back: async (after?: () => void) => {
       if (locked || !(await leave())) return

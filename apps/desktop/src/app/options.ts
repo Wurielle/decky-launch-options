@@ -50,19 +50,26 @@ export function steamCommand(settings: Settings, appId: string) {
   // Match run.py. Higher-priority variables win, while higher-priority
   // wrappers go first. Both sorts retain definition order for ties.
   const base = parse(original)
+  // run.py indexes trimmed names in definition order, so the last rule wins.
+  const delimiters = new Map(
+    settings.environmentVariableMerges.map(({ name, delimiter }) => [
+      String(name).trim(),
+      delimiter,
+    ]),
+  )
   const variables = new Map<string, string>()
   for (const part of [
     base,
     ...enabled.sort((a, b) => a.priority - b.priority),
   ]) {
     for (const [name, value] of part.variables) {
-      const rule = settings.environmentVariableMerges.find(
-        (rule) => rule.name === name,
-      )
+      const delimiter = delimiters.get(name)
       const before = variables.get(name)
       variables.set(
         name,
-        rule && before !== undefined ? before + rule.delimiter + value : value,
+        delimiter !== undefined && before !== undefined
+          ? before + delimiter + value
+          : value,
       )
     }
   }

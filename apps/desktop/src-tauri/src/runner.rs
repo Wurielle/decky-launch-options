@@ -43,6 +43,14 @@ pub struct Change {
     pub originals: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CatalogChange {
+    pub active_user: u32,
+    pub expected_settings: Option<String>,
+    pub settings: String,
+}
+
 #[derive(Serialize)]
 pub struct Backup {
     id: String,
@@ -287,36 +295,59 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
     }
 
     pub fn save(&self, change: &Change, steam: &Path, state: &State) -> Result<(), String> {
+        self.write_settings(
+            change.expected_settings.as_deref(),
+            &change.settings,
+            || {
+                if change.managed {
+                    self.prepare(steam, state)?;
+                }
+                for command in &change.originals {
+                    self.history(
+                        change.app_id,
+                        History::Save {
+                            command: command.clone(),
+                        },
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub fn save_catalog(&self, change: &CatalogChange) -> Result<(), String> {
+        self.write_settings(
+            change.expected_settings.as_deref(),
+            &change.settings,
+            || Ok(()),
+        )
+    }
+
+    fn write_settings(
+        &self,
+        expected: Option<&str>,
+        settings: &str,
+        prepare: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let next: serde_json::Value =
-            serde_json::from_str(&change.settings).map_err(|_| "Invalid settings")?;
+            serde_json::from_str(settings).map_err(|_| "Invalid settings")?;
         if !next["profiles"].is_object() || !next["launchOptions"].is_array() {
             return Err("Invalid launch options library.".into());
         }
-        let expected = change.expected_settings.as_deref();
         self.check(expected)?;
         directory(&self.0)?;
         let dir = File::open(&self.0).map_err(error)?;
         dir.try_lock()
             .map_err(|_| "Another desktop settings save is in progress.")?;
         self.check(expected)?;
-        if change.managed {
-            self.prepare(steam, state)?;
-        }
-        for command in &change.originals {
-            self.history(
-                change.app_id,
-                History::Save {
-                    command: command.clone(),
-                },
-            )?;
-        }
+        prepare()?;
         let path = self.0.join("settings.json");
         let mode = if expected.is_some() {
             path.metadata().map_err(error)?.mode() & 0o777
         } else {
             0o600
         };
-        let tmp = file(&path, change.settings.as_bytes(), mode)?;
+        let tmp = file(&path, settings.as_bytes(), mode)?;
         self.check(expected)?;
         if expected.is_some() {
             tmp.persist(&path).map_err(|e| error(e.error))?;
@@ -324,7 +355,7 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
             tmp.persist_noclobber(&path).map_err(|e| error(e.error))?;
         }
         dir.sync_all().map_err(error)?;
-        self.check(Some(&change.settings))
+        self.check(Some(settings))
     }
 
     pub fn history(&self, app: u32, op: History) -> Result<Vec<Backup>, String> {

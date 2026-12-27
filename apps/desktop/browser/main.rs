@@ -93,6 +93,10 @@ enum Request {
     #[cfg(target_os = "linux")]
     ReadRunner,
     #[cfg(target_os = "linux")]
+    SaveRunnerCatalog {
+        change: runner::CatalogChange,
+    },
+    #[cfg(target_os = "linux")]
     SaveRunnerSettings {
         change: runner::Change,
     },
@@ -144,6 +148,14 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         }
         #[cfg(target_os = "linux")]
         ReadRunner => json!(runner::Library::current()?.snapshot()?),
+        #[cfg(target_os = "linux")]
+        SaveRunnerCatalog { change } => {
+            if !platform::fixtures() {
+                return Err("Runner writes disabled".into());
+            }
+            steam.save_runner_catalog(&runner::Library::current()?, &change)?;
+            Value::Null
+        }
         #[cfg(target_os = "linux")]
         SaveRunnerSettings { change } => {
             if !platform::fixtures() {

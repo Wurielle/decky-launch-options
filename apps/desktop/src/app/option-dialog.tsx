@@ -219,7 +219,7 @@ function DropdownValueRow({
 }
 
 type Props = {
-  session: DesktopCore
+  session: Pick<DesktopCore, "settings" | "onNotify">
   id?: string
   group?: string
   global?: boolean
@@ -227,15 +227,26 @@ type Props = {
   individual?: boolean
   deleted?: () => void
 }
-export function OptionDialog({
+export function OptionDialog(props: Props) {
+  return <OptionForm {...props} />
+}
+
+export function InlineOptionForm(
+  props: Pick<Props, "session" | "id"> & { visible?: boolean },
+) {
+  return <OptionForm {...props} individual />
+}
+
+function OptionForm({
   session,
   id,
   group,
   global,
   close,
+  visible = true,
   individual = false,
   deleted,
-}: Props) {
+}: Omit<Props, "close"> & { close?: () => void; visible?: boolean }) {
   const [child, setChild] = useState<string>()
   const prefix = useId()
   const [invalidPriority, setInvalidPriority] = useState(false)
@@ -251,18 +262,18 @@ export function OptionDialog({
           commonOnly: !individual,
           onDelete: () => {
             deleted?.()
-            close()
+            close?.()
           },
         }
       : {
           mode: "create" as const,
-          defaultValue: { group, enableGlobally: global },
+          defaultValue: close ? { group, enableGlobally: global } : undefined,
           onSubmit: close,
         }),
   })
   const api = connectLaunchOptionEditor(service)
   const { data, pendingConfirmation: prompt } = api
-  if (!data) return null
+  if (!visible || !data) return null
   function stepPriority(delta: number) {
     if (invalidPriority || api.submitting) return
     const current = Number(api.priorityInput)
@@ -275,11 +286,18 @@ export function OptionDialog({
         : String(next),
     )
   }
+  const examples = {
+    name: "E.g.: Steam Deck Mode",
+    on: "E.g.: SteamDeck=1 ~/script/install %command% -novid",
+    off: "E.g.: SteamDeck=0 ~/script/uninstall %command% -novid",
+    valueName: "E.g.: Version 7",
+  }
   function input(label: string, key: "name" | "on" | "off" | "valueName") {
     return (
       <Box as="label" fontSize="sm">
         {label}
         <Input
+          placeholder={close ? undefined : examples[key]}
           mt="1"
           bg="bg.control"
           disabled={api.submitting}
@@ -289,27 +307,13 @@ export function OptionDialog({
       </Box>
     )
   }
-  return (
-    <Modal
-      title={
-        individual
-          ? "Edit dropdown value"
-          : id
-            ? "Edit launch option"
-            : "Add launch option"
-      }
-      close={close}
-      actions={
-        id ? undefined : (
-          <Button
-            disabled={!api.canSubmit || invalidPriority}
-            onClick={api.submit}
-          >
-            Add launch option
-          </Button>
-        )
-      }
-    >
+  const submit = id ? undefined : (
+    <Button disabled={!api.canSubmit || invalidPriority} onClick={api.submit}>
+      Add launch option
+    </Button>
+  )
+  const fields = (
+    <>
       <Toggle
         label="Enable globally"
         checked={api.enableGlobally}
@@ -343,6 +347,7 @@ export function OptionDialog({
         <>
           <EditableChoice
             label="Group"
+            showHint={!close}
             choices={api.groupOptions}
             value={data.group}
             onChange={(value) => api.setField("group", value)}
@@ -350,6 +355,7 @@ export function OptionDialog({
           />
           <EditableChoice
             label="Value ID"
+            showHint={!close}
             choices={api.valueIdOptions}
             value={data.valueId}
             onChange={(value) => api.setField("valueId", value)}
@@ -358,13 +364,28 @@ export function OptionDialog({
           />
           {!api.hidePerValue && (
             <>
-              {input("Value Name", "valueName")}
-              <Toggle
-                label="Set as fallback value"
-                disabled={!data.valueId || api.submitting}
-                checked={data.fallbackValue}
-                change={(value) => api.setField("fallbackValue", value)}
-              />
+              <Stack gap="1">
+                {input("Value Name", "valueName")}
+                {!close && (
+                  <Text fontSize="sm" color="fg.muted">
+                    Display name shown in the dropdown
+                  </Text>
+                )}
+              </Stack>
+              <Stack gap="1">
+                <Toggle
+                  label="Set as fallback value"
+                  disabled={!data.valueId || api.submitting}
+                  checked={data.fallbackValue}
+                  change={(value) => api.setField("fallbackValue", value)}
+                />
+                {!close && (
+                  <Text fontSize="sm" color="fg.muted">
+                    Selected by default in the dropdown when no other value is
+                    chosen
+                  </Text>
+                )}
+              </Stack>
             </>
           )}
           <Box fontSize="sm">
@@ -380,10 +401,16 @@ export function OptionDialog({
                 </Text>
               )}
             </HStack>
+            {!close && (
+              <Text color="fg.muted">
+                Higher values run first; negative values run closer to %command%
+              </Text>
+            )}
             <Box mt="1" position="relative">
               <Input
                 id={prefix + "priority"}
                 type="number"
+                placeholder={close ? undefined : "0"}
                 step="any"
                 pe="12"
                 css={{
@@ -480,8 +507,13 @@ export function OptionDialog({
           </Stack>
         </Stack>
       )}
-      {api.canDelete && (
-        <Button colorPalette="red" variant="plain" onClick={api.requestDelete}>
+      {(api.canDelete || (!close && id)) && (
+        <Button
+          disabled={!api.canDelete}
+          colorPalette="red"
+          variant="plain"
+          onClick={api.requestDelete}
+        >
           {api.deleteGroup ? "Remove launch options" : "Remove launch option"}
         </Button>
       )}
@@ -515,9 +547,33 @@ export function OptionDialog({
               ? `Do you want to remove the "${prompt.name}" dropdown value?`
               : prompt.deleteGroup
                 ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
-                : "Remove " + (prompt.name || "Unnamed") + "?"}
+                : close
+                  ? "Remove " + (prompt.name || "Unnamed") + "?"
+                  : `Do you want to remove the "${prompt.name}" launch option?`}
           </Confirmation>
         ))}
+    </>
+  )
+  if (!close)
+    return (
+      <Stack gap="4">
+        {fields}
+        {submit}
+      </Stack>
+    )
+  return (
+    <Modal
+      title={
+        individual
+          ? "Edit dropdown value"
+          : id
+            ? "Edit launch option"
+            : "Add launch option"
+      }
+      close={close}
+      actions={submit}
+    >
+      {fields}
     </Modal>
   )
 }

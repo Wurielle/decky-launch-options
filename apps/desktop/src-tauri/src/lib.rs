@@ -57,6 +57,12 @@ async fn read_runner() -> Result<runner::Snapshot, String> {
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
+async fn save_runner_catalog(change: runner::CatalogChange) -> Result<(), String> {
+    with_steam(move |steam| steam.save_runner_catalog(&runner::Library::current()?, &change)).await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
 async fn save_runner_settings(change: runner::Change) -> Result<(), String> {
     with_steam(move |steam| steam.save_runner_settings(&runner::Library::current()?, &change)).await
 }
@@ -112,6 +118,8 @@ pub fn run() {
             get_live_launch_options,
             #[cfg(target_os = "linux")]
             read_runner,
+            #[cfg(target_os = "linux")]
+            save_runner_catalog,
             #[cfg(target_os = "linux")]
             save_runner_settings,
             #[cfg(target_os = "linux")]

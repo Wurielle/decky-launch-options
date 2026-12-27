@@ -7,6 +7,7 @@ import type {
   StoreAppSnapshot,
   OriginalLaunchOptionsBackup,
 } from "launch-options-core/adapters"
+import { createSettingsService } from "launch-options-core/settings-service"
 import { createPreferencesStore } from "launch-options-core/preferences-store"
 import {
   profileFactory,
@@ -100,6 +101,68 @@ export function optionCounts(
     /* The editor reports invalid settings when opened. */
   }
   return counts
+}
+
+export type Catalog = Awaited<ReturnType<typeof openCatalog>>
+
+// Managers own a settings service only. They never subscribe to a game,
+// capture its original command or start a Steam synchronization job.
+export async function openCatalog(
+  account: number,
+  writable: boolean,
+  events: {
+    updateRunner: (snapshot: RunnerSnapshot) => void
+    notify: (notification: Notification) => void
+    synced: () => void
+  },
+  runner?: RunnerSnapshot,
+) {
+  const key = settingsKey(account)
+  const shared = runner && runnerLibrary(runner, key)
+  let expected = localStorage.getItem(key)
+  let data = shared?.settings ?? stored(account)
+  async function noProfile(): Promise<never> {
+    throw new Error("Backups require a game.")
+  }
+  const settings = createSettingsService({
+    preferences,
+    formatExecutablePath: (path) => path,
+    getDebugLog: async () => null,
+    loadSettings: async () => data,
+    async saveSettings(next) {
+      if (!writable) throw new Error("Launch options are read-only.")
+      if (shared) events.updateRunner(await shared.saveCatalog(account, next))
+      else {
+        if (localStorage.getItem(key) !== expected)
+          throw new Error("Library changed. Reload before editing.")
+        const serialized = JSON.stringify(next)
+        localStorage.setItem(key, serialized)
+        expected = serialized
+      }
+      data = next
+      events.synced()
+    },
+    listBackups: noProfile,
+    saveBackup: noProfile,
+    deleteBackup: noProfile,
+    deleteAllBackups: noProfile,
+  })
+  await settings.load()
+  return {
+    settings,
+    onNotify: events.notify,
+    async flush() {
+      // Zag dispatches input changes in a microtask. Include the last edit
+      // even when a navigation event occurs in the same turn.
+      await Promise.resolve()
+      let pending: ReturnType<typeof settings.flush>
+      do {
+        pending = settings.flush()
+        await pending
+      } while (pending !== settings.flush())
+    },
+    dispose: settings.dispose,
+  }
 }
 
 export type DesktopCore = Awaited<ReturnType<typeof openCore>>

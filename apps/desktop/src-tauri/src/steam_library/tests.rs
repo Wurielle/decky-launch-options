@@ -59,6 +59,15 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
         snapshot.ipc_status
     );
     assert_eq!(snapshot.active_user, 42);
+    let catalog = crate::runner::Library(root.join(".dlo"));
+    let mut edit = crate::runner::CatalogChange {
+        active_user: 43,
+        expected_settings: None,
+        settings: r#"{"profiles":{},"launchOptions":[]}"#.into(),
+    };
+    assert!(steam.save_runner_catalog(&catalog, &edit).is_err());
+    edit.active_user = 42;
+    steam.save_runner_catalog(&catalog, &edit).unwrap();
     assert_eq!(snapshot.games[0].launch_options, "live");
     assert_eq!(steam.options(7, 42).unwrap(), "live");
     assert!(steam.options(7, 43).is_err());
@@ -525,4 +534,28 @@ fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset(
     assert_eq!(steam.options(7, 42).unwrap(), value);
     steam.save(7, 42, "", value).unwrap();
     assert_eq!(steam.options(7, 42).unwrap(), "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn catalog_save_needs_no_installed_app_and_never_touches_steam_or_launcher() {
+    let (dir, steam) = fixture();
+    fs::remove_file(dir.path().join("steamapps/appmanifest_7.acf")).unwrap();
+    let library = crate::runner::Library(dir.path().join(".dlo"));
+    let mut change = crate::runner::CatalogChange {
+        active_user: 43,
+        expected_settings: None,
+        settings: r#"{"profiles":{},"launchOptions":[],"environmentVariableMerges":[{"name":"A","delimiter":"+"}]}"#.into(),
+    };
+    assert!(steam.save_runner_catalog(&library, &change).is_err());
+    assert!(!library.0.exists());
+    change.active_user = 42;
+    steam.save_runner_catalog(&library, &change).unwrap();
+    assert!(steam.save_runner_catalog(&library, &change).is_err());
+    assert_eq!(
+        fs::read_to_string(library.0.join("settings.json")).unwrap(),
+        change.settings
+    );
+    assert_eq!(fs::read_dir(&library.0).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(dir.path().join(CONFIG)).unwrap(), SOURCE);
 }

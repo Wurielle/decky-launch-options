@@ -95,6 +95,22 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
   }
 
   let state = snapshot
+  function recordSave(serialized: string, managed = false) {
+    state = { ...state, settings: serialized, ready: managed || state.ready }
+    if (pending) localStorage.setItem(migrated, "true")
+    return state
+  }
+  async function saveCatalog(activeUser: number, next: Settings) {
+    const serialized = JSON.stringify({ ...raw, ...next })
+    await invoke("save_runner_catalog", {
+      change: {
+        activeUser,
+        expectedSettings: state.settings,
+        settings: serialized,
+      },
+    })
+    return recordSave(serialized)
+  }
   async function save(
     activeUser: number,
     appId: number,
@@ -127,9 +143,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
         originals: state === snapshot ? originals : [],
       },
     })
-    state = { ...state, settings: serialized, ready: managed || state.ready }
-    if (pending) localStorage.setItem(migrated, "true")
-    return state
+    return recordSave(serialized, managed)
   }
 
   return {
@@ -137,6 +151,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     status,
     profile,
     save,
+    saveCatalog,
     snapshot: () => state,
     exact: (value: string) => appLaunchOptionsIsDloCommand(value, info),
     command: info.COMMAND,

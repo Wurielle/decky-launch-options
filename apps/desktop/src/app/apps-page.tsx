@@ -18,6 +18,7 @@ import {
 } from "@chakra-ui/react"
 import {
   ArrowDownWideNarrow,
+  GitBranch,
   LayoutGrid,
   List,
   RefreshCw,
@@ -38,11 +39,12 @@ import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
 import { SearchField } from "./search-field"
+import { Management } from "./management"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
 import { artworkUrl, runApp, type InstalledGame } from "./steam"
-import type { LibraryState } from "./use-library"
+import type { LibraryState, Manager } from "./use-library"
 
 const dots =
   "radial-gradient(circle at .5px .5px, #ffffff29 .55px, transparent .6px) 0 0 / 2px 2px"
@@ -216,7 +218,7 @@ function LibrarySettings({
 }
 
 export function AppsPage({ state }: { state: LibraryState }) {
-  const { library, game, locked, libraryError, loading } = state
+  const { library, game, manager, locked, libraryError, loading } = state
   const theme = useDesktopTheme()
   const [query, setQuery] = useState("")
   const [list, setList] = useState(false)
@@ -243,10 +245,10 @@ export function AppsPage({ state }: { state: LibraryState }) {
   // was needed (e.g. global edits with auto-management disabled).
   const counts = useMemo(
     () =>
-      game || !library
+      game || manager || !library
         ? new Map<number, number>()
         : optionCounts(library.activeUser, apps, library.runner),
-    [library, apps, game],
+    [library, apps, game, manager],
   )
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase()
@@ -259,7 +261,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
     return filtered
   }, [apps, query, sort])
   useEffect(() => {
-    if (game || loading) return
+    if (game || manager || loading) return
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
     if (results.current) results.current.scrollTop = scroll.current
     if (previous.current && document.activeElement === document.body) {
@@ -273,7 +275,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
     }
     previous.current = undefined
     return () => window.clearInterval(timer)
-  }, [game, loading])
+  }, [game, manager, loading])
   useEffect(() => {
     scroll.current = 0
     if (results.current) results.current.scrollTop = 0
@@ -289,6 +291,10 @@ export function AppsPage({ state }: { state: LibraryState }) {
     scroll.current = results.current?.scrollTop ?? 0
     setError(undefined)
     state.refresh()
+  }
+  function manage(collection: Manager) {
+    if (results.current) scroll.current = results.current.scrollTop
+    state.select(collection)
   }
   function open(app: InstalledGame) {
     previous.current = app.appId
@@ -358,9 +364,10 @@ export function AppsPage({ state }: { state: LibraryState }) {
           <Text {...sectionLabel}>LIBRARY</Text>
           <Button
             {...navButton}
-            aria-current={!steamOnly ? "page" : undefined}
+            aria-current={!manager && !steamOnly ? "page" : undefined}
             onClick={() => {
-              if (game) return void state.back(() => setSteamOnly(false))
+              if (game || manager)
+                return void state.back(() => setSteamOnly(false))
               setSteamOnly(false)
               setQuery("")
             }}
@@ -369,9 +376,11 @@ export function AppsPage({ state }: { state: LibraryState }) {
           </Button>
           <Button
             {...navButton}
-            aria-current={steamOnly ? "page" : undefined}
+            aria-current={!manager && steamOnly ? "page" : undefined}
             onClick={() =>
-              game ? state.back(() => setSteamOnly(true)) : setSteamOnly(true)
+              game || manager
+                ? state.back(() => setSteamOnly(true))
+                : setSteamOnly(true)
             }
           >
             <SiSteam /> Steam{" "}
@@ -384,14 +393,26 @@ export function AppsPage({ state }: { state: LibraryState }) {
           <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
           <Button
             {...navButton}
-            disabled={disabled || !apps.length || (!!game && !state.session)}
-            onClick={() =>
-              game
-                ? document.getElementById("game-search")?.focus()
-                : open(apps[0])
-            }
+            disabled={disabled || !library}
+            aria-current={manager === "launchOptions" ? "page" : undefined}
+            onClick={() => manage("launchOptions")}
           >
-            <Terminal /> My launch options
+            <Terminal /> Launch options
+          </Button>
+          <Button
+            {...navButton}
+            disabled={disabled || !library}
+            aria-current={
+              manager === "environmentVariableMerges" ? "page" : undefined
+            }
+            onClick={() => manage("environmentVariableMerges")}
+            whiteSpace="normal"
+            textAlign="start"
+            minH="10"
+            h="auto"
+            py="2"
+          >
+            <GitBranch /> Env. variable merges
           </Button>
         </Stack>
         <Stack mt="auto">
@@ -449,6 +470,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
               _motionReduce={{ animation: "none" }}
             />
           </Center>
+        ) : manager ? (
+          <Management key={manager} state={state} collection={manager} />
         ) : game ? (
           <Editor
             key={game.appId}

@@ -112,6 +112,7 @@ export function DesktopSelect({
 export function EditableChoice({
   label,
   choices,
+  showHint,
   value,
   onChange,
   onBlur,
@@ -119,6 +120,7 @@ export function EditableChoice({
 }: {
   label: "Group" | "Value ID"
   choices: string[]
+  showHint?: boolean
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -156,8 +158,22 @@ export function EditableChoice({
       unmountOnExit
     >
       <Combobox.Label fontWeight="normal">{label}</Combobox.Label>
+      {showHint && (
+        <Box fontSize="sm" color="fg.muted">
+          {label === "Group"
+            ? "Groups this launch option under a named tab"
+            : "Launch options sharing the same Value ID are displayed as a dropdown"}
+        </Box>
+      )}
       <Combobox.Control>
         <Combobox.Input
+          placeholder={
+            showHint
+              ? label === "Group"
+                ? "E.g.: Favorites"
+                : "E.g.: proton-version"
+              : undefined
+          }
           bg="bg.control"
           fontFamily={desktopFont}
           userSelect="text"

@@ -11,7 +11,7 @@ export function useWindowClose(state: LibraryState) {
   })
   useEffect(() => {
     setError(undefined)
-  }, [state.session])
+  }, [state.session, state.catalog])
   useEffect(() => {
     if (!isTauri()) return
     let disposed = false
@@ -22,7 +22,8 @@ export function useWindowClose(state: LibraryState) {
         if (disposed) return
         const win = getCurrentWindow()
         const stop = await win.onCloseRequested(async (event) => {
-          if (disposed || !latest.current.session) return
+          if (disposed || (!latest.current.session && !latest.current.catalog))
+            return
           event.preventDefault()
           if (closing) return
           closing = true

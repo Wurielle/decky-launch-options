@@ -105,3 +105,32 @@ test("commands, settings and history never forward writes to the native reader",
   expect((await invoke({ command: "read_runner" })).settings).toBeNull()
   await expect(history("list")).rejects.toThrow("Refresh")
 })
+
+test("the preview accepts catalog changes without an installed game or a native write", async () => {
+  const invoke = preview(async ({ command }) => {
+    if (command === "get_library")
+      return { activeUser: 7, games: [], usesRunner: true }
+    if (command === "read_runner") return { settings: null, ready: false }
+    throw new Error("Unexpected native command")
+  })
+  await invoke({ command: "get_library" })
+  const change = {
+    activeUser: 7,
+    expectedSettings: null,
+    settings: JSON.stringify({
+      profiles: {},
+      launchOptions: [{ id: "x" }],
+      environmentVariableMerges: [{ id: "a", name: "A", delimiter: "," }],
+    }),
+  }
+  const command = "save_runner_catalog"
+  await expect(
+    invoke({ command, change: { ...change, activeUser: 8 } }),
+  ).rejects.toThrow("Library changed")
+  await invoke({ command, change })
+  await expect(invoke({ command, change })).rejects.toThrow("Library changed")
+  expect(await invoke({ command: "read_runner" })).toEqual({
+    settings: change.settings,
+    ready: false,
+  })
+})

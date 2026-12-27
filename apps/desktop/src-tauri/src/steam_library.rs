@@ -304,6 +304,24 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn save_runner_catalog(
+        &self,
+        library: &crate::runner::Library,
+        change: &crate::runner::CatalogChange,
+    ) -> Result<(), String> {
+        // A catalog edit has no app, Steam launch field, launcher install or history.
+        match (self.inspect)()? {
+            State::Running => return Err(EXIT_STEAM.into()),
+            State::Closed => self.validate_user(change.active_user)?,
+            #[cfg(target_arch = "x86_64")]
+            State::Linux(session) => {
+                session.read(&self.root, &[], Some(change.active_user))?;
+            }
+        }
+        library.save_catalog(change)
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn save_runner_settings(
         &self,
         library: &crate::runner::Library,

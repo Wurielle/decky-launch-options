@@ -119,3 +119,34 @@ test("keeps wrapper priority, quoted paths and shared separator ordering", () =>
     'setup && MODE=high outer inner %command% -dir "C:\\App Data" -a -b -- 1 2',
   )
 })
+
+test("preview follows the runner's last trimmed merge rule and permits an empty delimiter", () => {
+  const settings = normalizeSettings({
+    launchOptions: [
+      launchOptionFactory({
+        id: "first",
+        enableGlobally: true,
+        on: "LIB=first",
+        priority: 10,
+      }),
+      launchOptionFactory({
+        id: "second",
+        enableGlobally: true,
+        on: "LIB=second",
+        priority: -5,
+      }),
+    ],
+    profiles: {
+      1: profileFactory({ originalLaunchOptions: "LIB=base %command%" }),
+    },
+    environmentVariableMerges: [
+      { id: "a", name: "LIB", delimiter: ":" },
+      { id: "b", name: "  LIB ", delimiter: ";" },
+    ],
+  })
+  expect(steamCommand(settings, "1")).toBe("LIB=base;second;first %command%")
+  settings.environmentVariableMerges[1].delimiter = ""
+  expect(steamCommand(settings, "1")).toBe("LIB=basesecondfirst %command%")
+  settings.environmentVariableMerges = []
+  expect(steamCommand(settings, "1")).toBe("LIB=first %command%")
+})
