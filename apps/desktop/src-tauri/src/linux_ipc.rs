@@ -76,6 +76,10 @@ impl Session {
         (pid.trim().parse::<u32>().ok()? == client_pid).then_some(session)
     }
 
+    pub fn flatpak_pid(&self) -> Option<u32> {
+        self.flatpak.then_some(self.host_pid)
+    }
+
     fn pid_path(&self) -> PathBuf {
         self.home.join(".steam/steam.pid")
     }

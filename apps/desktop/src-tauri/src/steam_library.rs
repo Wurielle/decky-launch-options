@@ -33,6 +33,8 @@ pub struct LibrarySnapshot {
     pub ipc_status: String,
     pub games: Vec<InstalledGame>,
     pub can_write: bool,
+    #[cfg(target_os = "linux")]
+    pub uses_runner: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,6 +161,8 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             ipc_connected: false,
             ipc_status: String::new(),
             can_write: false,
+            #[cfg(target_os = "linux")]
+            uses_runner: true,
             games: games(&self.root)?,
         };
         if let Err(message) = self.populate(&mut snapshot) {
@@ -297,6 +301,27 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         self.validate_user(user)?;
         Ok(LocalConfig::read(&self.root, user)?.options(app)?.into())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn save_runner_settings(
+        &self,
+        library: &crate::runner::Library,
+        change: &crate::runner::Change,
+    ) -> Result<(), String> {
+        let state = (self.inspect)()?;
+        if matches!(state, State::Running) {
+            return Err(EXIT_STEAM.into());
+        }
+        // Same-value saves validate the account and field in the real Steam
+        // session without issuing a setter, including for already managed apps.
+        self.save(
+            change.app_id,
+            change.active_user,
+            &change.expected_value,
+            &change.expected_value,
+        )?;
+        library.save(change, &self.root, &state)
     }
 
     pub fn save(

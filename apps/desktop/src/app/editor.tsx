@@ -7,8 +7,6 @@ import {
   HStack,
   IconButton,
   Input,
-  Menu,
-  Portal,
   Stack,
   Text,
 } from "@chakra-ui/react"
@@ -24,7 +22,6 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
-  EllipsisVertical,
   FolderOpen,
   Globe,
   Layers,
@@ -47,6 +44,8 @@ import {
 import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
 import { DesktopSelect } from "./desktop-select"
+import { DesktopTooltip } from "./desktop-tooltip"
+import { Actions } from "./actions"
 import { SearchField } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import type { DesktopCore } from "./desktop-core"
@@ -116,6 +115,7 @@ const field = {
   rounded: "6px",
   _placeholder: { color: "fg.muted" },
 }
+const optionGap = "2"
 const card = {
   bg: "bg.muted",
   rounded: "8px",
@@ -371,7 +371,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     </Box>
                   </Button>
                 </HStack>
-                <Stack gap="2">
+                <Stack gap={optionGap}>
                   {api.showInactiveAutoManageWarning && (
                     <Alert.Root status="warning">
                       <Alert.Description>
@@ -393,7 +393,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                         const original = scope === "local" && originalField
                         if (!trees.length && !original) return null
                         return (
-                          <Stack as="section" gap="2" key={scope}>
+                          <Stack as="section" gap={optionGap} key={scope}>
                             <Heading size="sm">
                               {scope === "local" ? "Local" : "Global"}
                             </Heading>
@@ -623,27 +623,29 @@ function AppPanel({
           zIndex="-1"
           background={`var(--dlo-header), ${dots}, ${art} center / cover`}
         />
-        <IconButton
-          ref={back}
-          aria-label="Back to apps"
-          title="Back to apps"
-          variant="outline"
-          disabled={locked}
-          onClick={() => state.back()}
-        >
-          <ArrowLeft />
-        </IconButton>
-        <Box minW="0" flex="1" textShadow="0 1px 5px var(--dlo-canvas)">
-          <Heading
-            as="h1"
-            title={game.name}
-            truncate
-            fontFamily="inherit"
-            fontSize={{ base: "lg", xl: "22px" }}
-            letterSpacing="-0.6px"
+        <DesktopTooltip label="Back to apps">
+          <IconButton
+            ref={back}
+            aria-label="Back to apps"
+            variant="outline"
+            disabled={locked}
+            onClick={() => state.back()}
           >
-            {game.name}
-          </Heading>
+            <ArrowLeft />
+          </IconButton>
+        </DesktopTooltip>
+        <Box minW="0" flex="1" textShadow="0 1px 5px var(--dlo-canvas)">
+          <DesktopTooltip label={game.name}>
+            <Heading
+              as="h1"
+              truncate
+              fontFamily="inherit"
+              fontSize={{ base: "lg", xl: "22px" }}
+              letterSpacing="-0.6px"
+            >
+              {game.name}
+            </Heading>
+          </DesktopTooltip>
           <HStack
             gap="1.5"
             color="fg.muted"
@@ -662,15 +664,16 @@ function AppPanel({
         </Box>
       </HStack>
       <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
-        <Button
-          w="full"
-          disabled={locked || running || !!state.libraryError}
-          loading={running}
-          title={"Run in Steam"}
-          onClick={onRun}
-        >
-          <Play fill="currentColor" strokeWidth={0} /> Run
-        </Button>
+        <DesktopTooltip label="Run in Steam">
+          <Button
+            w="full"
+            disabled={locked || running || !!state.libraryError}
+            loading={running}
+            onClick={onRun}
+          >
+            <Play fill="currentColor" strokeWidth={0} /> Run
+          </Button>
+        </DesktopTooltip>
         <Button
           w="full"
           variant="outline"
@@ -752,31 +755,32 @@ const GroupRow = memo(function GroupRow({
       color={selected ? "brand.emphasis" : "fg"}
       _hover={{ bg: "bg.active" }}
     >
-      <Button
-        flex="1"
-        minW="0"
-        h="full"
-        justifyContent="start"
-        ps="3"
-        pe="1"
-        gap="3"
-        color="inherit"
-        variant="plain"
-        aria-pressed={selected}
-        aria-label={
-          remove && name === "Active" ? `Active group ${count}` : undefined
-        }
-        title={name}
-        onClick={select}
-      >
-        <Icon color={selected ? undefined : muted} />
-        <Text as="span" truncate>
-          {name}
-        </Text>
-        <Badge ms="auto" bg="bg.indicator" color="fg">
-          {count}
-        </Badge>
-      </Button>
+      <DesktopTooltip label={name}>
+        <Button
+          flex="1"
+          minW="0"
+          h="full"
+          justifyContent="start"
+          ps="3"
+          pe="1"
+          gap="3"
+          color="inherit"
+          variant="plain"
+          aria-pressed={selected}
+          aria-label={
+            remove && name === "Active" ? `Active group ${count}` : undefined
+          }
+          onClick={select}
+        >
+          <Icon color={selected ? undefined : muted} />
+          <Text as="span" truncate>
+            {name}
+          </Text>
+          <Badge ms="auto" bg="bg.indicator" color="fg">
+            {count}
+          </Badge>
+        </Button>
+      </DesktopTooltip>
       {remove ? (
         <Actions
           label={`Group actions for ${name}`}
@@ -790,60 +794,6 @@ const GroupRow = memo(function GroupRow({
   )
 })
 
-function Actions({
-  label,
-  items,
-  disabled,
-  size = "xs",
-}: {
-  label: string
-  items: Record<string, () => void>
-  disabled: boolean
-  size?: "xs" | "sm"
-}) {
-  return (
-    <Menu.Root
-      positioning={{ placement: "bottom-end" }}
-      onSelect={({ value }) => items[value]()}
-    >
-      <Menu.Trigger asChild>
-        <IconButton
-          variant="ghost"
-          size={size}
-          // Let the larger hit area extend into the existing row padding.
-          my={size === "sm" ? "-0.5" : undefined}
-          color={muted}
-          aria-label={label}
-          disabled={disabled}
-        >
-          <EllipsisVertical />
-        </IconButton>
-      </Menu.Trigger>
-      <Portal>
-        <Menu.Positioner>
-          <Menu.Content fontFamily="'Inter Variable', sans-serif">
-            {Object.keys(items).map((key) => (
-              <Menu.Item
-                key={key}
-                value={key}
-                minH="8"
-                color={
-                  key === "Remove" || key.startsWith("Delete")
-                    ? "fg.error"
-                    : undefined
-                }
-              >
-                <Menu.ItemText textBox="trim-both cap alphabetic">
-                  {key}
-                </Menu.ItemText>
-              </Menu.Item>
-            ))}
-          </Menu.Content>
-        </Menu.Positioner>
-      </Portal>
-    </Menu.Root>
-  )
-}
 // Extend the real control's pointer target without another tab stop. Direct
 // control clicks (including the switch label) and portalled menus handle
 // their own events. A drag across the command should still select its text.
@@ -1028,7 +978,7 @@ function Advanced({
 }) {
   const [backups, setBackups] = useState(false)
   return (
-    <Stack gap="3">
+    <Stack gap={optionGap}>
       <Stack {...card} py="4">
         <Toggle
           label={'Disable "Auto-manage Launch Options" for this app'}

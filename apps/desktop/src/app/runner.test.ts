@@ -1,0 +1,265 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import type { StoreAppSnapshot } from "launch-options-core/adapters"
+import { afterEach, expect, test, vi } from "vitest"
+import { openCore, optionCounts, type DesktopCore } from "./desktop-core"
+import type { RunnerSnapshot } from "./runner"
+
+const command = "~/.dlo/run %command%"
+const key = "dlo.desktop.steam.42"
+const catalog = {
+  launchOptions: [
+    { id: "test", name: "Test", on: "-test" },
+    { id: "global", name: "Log", on: "LOG=1 %command%", enableGlobally: true },
+  ],
+  profiles: {
+    "12": { state: { test: true }, originalLaunchOptions: "-other" },
+  },
+  extra: "preserve",
+}
+let session: DesktopCore | undefined
+afterEach(() => {
+  session?.dispose()
+  localStorage.clear()
+  clearMocks()
+})
+
+async function setup(
+  current: string,
+  file: object | null = catalog,
+  error?: string,
+) {
+  let runner: RunnerSnapshot = {
+    home: "/home/test",
+    settings: file && JSON.stringify(file),
+    ready: false,
+  }
+  const notify = vi.fn()
+  const apply = vi.fn()
+  const save = vi.fn()
+  mockIPC(async (name, payload) => {
+    const data = payload as Record<string, any>
+    if (name === "save_runner_settings") {
+      save(data.change)
+      if (error) throw new Error(error)
+      return
+    }
+    if (name === "save_launch_options") {
+      apply(data)
+      return { appId: data.appId, savedValue: data.launchOptions }
+    }
+    if (name === "runner_history") return []
+    throw new Error(name)
+  })
+  const core = await openCore(
+    42,
+    7,
+    current,
+    true,
+    {
+      updateRunner: (value) => {
+        runner = value
+      },
+      updated: vi.fn(),
+      synced: vi.fn(),
+      notify,
+    },
+    runner,
+  )
+  session = core
+  let snapshot!: StoreAppSnapshot
+  core.store.subscribeApp("7", (value) => {
+    snapshot = value
+  })
+  const edit = async () => {
+    core.settings.actions.setAppLaunchOptionState("7", "test", true)
+    await core.flush()
+  }
+  return {
+    core,
+    apply,
+    save,
+    notify,
+    edit,
+    snapshot: () => snapshot,
+    file: () => JSON.parse(runner.settings!),
+    runner: () => runner,
+  }
+}
+
+test("Linux saves the shared profile before applying only the exact runner, without writing on view", async () => {
+  const { core, save, apply, edit, file, runner, snapshot } =
+    await setup("-old")
+  await core.flush()
+  expect(core.previewCommand()).toBe("LOG=1 %command% -old")
+  expect(snapshot().currentCommand).toBe("-old")
+  expect(save).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+  await edit()
+  expect(save.mock.invocationCallOrder[0]).toBeLessThan(
+    apply.mock.invocationCallOrder[0],
+  )
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      appId: 7,
+      activeUser: 42,
+      expectedValue: "-old",
+      expectedSettings: JSON.stringify(catalog),
+      managed: true,
+      originals: ["-old"],
+    }),
+  )
+  expect(apply).toHaveBeenCalledWith({
+    appId: 7,
+    activeUser: 42,
+    expectedValue: "-old",
+    launchOptions: command,
+    expectedSettings: runner().settings,
+  })
+  expect(core.previewCommand()).toBe("LOG=1 %command% -old -test")
+  expect(file().profiles["7"]).toEqual({
+    originalLaunchOptions: "-old",
+    state: { test: true },
+  })
+  expect(file().profiles["12"]).toEqual(catalog.profiles["12"])
+  expect(file().extra).toBe("preserve")
+  expect(snapshot()).toMatchObject({
+    status: "managed",
+    currentCommand: command,
+    isExactManagedCommand: true,
+  })
+  const app = {
+    appId: 7,
+    name: "Game",
+    installDir: "",
+    libraryPath: "",
+    sizeOnDisk: 0,
+    lastPlayed: 0,
+    isRedist: false,
+    launchOptions: command,
+  }
+  expect(optionCounts(42, [app], runner()).get(7)).toBe(3)
+  core.settings.actions.setAppLaunchOptionState("7", "test", false)
+  await core.flush()
+  expect(save.mock.lastCall![0].expectedValue).toBe(command)
+  expect(apply).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
+test("only resets an exact managed Steam value after opting out and with no Original", async () => {
+  const { core, snapshot, save, apply } = await setup(command)
+  expect(core.previewCommand()).toBe("LOG=1 %command%")
+  await expect(core.sync.resetToEmpty(snapshot())).rejects.toThrow()
+  core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
+  await core.flush()
+  expect(save.mock.lastCall![0].managed).toBe(false)
+  expect(apply).not.toHaveBeenCalled()
+  expect(core.previewCommand()).toBe(command)
+  await core.sync.resetToEmpty(snapshot())
+  await core.flush()
+  expect(apply).toHaveBeenCalledWith(
+    expect.objectContaining({ launchOptions: "", expectedValue: command }),
+  )
+  expect(snapshot().status).toBe("unmanaged")
+})
+
+test("reverts the saved Original without losing profile state or capturing the runner", async () => {
+  const { core, snapshot, apply, file } = await setup(command, {
+    ...catalog,
+    profiles: {
+      "7": {
+        originalLaunchOptions: "-original",
+        state: { test: true },
+        disableAutoManageLaunchOptions: true,
+      },
+    },
+  })
+  await expect(core.sync.resetToEmpty(snapshot())).rejects.toThrow()
+  await core.sync.revertToOriginal(snapshot())
+  await core.flush()
+  expect(apply).toHaveBeenCalledWith(
+    expect.objectContaining({
+      launchOptions: "-original",
+      expectedValue: command,
+    }),
+  )
+  expect(file().profiles["7"]).toEqual({
+    originalLaunchOptions: "",
+    state: { test: true },
+    disableAutoManageLaunchOptions: true,
+  })
+  core.settings.actions.setAppDisableAutoManageLaunchOptions("7", false)
+  await core.flush()
+  expect(file().profiles["7"].originalLaunchOptions).toBe("-original")
+  expect(apply).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      expectedValue: "-original",
+      launchOptions: command,
+    }),
+  )
+})
+
+test.each(["mangohud " + command, "/home/test/.dlo/run %command%"])(
+  "leaves supported wrappers intact: %s",
+  async (value) => {
+    const { core, edit, snapshot, apply, file } = await setup(value)
+    expect(snapshot()).toMatchObject({
+      status: "managed",
+      isExactManagedCommand: false,
+    })
+    await edit()
+    expect(file().profiles["7"].originalLaunchOptions).toBe("")
+    core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
+    await core.flush()
+    await expect(core.sync.resetToEmpty(snapshot())).rejects.toThrow()
+    expect(apply).not.toHaveBeenCalled()
+  },
+)
+
+test("refuses ambiguous launcher invocations without capturing or replacing them", async () => {
+  const { snapshot, save, apply, edit } = await setup(
+    '"$HOME"/.dlo/run %command%',
+  )
+  expect(snapshot().status).toBe("unknown")
+  await expect(edit()).rejects.toThrow(/safely identify/)
+  expect(save).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+})
+
+test("keeps last applied legacy command distinct from Original when moving desktop settings on edit", async () => {
+  const legacy = JSON.stringify({
+    ...catalog,
+    profiles: { "7": { state: {}, originalLaunchOptions: "-saved" } },
+  })
+  localStorage.setItem(key, legacy)
+  localStorage.setItem(key + ".applied.7", "LOG=0 %command% -saved")
+  const { core, edit, file, save } = await setup("LOG=0 %command% -saved", null)
+  expect(core.previewCommand()).toBe("LOG=1 %command% -saved")
+  expect(save).not.toHaveBeenCalled()
+  await edit()
+  expect(file().profiles["7"].originalLaunchOptions).toBe("-saved")
+  expect(localStorage.getItem(key)).toBe(legacy)
+  expect(localStorage.getItem(key + ".migrated")).toBe("true")
+})
+
+test("does not overwrite different libraries or malformed settings", async () => {
+  localStorage.setItem(
+    key,
+    JSON.stringify({ profiles: { "7": { originalLaunchOptions: "-old" } } }),
+  )
+  await expect(setup(command)).rejects.toThrow(/different libraries/)
+  localStorage.clear()
+  await expect(setup(command, { profiles: null })).rejects.toThrow(/Invalid/)
+})
+
+test("refuses Steam writes when the native settings, runtime or account checks fail", async () => {
+  const { edit, apply, notify } = await setup(
+    "",
+    catalog,
+    "Steam Flatpak cannot verify the shared launcher",
+  )
+  await expect(edit()).rejects.toThrow(/Flatpak/)
+  expect(apply).not.toHaveBeenCalled()
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({ tone: "error" }),
+  )
+})

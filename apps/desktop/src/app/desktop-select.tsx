@@ -1,5 +1,23 @@
-import { Box, createListCollection, Portal, Select } from "@chakra-ui/react"
-import type { ReactNode } from "react"
+import {
+  Box,
+  Combobox,
+  createListCollection,
+  Portal,
+  Select,
+} from "@chakra-ui/react"
+import { useState, type ReactNode } from "react"
+import { desktopFont } from "./theme"
+
+const choiceItem = {
+  flex: "none",
+  minH: "8",
+  py: "1.5",
+  _highlighted: { bg: "bg.emphasized" },
+} as const
+const choiceText = {
+  textBox: "trim-both cap alphabetic",
+  overflowWrap: "anywhere",
+} as const
 
 type Props = {
   label: string
@@ -49,6 +67,7 @@ export function DesktopSelect({
     >
       {inSettings && <Select.Label>{label}</Select.Label>}
       <Select.Trigger
+        fontFamily={desktopFont}
         aria-label={label}
         position="relative"
         bg="bg.control"
@@ -70,26 +89,14 @@ export function DesktopSelect({
           {/* Portals lose the app's font and can shift the baseline in WebKit. */}
           <Select.Content
             aria-label={label}
-            fontFamily="'Inter Variable', sans-serif"
+            fontFamily={desktopFont}
             minW="var(--reference-width)"
             maxW="min(420px, 90vw)"
             maxH="min(24rem, var(--available-height))"
           >
             {items.map((item) => (
-              <Select.Item
-                key={item.value}
-                item={item}
-                flex="none"
-                minH="8"
-                py="1.5"
-                _highlighted={{ bg: "bg.emphasized" }}
-              >
-                <Select.ItemText
-                  textBox="trim-both cap alphabetic"
-                  overflowWrap="anywhere"
-                >
-                  {item.label}
-                </Select.ItemText>
+              <Select.Item key={item.value} item={item} {...choiceItem}>
+                <Select.ItemText {...choiceText}>{item.label}</Select.ItemText>
                 <Select.ItemIndicator display="flex" flexShrink="0" />
               </Select.Item>
             ))}
@@ -97,5 +104,85 @@ export function DesktopSelect({
         </Select.Positioner>
       </Portal>
     </Select.Root>
+  )
+}
+
+// Keep the popup in the dialog's focus scope, but position it outside the
+// scrollable body so that long suggestion lists can extend past its edges.
+export function EditableChoice({
+  label,
+  choices,
+  value,
+  onChange,
+  onBlur,
+  disabled,
+}: {
+  label: "Group" | "Value ID"
+  choices: string[]
+  value: string
+  onChange: (value: string) => void
+  onBlur?: () => void
+  disabled: boolean
+}) {
+  const field = label === "Group" ? "group" : "value ID"
+  const [query, setQuery] = useState("")
+  const items = choices.filter(
+    (name) => name && name.toLowerCase().includes(query),
+  )
+  return (
+    <Combobox.Root
+      gap="1"
+      collection={createListCollection({ items })}
+      disabled={disabled}
+      allowCustomValue
+      selectionBehavior="preserve"
+      onSelect={({ itemValue }) => onChange(itemValue)}
+      openOnClick
+      inputValue={value}
+      value={value ? [value] : []}
+      onInputValueChange={({ inputValue, reason }) => {
+        setQuery(reason === "input-change" ? inputValue.toLowerCase() : "")
+        onChange(inputValue)
+      }}
+      onOpenChange={({ open }) => {
+        if (!open) setQuery("")
+      }}
+      positioning={{
+        strategy: "fixed",
+        sameWidth: true,
+        hideWhenDetached: true,
+      }}
+      lazyMount
+      unmountOnExit
+    >
+      <Combobox.Label fontWeight="normal">{label}</Combobox.Label>
+      <Combobox.Control>
+        <Combobox.Input
+          bg="bg.control"
+          fontFamily={desktopFont}
+          userSelect="text"
+          onBlur={onBlur}
+        />
+        <Combobox.IndicatorGroup color="fg.muted">
+          <Combobox.ClearTrigger aria-label={`Clear ${field}`} />
+          <Combobox.Trigger aria-label={`Show ${field}s`} />
+        </Combobox.IndicatorGroup>
+      </Combobox.Control>
+      <Combobox.Positioner>
+        <Combobox.Content
+          fontFamily={desktopFont}
+          borderWidth="1px"
+          borderColor="border"
+          maxH="min(24rem, var(--available-height))"
+        >
+          {items.map((item) => (
+            <Combobox.Item key={item} item={item} {...choiceItem}>
+              <Combobox.ItemText {...choiceText}>{item}</Combobox.ItemText>
+              <Combobox.ItemIndicator flexShrink="0" />
+            </Combobox.Item>
+          ))}
+        </Combobox.Content>
+      </Combobox.Positioner>
+    </Combobox.Root>
   )
 }

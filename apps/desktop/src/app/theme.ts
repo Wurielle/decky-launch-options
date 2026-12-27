@@ -1,5 +1,5 @@
 import { createSystem, defaultConfig, defineConfig } from "@chakra-ui/react"
-import { switchAnatomy } from "@chakra-ui/react/anatomy"
+import { dialogAnatomy, switchAnatomy } from "@chakra-ui/react/anatomy"
 import { useLayoutEffect, useState } from "react"
 
 // OpenPencil Desktop themes. The artwork tints are separate from the 12 solid roles.
@@ -231,6 +231,15 @@ const token = (
   value: `var(--dlo-${role})`,
 })
 
+// Portalled controls live outside the desktop shell's font inheritance.
+export const desktopFont = "'Inter Variable', sans-serif"
+
+// Leave 24px around standard dialogs, including expanded, scrollable forms.
+const dialogLimit = "calc(100% - 3rem)"
+const dialogSize = (maxW: string) => ({
+  content: { width: dialogLimit, maxW },
+})
+
 export const desktopSystem = createSystem(
   defaultConfig,
   defineConfig({
@@ -292,11 +301,32 @@ export const desktopSystem = createSystem(
       },
       recipes: {
         input: { variants: { variant: { outline: { bg: "bg.control" } } } },
-        button: { variants: { variant: { outline: { bg: "bg.control" } } } },
+        button: {
+          base: { fontFamily: desktopFont },
+          variants: { variant: { outline: { bg: "bg.control" } } },
+        },
       },
       slotRecipes: {
+        dialog: {
+          slots: dialogAnatomy.keys(),
+          base: { content: { borderRadius: "xl" } },
+          variants: {
+            size: {
+              xs: dialogSize("30rem"),
+              sm: dialogSize("35rem"),
+              md: dialogSize("40rem"),
+              lg: dialogSize("52.5rem"),
+              xl: dialogSize("70rem"),
+            },
+            scrollBehavior: {
+              inside: { content: { maxH: dialogLimit } },
+            },
+          },
+        },
         switch: {
           slots: switchAnatomy.keys(),
+          // WebKit clips ink outside the disabled label's opacity layer.
+          base: { label: { fontFamily: desktopFont, lineHeight: "20px" } },
           variants: {
             size: {
               md: {

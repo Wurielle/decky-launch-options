@@ -64,7 +64,12 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
     assert!(steam.options(7, 43).is_err());
     assert!(steam.save(7, 43, "new", "live").is_err());
     assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), STALE);
-    for next in ["env MSG=\"日本語\" %command%\n", "", "live"] {
+    for next in [
+        "~/.dlo/run %command%",
+        "env MSG=\"日本語\" %command%\n",
+        "",
+        "live",
+    ] {
         assert_eq!(steam.save(7, 42, next, "live").unwrap().saved_value, next);
     }
     assert!(
@@ -490,4 +495,34 @@ fn respects_file_permissions_and_refuses_symlink_replacement() {
     assert!(!steam.snapshot().unwrap().can_write);
     assert!(steam.save(7, 42, "again", "new").is_err());
     assert!(path.is_symlink());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset() {
+    let (dir, steam) = fixture();
+    let library = crate::runner::Library(dir.path().join(".dlo"));
+    let mut change = crate::runner::Change {
+        app_id: 7,
+        active_user: 43,
+        expected_value: "old".into(),
+        expected_settings: None,
+        settings: r#"{"launchOptions":[],"profiles":{"7":{"originalLaunchOptions":"old"}}}"#.into(),
+        managed: true,
+        originals: vec!["old".into()],
+    };
+    assert!(steam.save_runner_settings(&library, &change).is_err());
+    change.active_user = 42;
+    change.expected_value = "stale".into();
+    assert!(steam.save_runner_settings(&library, &change).is_err());
+    assert!(!library.0.exists());
+    change.expected_value = "old".into();
+    steam.save_runner_settings(&library, &change).unwrap();
+    assert_eq!(steam.options(7, 42).unwrap(), "old");
+    let value = "~/.dlo/run %command%";
+    library.before_apply(Some(&change.settings), value).unwrap();
+    steam.save(7, 42, value, "old").unwrap();
+    assert_eq!(steam.options(7, 42).unwrap(), value);
+    steam.save(7, 42, "", value).unwrap();
+    assert_eq!(steam.options(7, 42).unwrap(), "");
 }

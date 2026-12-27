@@ -11,6 +11,7 @@ import { AppWindow, Play, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
 import { SiSteam } from "react-icons/si"
 import { artworkUrl, type InstalledGame } from "./steam"
+import { DesktopTooltip } from "./desktop-tooltip"
 
 export function lastPlayedLabel(timestamp: number, now: number) {
   if (!timestamp) return "Never played"
@@ -57,7 +58,9 @@ export function AppCard({
 }: CardProps) {
   const [image, setImage] = useState<"loading" | "ready" | "missing">("loading")
   const src = image === "missing" ? undefined : artworkUrl(app.appId)
+  const [overCount, setOverCount] = useState(false)
   const configured = count > 0
+  const countHint = configured ? "Launch options set" : "No launch options set"
   const played = lastPlayedLabel(app.lastPlayed, now)
   const hue = app.appId % 360
   const fallback = `linear-gradient(125deg, hsl(${hue} 42% 34%), var(--dlo-control) 85%)`
@@ -139,7 +142,6 @@ export function AppCard({
         <Text
           position="relative"
           truncate
-          title={app.name}
           fontSize="md"
           lineHeight="24px"
           fontWeight="semibold"
@@ -160,61 +162,66 @@ export function AppCard({
           </Text>
         </HStack>
       </Flex>
-      <chakra.button
-        type="button"
-        aria-label={`Edit launch options for ${app.name}`}
-        title={`${app.name} · App ID ${app.appId}`}
-        disabled={disabled}
-        onClick={onEdit}
-        position="absolute"
-        inset="0"
-        w="full"
-        h="full"
-        cursor={disabled ? "default" : "pointer"}
-        data-app-id={app.appId}
-        borderRadius="6px"
+      <DesktopTooltip
+        label={overCount ? countHint : `${app.name} · App ID ${app.appId}`}
       >
-        <HStack
-          title={configured ? "Launch options set" : "No launch options set"}
-          as="span"
+        <chakra.button
+          type="button"
+          aria-label={`Edit launch options for ${app.name}`}
+          disabled={disabled}
+          onClick={onEdit}
           position="absolute"
-          top={list ? "50%" : "8px"}
-          right={list ? "54px" : "8px"}
-          transform={list ? "translateY(-50%)" : undefined}
-          h="24px"
-          minW="42px"
-          justify="center"
-          rounded="6px"
-          gap="1"
-          borderWidth="1px"
-          color={configured ? "brand.emphasis" : "fg.muted"}
-          borderColor="border"
-          bg="bg.indicator"
-          backdropFilter="blur(6px)"
-          fontSize="xs"
-          fontWeight="semibold"
+          inset="0"
+          w="full"
+          h="full"
+          cursor={disabled ? "default" : "pointer"}
+          data-app-id={app.appId}
+          borderRadius="6px"
         >
-          <SlidersHorizontal size={13} />
-          {count}
-        </HStack>
-      </chakra.button>
-      <IconButton
-        aria-label={`Run ${app.name}`}
-        title={`Run ${app.name} in Steam`}
-        position={list ? "relative" : "absolute"}
-        right={list ? undefined : "12px"}
-        bottom={list ? undefined : "18px"}
-        ms={list ? "52px" : undefined}
-        flexShrink="0"
-        size="xs"
-        rounded="6px"
-        variant="outline"
-        disabled={disabled || runningId !== undefined}
-        loading={runningId === app.appId}
-        onClick={onRun}
-      >
-        <Play fill="currentColor" strokeWidth={0} />
-      </IconButton>
+          <HStack
+            onPointerEnter={() => setOverCount(true)}
+            onPointerLeave={() => setOverCount(false)}
+            as="span"
+            position="absolute"
+            top={list ? "50%" : "8px"}
+            right={list ? "54px" : "8px"}
+            transform={list ? "translateY(-50%)" : undefined}
+            h="24px"
+            minW="42px"
+            justify="center"
+            rounded="6px"
+            gap="1"
+            borderWidth="1px"
+            color={configured ? "brand.emphasis" : "fg.muted"}
+            borderColor="border"
+            bg="bg.indicator"
+            backdropFilter="blur(6px)"
+            fontSize="xs"
+            fontWeight="semibold"
+          >
+            <SlidersHorizontal size={13} />
+            {count}
+          </HStack>
+        </chakra.button>
+      </DesktopTooltip>
+      <DesktopTooltip label={`Run ${app.name} in Steam`}>
+        <IconButton
+          aria-label={`Run ${app.name}`}
+          position={list ? "relative" : "absolute"}
+          right={list ? undefined : "12px"}
+          bottom={list ? undefined : "18px"}
+          ms={list ? "52px" : undefined}
+          flexShrink="0"
+          size="xs"
+          rounded="6px"
+          variant="outline"
+          disabled={disabled || runningId !== undefined}
+          loading={runningId === app.appId}
+          onClick={onRun}
+        >
+          <Play fill="currentColor" strokeWidth={0} />
+        </IconButton>
+      </DesktopTooltip>
     </Flex>
   )
 }

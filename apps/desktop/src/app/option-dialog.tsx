@@ -2,7 +2,10 @@ import {
   Box,
   Button,
   Dialog,
+  Heading,
   HStack,
+  IconButton,
+  chakra,
   Input,
   Portal,
   Stack,
@@ -14,7 +17,11 @@ import {
   launchOptionEditorMachine,
   connectLaunchOptionEditor,
 } from "launch-options-core/machines"
-import { useId, useState, type ReactNode } from "react"
+import { valueLabel } from "launch-options-core/machines/launch-option-editor"
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react"
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { Actions } from "./actions"
+import { EditableChoice } from "./desktop-select"
 import type { DesktopCore } from "./desktop-core"
 
 export function Modal({
@@ -118,6 +125,86 @@ export function Toggle({
   )
 }
 
+type EditorApi = ReturnType<typeof connectLaunchOptionEditor>
+
+function DropdownValueRow({
+  api,
+  index,
+  onEdit,
+}: {
+  api: EditorApi
+  index: number
+  onEdit: (id: string) => void
+}) {
+  const item = api.siblings[index]
+  const label = valueLabel(item)
+  const up = useRef<HTMLButtonElement>(null)
+  const down = useRef<HTMLButtonElement>(null)
+  const moving = useRef<-1 | 1>()
+  useLayoutEffect(() => {
+    // Follow this value after reordering. At an edge only the opposite
+    // direction is still enabled.
+    if (!moving.current) return
+    const direction = api.siblings[index + moving.current]
+      ? moving.current
+      : -moving.current
+    const target = direction === -1 ? up : down
+    target.current?.focus()
+    moving.current = undefined
+  }, [index, api.siblings])
+
+  return (
+    <HStack as="li" gap="2" p="2" bg="bg.control" rounded="md">
+      <Box flex="1" minW="0" overflowWrap="anywhere">
+        <Text fontSize="sm" fontWeight="semibold">
+          {label}
+        </Text>
+        <Text
+          fontSize="xs"
+          fontFamily="mono"
+          color={item.fallbackValue && item.on ? "brand.emphasis" : "fg.muted"}
+        >
+          {item.on || "None"}
+        </Text>
+      </Box>
+      {item.fallbackValue && <Text fontSize="sm">Default</Text>}
+      <Toggle
+        hiddenLabel
+        label={`Set ${label} as fallback value`}
+        checked={item.fallbackValue}
+        change={(value) => api.setFallback(item.id, value)}
+      />
+      {([-1, 1] as const).map((direction) => (
+        <IconButton
+          key={direction}
+          ref={direction === -1 ? up : down}
+          variant="outline"
+          aria-label={`Move ${label} ${direction === -1 ? "up" : "down"}`}
+          disabled={!api.siblings[index + direction]}
+          onClick={() => {
+            moving.current = direction
+            api.moveValue(item.id, direction)
+          }}
+        >
+          {direction === -1 ? <ArrowUp /> : <ArrowDown />}
+        </IconButton>
+      ))}
+      <Actions
+        inDialog
+        size="md"
+        label={`${label} value actions`}
+        items={{
+          Edit: () => {
+            if (api.canEditValue(item.id)) onEdit(item.id)
+          },
+          Duplicate: () => api.duplicateValue(item.id),
+          Remove: () => api.requestDeleteValue(item.id),
+        }}
+      />
+    </HStack>
+  )
+}
+
 type Props = {
   session: DesktopCore
   id?: string
@@ -138,6 +225,7 @@ export function OptionDialog({
 }: Props) {
   const [child, setChild] = useState<string>()
   const prefix = useId()
+  const [invalidPriority, setInvalidPriority] = useState(false)
   const service = useMachine(launchOptionEditorMachine, {
     settings: session.settings,
     onNotify: session.onNotify,
@@ -162,11 +250,19 @@ export function OptionDialog({
   const api = connectLaunchOptionEditor(service)
   const { data, pendingConfirmation: prompt } = api
   if (!data) return null
-  function input(
-    label: string,
-    key: "name" | "on" | "off" | "group" | "valueId" | "valueName",
-    choices?: string[],
-  ) {
+  function stepPriority(delta: number) {
+    if (invalidPriority || api.submitting) return
+    const current = Number(api.priorityInput)
+    const next = current + delta
+    // Keep decimal steps such as -0.9 + 1 free of floating-point noise.
+    const fraction = String(current).split(".")[1]
+    api.setPriorityInput(
+      fraction && !fraction.includes("e")
+        ? String(Number(next.toFixed(fraction.length)))
+        : String(next),
+    )
+  }
+  function input(label: string, key: "name" | "on" | "off" | "valueName") {
     return (
       <Box as="label" fontSize="sm">
         {label}
@@ -176,26 +272,26 @@ export function OptionDialog({
           disabled={api.submitting}
           value={data![key]}
           onChange={(event) => api.setField(key, event.target.value)}
-          list={choices ? prefix + key : undefined}
-          onBlur={key === "valueId" ? api.blurValueId : undefined}
         />
-        {choices && (
-          <datalist id={prefix + key}>
-            {choices.map((value) => (
-              <option key={value} value={value} />
-            ))}
-          </datalist>
-        )}
       </Box>
     )
   }
   return (
     <Modal
-      title={id ? "Edit launch option" : "Add launch option"}
+      title={
+        individual
+          ? "Edit dropdown value"
+          : id
+            ? "Edit launch option"
+            : "Add launch option"
+      }
       close={close}
       actions={
         id ? undefined : (
-          <Button disabled={!api.canSubmit} onClick={api.submit}>
+          <Button
+            disabled={!api.canSubmit || invalidPriority}
+            onClick={api.submit}
+          >
             Add launch option
           </Button>
         )
@@ -216,15 +312,37 @@ export function OptionDialog({
       )}
       <Button
         variant="outline"
+        gap="2"
         aria-expanded={api.showAdvanced}
-        onClick={api.toggleAdvanced}
+        onClick={() => {
+          setInvalidPriority(false)
+          api.toggleAdvanced()
+        }}
       >
         Advanced
+        {api.showAdvanced ? (
+          <ChevronUp aria-hidden />
+        ) : (
+          <ChevronDown aria-hidden />
+        )}
       </Button>
       {api.showAdvanced && (
         <>
-          {input("Group", "group", api.groupOptions)}
-          {input("Value ID", "valueId", api.valueIdOptions)}
+          <EditableChoice
+            label="Group"
+            choices={api.groupOptions}
+            value={data.group}
+            onChange={(value) => api.setField("group", value)}
+            disabled={api.submitting}
+          />
+          <EditableChoice
+            label="Value ID"
+            choices={api.valueIdOptions}
+            value={data.valueId}
+            onChange={(value) => api.setField("valueId", value)}
+            onBlur={api.blurValueId}
+            disabled={api.submitting}
+          />
           {!api.hidePerValue && (
             <>
               {input("Value Name", "valueName")}
@@ -236,63 +354,119 @@ export function OptionDialog({
               />
             </>
           )}
-          <Box as="label" fontSize="sm">
-            Priority
-            <Input
-              mt="1"
-              value={api.priorityInput}
-              disabled={api.submitting}
-              onChange={(event) => api.setPriorityInput(event.target.value)}
-              onBlur={api.blurPriority}
-            />
+          <Box fontSize="sm">
+            <HStack>
+              <label htmlFor={prefix + "priority"}>Priority</label>
+              {invalidPriority && (
+                <Text
+                  role="alert"
+                  id={prefix + "priority-error"}
+                  color="fg.error"
+                >
+                  Enter a valid number or clear the field.
+                </Text>
+              )}
+            </HStack>
+            <Box mt="1" position="relative">
+              <Input
+                id={prefix + "priority"}
+                type="number"
+                step="any"
+                pe="12"
+                css={{
+                  appearance: "textfield",
+                  "&::-webkit-inner-spin-button, &::-webkit-outer-spin-button":
+                    {
+                      appearance: "none",
+                      margin: 0,
+                    },
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    event.preventDefault()
+                    stepPriority(event.key === "ArrowUp" ? 1 : -1)
+                  }
+                }}
+                value={invalidPriority ? "" : api.priorityInput}
+                disabled={api.submitting}
+                aria-invalid={invalidPriority || undefined}
+                aria-describedby={
+                  invalidPriority ? prefix + "priority-error" : undefined
+                }
+                onInput={({ currentTarget: field }) => {
+                  // Both a partial number (e.g. "-") and a cleared input expose
+                  // an empty value. Only a deliberate clear should reset to zero.
+                  setInvalidPriority(field.validity.badInput)
+                  if (
+                    invalidPriority &&
+                    !field.validity.badInput &&
+                    !field.value
+                  )
+                    api.setPriorityInput("")
+                }}
+                onChange={({ currentTarget: field }) => {
+                  if (!field.validity.badInput)
+                    api.setPriorityInput(field.value)
+                }}
+                onBlur={api.blurPriority}
+              />
+              <Stack
+                position="absolute"
+                insetEnd="1px"
+                insetY="1px"
+                w="10"
+                gap="0"
+                roundedEnd="sm"
+                overflow="hidden"
+              >
+                {[1, -1].map((delta) => (
+                  <chakra.button
+                    key={delta}
+                    type="button"
+                    aria-label={
+                      delta > 0 ? "Increase priority" : "Decrease priority"
+                    }
+                    disabled={invalidPriority || api.submitting}
+                    onClick={() => stepPriority(delta)}
+                    display="grid"
+                    placeItems="center"
+                    h="50%"
+                    borderStartWidth="1px"
+                    borderTopWidth={delta < 0 ? "1px" : "0"}
+                    cursor="pointer"
+                    _hover={{ bg: "bg.emphasized" }}
+                    _active={{ bg: "bg.active" }}
+                    _disabled={{ opacity: 0.5, cursor: "not-allowed" }}
+                  >
+                    {delta > 0 ? (
+                      <ChevronUp size={16} />
+                    ) : (
+                      <ChevronDown size={16} />
+                    )}
+                  </chakra.button>
+                ))}
+              </Stack>
+            </Box>
           </Box>
         </>
       )}
-      {api.hidePerValue &&
-        api.siblings.map((item, index) => (
-          <Stack key={item.id} p="3" bg="bg.control" rounded="md">
-            <Text>{item.valueName || item.on || item.name}</Text>
-            <Toggle
-              label="Set as fallback value"
-              checked={item.fallbackValue}
-              change={(value) => api.setFallback(item.id, value)}
-            />
-            <HStack wrap="wrap">
-              <Button
-                size="xs"
-                onClick={() => {
-                  if (api.canEditValue(item.id)) setChild(item.id)
-                }}
-              >
-                Edit
-              </Button>
-              <Button
-                size="xs"
-                disabled={!index}
-                onClick={() => api.moveValue(item.id, -1)}
-              >
-                Move up
-              </Button>
-              <Button
-                size="xs"
-                disabled={index === api.siblings.length - 1}
-                onClick={() => api.moveValue(item.id, 1)}
-              >
-                Move down
-              </Button>
-              <Button size="xs" onClick={() => api.duplicateValue(item.id)}>
-                Duplicate
-              </Button>
-              <Button
-                size="xs"
-                colorPalette="red"
-                onClick={() => api.requestDeleteValue(item.id)}
-              >
-                Delete
-              </Button>
-            </HStack>
+      {api.hidePerValue && (
+        <Stack gap="2">
+          <Heading size="sm" id={prefix + "values"}>
+            Dropdown values
+          </Heading>
+          <Stack as="ul" gap="2" aria-labelledby={prefix + "values"}>
+            {api.siblings.map((item, index) => (
+              <DropdownValueRow
+                key={item.id}
+                api={api}
+                index={index}
+                onEdit={setChild}
+              />
+            ))}
           </Stack>
-        ))}
+        </Stack>
+      )}
       {api.canDelete && (
         <Button colorPalette="red" variant="plain" onClick={api.requestDelete}>
           {api.deleteGroup ? "Remove launch options" : "Remove launch option"}
@@ -315,10 +489,20 @@ export function OptionDialog({
               : "This will clear all per-app selections for this launch option. Do you want to continue?"}
           </Confirmation>
         ) : (
-          <Confirmation api={api} title="Remove launch option" action="Confirm">
-            {prompt.type === "delete" && prompt.deleteGroup
-              ? "Remove all " + prompt.ids.length + " values?"
-              : "Remove " + (prompt.name || "Unnamed") + "?"}
+          <Confirmation
+            api={api}
+            title={
+              prompt.type === "delete" && prompt.deleteGroup
+                ? "Remove launch options"
+                : "Remove launch option"
+            }
+            action="Confirm"
+          >
+            {prompt.type === "deleteValue"
+              ? `Do you want to remove the "${prompt.name}" dropdown value?`
+              : prompt.deleteGroup
+                ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
+                : "Remove " + (prompt.name || "Unnamed") + "?"}
           </Confirmation>
         ))}
     </Modal>

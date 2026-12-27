@@ -165,7 +165,7 @@ test("copies the exact raw preview even with a partial selection and resets feed
   await select("Inline")
   expect(field().readOnly).toBe(true)
   expect(field().disabled).toBe(false)
-  expect(copy().title).toBe("Copy to clipboard")
+  expect(copy().hasAttribute("title")).toBe(false)
   field().setSelectionRange(3, 8)
   fireEvent.click(copy())
   await screen.findByText("Copied")

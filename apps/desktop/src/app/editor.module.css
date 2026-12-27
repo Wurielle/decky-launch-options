@@ -75,7 +75,7 @@
 
 .tree {
   --indent: 28px;
-  --gap: 8px;
+  --gap: var(--chakra-spacing-2);
   --branch: 1px solid var(--dlo-border);
   flex-shrink: 0;
   list-style: none;

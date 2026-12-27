@@ -10,6 +10,7 @@ import { parseCommandDisplay } from "launch-options-core/utils"
 import { Check, Copy, TriangleAlert } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import styles from "./current-command-content.module.css"
+import { DesktopTooltip } from "./desktop-tooltip"
 
 const preference = "dlo.desktop.currentCommandMode"
 
@@ -77,22 +78,23 @@ function InlineCommand({ command }: { command: string }) {
         overflowY="auto"
         css={{ fieldSizing: "content" }}
       />
-      <IconButton
-        aria-label="Copy to clipboard"
-        title="Copy to clipboard"
-        variant="outline"
-        size="sm"
-        disabled={!command}
-        onClick={copy}
-      >
-        {feedback === "copied" ? (
-          <Check />
-        ) : feedback === "failed" ? (
-          <TriangleAlert />
-        ) : (
-          <Copy />
-        )}
-      </IconButton>
+      <DesktopTooltip label="Copy to clipboard">
+        <IconButton
+          aria-label="Copy to clipboard"
+          variant="outline"
+          size="sm"
+          disabled={!command}
+          onClick={copy}
+        >
+          {feedback === "copied" ? (
+            <Check />
+          ) : feedback === "failed" ? (
+            <TriangleAlert />
+          ) : (
+            <Copy />
+          )}
+        </IconButton>
+      </DesktopTooltip>
       <Text
         role="status"
         position="absolute"

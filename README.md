@@ -659,7 +659,7 @@ repository root, then run these commands from the same directory.
 The Tauri 2 app in `apps/desktop` adapts the Steam library editor from
 `desktop-launch-options-poc` (commit `2bcd9447`) with a React and Chakra UI frontend.
 **All apps** shows installed Steam apps in a grid or list. Press **Ctrl+F** to search by name or
-AppID, or sort by last played, name or size. Artwork comes from Steam's local cache. The badge
+AppID, or sort by last played or name. Artwork comes from Steam's local cache. The badge
 counts active launch options, including the original command. **Settings** controls sorting,
 hierarchy, command visibility, automatic management and redistributables. **Run** uses the system's `steam://` handler.
 
@@ -667,11 +667,24 @@ Select a card to edit its launch options. The **Launch options** sidebar shortcu
 most recently played app. Use **Apps** to return to the same search and view.
 The desktop editor uses `launch-options-core` for option definitions, groups, dropdowns and
 per-app selections. **Settings → Show commands** controls the command descriptions and defaults
-to off. Desktop profiles and original command history are stored locally per Steam account.
-With automatic management enabled, edits update the open app’s Steam field after a short pause.
-The desktop app writes the combined command directly, without the Decky launcher. It does not
-rewrite the entire library when a shared option changes. **Advanced** includes the per-app
-automatic management switch and original launch options backups.
+to off. To edit a dropdown, open its **⋮** menu and choose **Edit**. Under **Dropdown values**
+you can change the fallback, reorder values, or edit, duplicate or remove an individual value.
+Value changes save independently of the common fields.
+
+On **Linux**, the desktop and Decky share `~/.dlo/settings.json` and the original command history
+in `~/.dlo/backups/<app-id>/`. Opening a page only reads these files. The first managed edit
+reuses the Decky launcher or installs the bundled Python runner and sets the Steam field to
+`~/.dlo/run %command%`. **Current launch command** previews the combined options. The launcher
+reads the shared settings at game start, so subsequent changes need no rewrite of the library.
+If only an older desktop library exists, the first save imports it and keeps the local copy.
+If both libraries exist and disagree, saving stops to protect both copies.
+
+On **Windows**, the desktop still stores profiles and backups locally per Steam account and
+writes the combined command directly to Steam.
+
+In **Advanced**, disable automatic management before reverting to the saved original. If the
+original is empty, Linux offers **Reset** only for the exact managed Steam field. Disabling
+management by itself leaves the field unchanged.
 
 **Windows x64 and Linux x86-64** support live edits while Steam is running and signed in.
 Changes apply immediately, though Steam's Properties window may display a cached value.
@@ -681,7 +694,10 @@ interfaces in `steamclient64.dll` and `linux64/steamclient.so` can change with S
 On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
 For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
 to run inside the matching Steam instance. The host needs the `flatpak` command and an executable
-per-app cache directory. No persistent permission overrides are required.
+per-app cache directory. Managed edits also require Bash, Python 3 and access to the same
+`~/.dlo` directory from inside Steam. If an existing Decky launcher is in use, its Python
+interpreter and scripts must be available there too. The app checks access without changing
+Flatpak permissions.
 
 If the status shows **Read-only**, verify that you're signed in to a single Steam client and choose
 **Refresh library**. If IPC remains unavailable, fully exit Steam and refresh again to edit offline.

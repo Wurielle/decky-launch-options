@@ -17,6 +17,7 @@ import {
   normalizeSettings,
   resolveLaunchOptions,
 } from "launch-options-core/utils"
+import { runnerLibrary, runnerHistory, type RunnerSnapshot } from "./runner"
 import { steamCommand } from "./options"
 import { saveOptions, type InstalledGame } from "./steam"
 
@@ -61,25 +62,34 @@ function retainedProfile(
     : undefined
 }
 
-export function optionCounts(account: number, apps: InstalledGame[]) {
+export function optionCounts(
+  account: number,
+  apps: InstalledGame[],
+  runner?: RunnerSnapshot,
+) {
   const counts = new Map<number, number>()
   try {
-    const settings = stored(account)
+    const shared = runner && runnerLibrary(runner, settingsKey(account))
+    const settings = shared?.settings ?? stored(account)
     const count = (profile?: Profile) =>
       resolveLaunchOptions(settings.launchOptions, profile).activeOptions.length
     // All untouched apps share the same defaults, including dropdown choices.
     const inherited = count()
     for (const app of apps) {
       const id = String(app.appId)
-      const profile = retainedProfile(
-        settings,
-        id,
-        appliedCommandKey(account, id),
-        app.launchOptions,
-      )
+      const profile = shared
+        ? shared.profile(id, app.launchOptions, appliedCommandKey(account, id))
+        : retainedProfile(
+            settings,
+            id,
+            appliedCommandKey(account, id),
+            app.launchOptions,
+          )
       const original = profile
         ? (profile.originalLaunchOptions ?? "")
-        : app.launchOptions
+        : shared
+          ? ""
+          : app.launchOptions
       const active =
         profile?.state && Object.keys(profile.state).length
           ? count(profile)
@@ -99,10 +109,12 @@ export async function openCore(
   command: string,
   writable: boolean,
   events: {
+    updateRunner?: (snapshot: RunnerSnapshot) => void
     updated: (value: string) => void
     synced: () => void
     notify: (notification: Notification) => void
   },
+  runner?: RunnerSnapshot,
 ) {
   const id = String(appId)
   const key = settingsKey(account)
@@ -111,8 +123,14 @@ export async function openCore(
   const backups = (): OriginalLaunchOptionsBackup[] =>
     JSON.parse(localStorage.getItem(backupKey) ?? "[]")
   let current = command
-  let data = stored(account)
-  if (!retainedProfile(data, id, appliedKey, current)) {
+  const shared = runner && runnerLibrary(runner, key)
+  let data = shared
+    ? { ...shared.settings, profiles: { ...shared.settings.profiles } }
+    : stored(account)
+  if (shared) {
+    const profile = shared.profile(id, current, appliedKey)
+    if (profile) data.profiles[id] = profile
+  } else if (!retainedProfile(data, id, appliedKey, current)) {
     data.profiles[id] = profileFactory({
       originalLaunchOptions: current,
       disableAutoManageLaunchOptions:
@@ -121,14 +139,17 @@ export async function openCore(
   }
   const listeners = new Set<(snapshot: StoreAppSnapshot) => void>()
   const snapshot = (): StoreAppSnapshot => {
-    const exact = current === steamCommand(data, id)
+    const exact = shared
+      ? shared.exact(current)
+      : current === steamCommand(data, id)
     return {
       appId: id,
       profileKey: id,
       autoManageScopeId: "steam",
       currentCommand: current,
-      status:
-        current === data.profiles[id]?.originalLaunchOptions || !exact
+      status: shared
+        ? shared.status(current)
+        : current === data.profiles[id]?.originalLaunchOptions || !exact
           ? "unmanaged"
           : "managed",
       isExactManagedCommand: exact,
@@ -151,9 +172,8 @@ export async function openCore(
       listApps: false,
     },
     toProfileKey: (app) => app,
-    // There is no separate Decky launcher executable on desktop.
-    isLauncherReady: async () => false,
-    getManagedCommand: async () => null,
+    isLauncherReady: async () => shared?.snapshot().ready ?? false,
+    getManagedCommand: async () => shared?.command ?? null,
     subscribeApp(_, listener) {
       listeners.add(listener)
       listener(snapshot())
@@ -162,22 +182,49 @@ export async function openCore(
     async writeAppCommand(app, value) {
       if (!writable || app !== id)
         throw new Error("Steam launch options are read-only.")
-      if (current === value) {
-        localStorage.setItem(appliedKey, current)
-        return
-      }
-      const result = await saveOptions(appId, account, value, current)
-      if (result.appId !== appId || result.savedValue !== value)
-        throw new Error(
-          "Steam returned a different value. Reload to check the saved options.",
-        )
-      current = value
-      events.updated(value)
-      localStorage.setItem(appliedKey, value)
-      for (const listener of listeners) listener(snapshot())
+      await serialize(async () => {
+        if (!shared && current === value) {
+          localStorage.setItem(appliedKey, current)
+          return
+        }
+        const result = shared
+          ? await saveOptions(
+              appId,
+              account,
+              value,
+              current,
+              shared.snapshot().settings,
+            )
+          : await saveOptions(appId, account, value, current)
+        if (result.appId !== appId || result.savedValue !== value)
+          throw new Error(
+            "Steam returned a different value. Reload to check the saved options.",
+          )
+        current = value
+        events.updated(value)
+        if (!shared) localStorage.setItem(appliedKey, value)
+        for (const listener of listeners) listener(snapshot())
+      })
     },
   }
-  let lastOriginal = data.profiles[id].originalLaunchOptions
+  // Core settings and Steam have separate queues. Serialize native requests
+  // so an edit during a verified apply sees its newly confirmed Steam value.
+  let writes = Promise.resolve()
+  function serialize(operation: () => Promise<void>) {
+    if (!shared) return operation()
+    const result = writes.then(operation)
+    writes = result.catch(() => {})
+    return result
+  }
+  let prepared = false
+  async function saveShared(next: Settings) {
+    if (!shared) return
+    const enabled = automatic(next)
+    const result = await shared.save(account, appId, current, next, enabled)
+    prepared = enabled
+    events.updateRunner?.(result)
+  }
+  let lastOriginal = data.profiles[id]?.originalLaunchOptions
   const platform: PlatformAdapter = {
     preferences,
     formatExecutablePath: (path) => path,
@@ -185,15 +232,26 @@ export async function openCore(
     loadSettings: async () => data,
     async saveSettings(next) {
       if (!writable) throw new Error("Steam launch options are read-only.")
-      localStorage.setItem(key, JSON.stringify(next))
+      if (shared) await serialize(() => saveShared(next))
+      else localStorage.setItem(key, JSON.stringify(next))
       const originalChanged =
         next.profiles[id]?.originalLaunchOptions !==
         data.profiles[id]?.originalLaunchOptions
       data = next
       schedule(originalChanged)
     },
-    listBackups: async () => backups(),
+    listBackups: async () =>
+      shared
+        ? [
+            ...(await runnerHistory(account, appId, { action: "list" })),
+            ...backups(),
+          ].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+        : backups(),
     async saveBackup(_, value) {
+      if (shared) {
+        await runnerHistory(account, appId, { action: "save", command: value })
+        return
+      }
       const rows = backups()
       if (!value.trim() || rows[0]?.command === value) return
       localStorage.setItem(
@@ -209,23 +267,29 @@ export async function openCore(
       )
     },
     async deleteBackup(_, backupId) {
+      if (shared && backupId.endsWith(".txt")) {
+        await runnerHistory(account, appId, { action: "delete", id: backupId })
+        return
+      }
       localStorage.setItem(
         backupKey,
         JSON.stringify(backups().filter((row) => row.id !== backupId)),
       )
     },
     async deleteAllBackups() {
+      if (shared) await runnerHistory(account, appId, { action: "deleteAll" })
       localStorage.removeItem(backupKey)
     },
   }
   const core = createLaunchOptionsCore({ store, platform })
   await core.settings.load()
-  function managedCommand(settings: Settings) {
-    return core.preferences.state.autoManageByScope.steam &&
+  function automatic(settings: Settings): boolean {
+    return (
+      !!core.preferences.state.autoManageByScope.steam &&
       !settings.profiles[id]?.disableAutoManageLaunchOptions
-      ? steamCommand(settings, id)
-      : undefined
+    )
   }
+  let wasDisabled = !automatic(data)
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
   let disposed = false
@@ -257,9 +321,34 @@ export async function openCore(
           await core.settings.saveBackup(id, lastOriginal)
         lastOriginal = original
         if (disposed || job !== revision) return
-        const command = managedCommand(data)
-        if (command !== undefined) await store.writeAppCommand(id, command)
-        else localStorage.setItem(appliedKey, current)
+        if (automatic(data)) {
+          // Revert clears the profile's Original after restoring it in Steam.
+          // Re-enabling management must capture that field again before Apply.
+          if (
+            wasDisabled &&
+            shared &&
+            current &&
+            !original &&
+            shared.status(current) === "unmanaged" &&
+            localStorage.getItem(appliedKey) !== current
+          ) {
+            const restored = current
+            await core.settings.update((draft) => {
+              const profile = (draft.profiles[id] ??= profileFactory())
+              profile.originalLaunchOptions = restored
+            })
+            return
+          }
+          wasDisabled = false
+          if (shared && !prepared) await serialize(() => saveShared(data))
+          if (disposed || job !== revision || !automatic(data)) return
+          if (!shared) await store.writeAppCommand(id, steamCommand(data, id))
+          else if (shared.status(current) === "unmanaged")
+            await store.writeAppCommand(id, shared.command)
+        } else {
+          wasDisabled = true
+          if (!shared) localStorage.setItem(appliedKey, current)
+        }
         failure = undefined
         events.synced()
       })
@@ -273,6 +362,14 @@ export async function openCore(
       })
     return pending
   }
+  const stopErrors = core.settings.saveError.subscribe(({ currentVal }) => {
+    if (currentVal)
+      events.notify({
+        tone: "error",
+        title: "Could not save launch options",
+        body: currentVal.message,
+      })
+  })
   const stop = core.preferences.subscribe(({ prevVal, currentVal }) => {
     if (prevVal.autoManageByScope.steam !== currentVal.autoManageByScope.steam)
       schedule()
@@ -281,7 +378,10 @@ export async function openCore(
     ...core,
     appId: id,
     // Preview the live draft without changing the authoritative Steam snapshot.
-    previewCommand: () => managedCommand(core.settings.store.state) ?? current,
+    previewCommand: () =>
+      automatic(core.settings.store.state)
+        ? steamCommand(core.settings.store.state, id)
+        : current,
     onNotify: events.notify,
     async flush() {
       // A newer change can arrive while a native write is being verified.
@@ -303,6 +403,7 @@ export async function openCore(
       disposed = true
       clearTimeout(timer)
       stop()
+      stopErrors()
       core.settings.dispose()
     },
   }

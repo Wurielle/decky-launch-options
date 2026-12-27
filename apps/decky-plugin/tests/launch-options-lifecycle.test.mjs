@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
+import * as dloCommand from "launch-options-core/dlo-command"
 import { beforeEach, test } from "node:test"
 import ts from "typescript"
 import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
@@ -114,10 +115,13 @@ function mount({
     },
   })
   const utilityExports = {}
-  vm.runInContext(
-    `(function(exports){${utilitySource}\n})`,
-    context,
-  )(utilityExports)
+  vm.runInContext(`(function(exports, require){${utilitySource}\n})`, context)(
+    utilityExports,
+    (name) => {
+      assert.equal(name, "launch-options-core/dlo-command")
+      return dloCommand
+    },
+  )
   const storeAdapter = new utilityExports.SteamDeckyStoreAdapter({
     isLauncherReady: () =>
       typeof shellReady === "function" ? shellReady() : shellReady,

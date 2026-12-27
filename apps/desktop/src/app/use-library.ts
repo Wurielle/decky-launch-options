@@ -1,3 +1,4 @@
+import { readRunner, type RunnerSnapshot } from "./runner"
 import { useEffect, useRef, useState } from "react"
 import { openCore, type DesktopCore } from "./desktop-core"
 import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
@@ -66,6 +67,11 @@ export function useLibrary() {
         ? await readOptions(appId, activeUser)
         : app.launchOptions
       if (id !== request.current) return
+      const runner = snapshot.usesRunner ? await readRunner() : undefined
+      if (id !== request.current) return
+      const updateRunner = (runner: RunnerSnapshot) =>
+        setLibrary((prev) => prev && { ...prev, runner })
+      if (runner) updateRunner(runner)
       update(appId, current)
       const core = await openCore(
         activeUser,
@@ -73,6 +79,7 @@ export function useLibrary() {
         current,
         canWrite && !!activeUser,
         {
+          updateRunner,
           updated: (value) => update(appId, value),
           synced: () => setNotice(undefined),
           notify: ({ tone, title, body }: Notification) => {
@@ -80,6 +87,7 @@ export function useLibrary() {
               setNotice([title, body].filter(Boolean).join(". "))
           },
         },
+        runner,
       )
       if (id !== request.current) {
         core.dispose()

@@ -1,3 +1,4 @@
+import { readRunner, type RunnerSnapshot } from "./runner"
 import { convertFileSrc, invoke } from "@tauri-apps/api/core"
 
 export interface InstalledGame {
@@ -12,6 +13,8 @@ export interface InstalledGame {
 }
 
 export interface LibrarySnapshot {
+  usesRunner?: boolean
+  runner?: RunnerSnapshot
   steamPath: string
   activeUser: number
   ipcConnected: boolean
@@ -26,7 +29,11 @@ interface SaveResult {
   message: string
 }
 
-export const getLibrary = () => invoke<LibrarySnapshot>("get_library")
+export async function getLibrary() {
+  const library = await invoke<LibrarySnapshot>("get_library")
+  if (library.usesRunner) library.runner = await readRunner()
+  return library
+}
 
 export const artworkUrl = (appId: number) =>
   convertFileSrc(String(appId), "artwork")
@@ -44,10 +51,12 @@ export const saveOptions = (
   activeUser: number,
   launchOptions: string,
   expectedValue: string,
+  expectedSettings?: string | null,
 ) =>
   invoke<SaveResult>("save_launch_options", {
     appId,
     activeUser,
     launchOptions,
     expectedValue,
+    expectedSettings,
   })

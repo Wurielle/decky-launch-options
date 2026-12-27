@@ -205,6 +205,31 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
+test("offers only Last played and Name in the library grid and Steam list", async () => {
+  start()
+  await screen.findByText("Skylight")
+  const sortBy = async (label: string) => {
+    fireEvent.click(screen.getByRole("combobox", { name: "Sort apps" }))
+    const menu = within(await openListbox())
+    expect(
+      menu
+        .getAllByRole("option", { hidden: true })
+        .map((item) => item.textContent),
+    ).toEqual(["Last played", "Name"])
+    fireEvent.click(menu.getByText(label))
+    await waitFor(() =>
+      expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
+    )
+  }
+  await sortBy("Name")
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  fireEvent.click(screen.getByRole("button", { name: /^Steam / }))
+  fireEvent.click(button("List view"))
+  expect(screen.getByRole("heading", { name: "Steam apps" })).toBeTruthy()
+  await sortBy("Last played")
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
+})
+
 test("counts inherited options on untouched cards and updates every app after a global edit and refresh", async () => {
   const key = "dlo.desktop.steam.1234"
   const mode = { name: "Mode", valueId: "mode", group: "Graphics" }
@@ -320,6 +345,10 @@ test("applies all themes immediately and restores Jade by its stable ID without 
     "Black & Orange",
     "Jade",
   ]
+  expect(getComputedStyle(select).fontFamily).toContain("Inter Variable")
+  expect(desktopSystem.getRecipe("button").base.fontFamily).toContain(
+    "Inter Variable",
+  )
   expect(select.textContent).toBe(names[0])
   fireEvent.click(select)
   const list = await openListbox()
@@ -397,14 +426,44 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
   }
 })
 
-test("shows Steam status and can include redistributables in the library", async () => {
+test("shows a compact app hint on keyboard focus and dismisses it without navigating", async () => {
+  start()
+  const card = await screen.findByRole("button", {
+    name: "Edit launch options for Skylight",
+  })
+  expect(card.hasAttribute("title")).toBe(false)
+  fireEvent.keyDown(document, { key: "Tab" })
+  act(() => card.focus())
+  const tip = await screen.findByRole("tooltip")
+  expect(tip.textContent).toBe("Skylight · App ID 100")
+  expect(card.getAttribute("aria-describedby")).toBe(tip.id)
+  expect(getComputedStyle(tip).lineHeight).toBe("18px")
+  fireEvent.keyDown(card, { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+  expect(document.activeElement).toBe(card)
+})
+
+test("applies Settings immediately and keeps them after closing with Escape or the close icon", async () => {
   start()
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
-  await screen.findByText("Steam is closed.")
-  fireEvent.click(screen.getByText("Show redistributables"))
-  fireEvent.click(button("Done"))
+  const settings = within(await screen.findByRole("dialog"))
+  expect(settings.queryByText("Steam")).toBeNull()
+  expect(settings.queryByText(library.ipcStatus)).toBeNull()
+  expect(settings.queryByText(library.steamPath)).toBeNull()
+  expect(settings.queryByRole("button", { name: "Done" })).toBeNull()
+  fireEvent.click(settings.getByText("Show redistributables"))
   await screen.findByText("Runtime")
+  fireEvent.keyDown(button("Close settings"), { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Settings"))
+  expect(
+    (await screen.findByLabelText<HTMLInputElement>("Show redistributables"))
+      .checked,
+  ).toBe(true)
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(screen.getByText("Runtime")).toBeTruthy()
 })
 
 test("runs only the chosen app and reports a failed Steam handoff", async () => {
@@ -662,14 +721,19 @@ test("uses the current value and account without exposing a badge or manual save
   )
 })
 
+const groupButton = (name: string) =>
+  screen
+    .getByText(name, { selector: "button[aria-pressed] > span" })
+    .closest("button")!
+
 const groupCount = (name: string) =>
-  screen.getByTitle(name).lastElementChild?.textContent
+  groupButton(name).lastElementChild?.textContent
 
 test("places Active above Local but opens each app on Local", async () => {
   const api = start()
   await openEditor()
-  const active = screen.getByTitle("Active")
-  const local = screen.getByTitle("Local")
+  const active = groupButton("Active")
+  const local = groupButton("Local")
   expect(active.parentElement?.nextElementSibling).toBe(local.parentElement)
   expect(active.getAttribute("aria-pressed")).toBe("false")
   expect(local.getAttribute("aria-pressed")).toBe("true")
@@ -680,7 +744,7 @@ test("places Active above Local but opens each app on Local", async () => {
   fireEvent.click(button("Back to apps"))
   await screen.findByText("All apps")
   await openEditor()
-  expect(screen.getByTitle("Local").getAttribute("aria-pressed")).toBe("true")
+  expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -776,7 +840,9 @@ test("distinguishes an empty Active view from a named Active group and keeps new
     }),
   )
   await waitForOptions("")
-  const [active, named] = screen.getAllByTitle("Active")
+  const [active, named] = screen
+    .getAllByText("Active", { selector: "button[aria-pressed] > span" })
+    .map((label) => label.closest("button")!)
   expect(
     named.parentElement?.contains(button("Group actions for Active")),
   ).toBe(true)
@@ -1017,7 +1083,7 @@ test("opens only the clicked picker from named and cross-group rows", async () =
       expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
     )
   }
-  fireEvent.click(screen.getByTitle("Local"))
+  fireEvent.click(groupButton("Local"))
   await waitForOptions("-current")
   searchOptions("Video")
   const searchPicker = section("Local").getByRole("combobox")
@@ -1097,14 +1163,14 @@ test("updates the editor while a previous Steam write is still being verified", 
   expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
   expect(log.checked).toBe(true)
   expect(log.closest("[data-checked]")).toBeTruthy()
-  expect(screen.getByTitle("Local").textContent).toBe("Local2")
+  expect(groupButton("Local").textContent).toBe("Local2")
   expect(screen.getAllByRole("listitem")[0].contains(log)).toBe(true)
   expect(document.activeElement).toBe(log)
   fireEvent.click(log)
   await waitFor(() => expect(preview.value).toBe("-current"))
   expect(log.checked).toBe(false)
   expect(log.closest("[data-checked]")).toBeNull()
-  expect(screen.getByTitle("Local").textContent).toBe("Local1")
+  expect(groupButton("Local").textContent).toBe("Local1")
   expect(screen.getAllByRole("listitem")[1].contains(log)).toBe(true)
   expect(api.save_launch_options).toHaveBeenCalledTimes(1)
   release()
@@ -1157,7 +1223,7 @@ test("uses the core for toggles and selections and only reveals commands via Set
   expect(screen.queryByText(/-novid|-high|-intro/)).toBeNull()
   fireEvent.click(screen.getByText("Settings"))
   fireEvent.click(await screen.findByText("Show commands"))
-  fireEvent.click(button("Done"))
+  fireEvent.click(button("Close settings"))
   await screen.findByText("ON: -novid")
   expect(screen.getByText("OFF: -intro")).toBeTruthy()
   expect(screen.getByText("ON: -high")).toBeTruthy()
@@ -1175,6 +1241,7 @@ test("creates grouped options through the shared editor and confirms removal", a
   const modal = within(await screen.findByRole("dialog"))
   const type = async (label: string, value: string) => {
     const input = modal.getByLabelText<HTMLInputElement>(label)
+    act(() => input.focus())
     fireEvent.change(input, { target: { value } })
     await waitFor(() => expect(input.value).toBe(value))
   }
@@ -1199,6 +1266,8 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   await openEditor()
   fireEvent.click(button("Advanced"))
   fireEvent.click(await screen.findByText(/Disable "Auto-manage/))
+  const advanced = button("Backups actions").parentElement!.parentElement!
+  expect(getComputedStyle(advanced).gap).toBe("var(--chakra-spacing-2)")
   await screen.findByRole("button", { name: "Revert" })
   fireEvent.click(screen.getByText("Local"))
   await screen.findByText(/is disabled for this app/)
@@ -1286,7 +1355,7 @@ test("uses the plugin hierarchy and active-first sorting, including hidden comma
     screen.getByRole("combobox", { name: "Sort launch options" }),
     "Local - Alphabetical",
   )
-  fireEvent.click(button("Done"))
+  fireEvent.click(button("Close settings"))
   await waitFor(() => expect(names()).toEqual(["Alpha", "Tools", "Tools FPS"]))
 })
 
@@ -1611,6 +1680,333 @@ async function openGroupedEditor(snapshot = library) {
   start(snapshot)
   await openEditor()
 }
+
+async function expandAdvanced(form: ReturnType<typeof within>) {
+  const trigger = form.getByRole("button", { name: "Advanced" })
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  expect(
+    trigger.querySelector(".lucide-chevron-down[aria-hidden=true]"),
+  ).toBeTruthy()
+  fireEvent.click(trigger)
+  await waitFor(() =>
+    expect(trigger.getAttribute("aria-expanded")).toBe("true"),
+  )
+  expect(
+    trigger.querySelector(".lucide-chevron-up[aria-hidden=true]"),
+  ).toBeTruthy()
+}
+
+async function openDropdownEditor(fallbackValue = false) {
+  const renderer = { name: "Renderer", valueId: "driver" }
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      // With no explicit state the core selects the first sibling even
+      // without a fallback. An explicit opt-out leaves the picker unset.
+      profiles: fallbackValue
+        ? {}
+        : {
+            100: { originalLaunchOptions: "-current", state: { auto: false } },
+          },
+      launchOptions: [
+        { ...renderer, id: "auto", valueName: "Automatic" },
+        {
+          ...renderer,
+          id: "vk",
+          valueName: "Vulkan",
+          on: "-vulkan",
+          fallbackValue,
+        },
+        { ...renderer, id: "gl", valueName: "OpenGL", on: "-opengl" },
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  const picker = screen.getByLabelText("Renderer")
+  expect(picker.textContent).toBe(fallbackValue ? "Vulkan" : "None")
+  fireEvent.click(button("Renderer actions"))
+  fireEvent.click(await screen.findByText("Edit"))
+  const parent = within(
+    await screen.findByRole("dialog", { name: "Edit launch option" }),
+  )
+  const list = parent.getByRole("list", { name: "Dropdown values" })
+  const values = () =>
+    within(list)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelector("p")!.textContent)
+  const actions = async (label: string, action: string) => {
+    fireEvent.click(parent.getByLabelText(label + " value actions"))
+    const menu = within(await screen.findByRole("menu", { hidden: true }))
+    fireEvent.click(menu.getByText(action))
+    await waitFor(() =>
+      expect(screen.queryByRole("menu", { hidden: true })).toBeNull(),
+    )
+  }
+  return { picker, parent, values, actions }
+}
+
+test("edits a non-selected dropdown value independently and returns to the common fields", async () => {
+  const { picker, parent, values, actions } = await openDropdownEditor(true)
+  expect(values()).toEqual(["OpenGL", "Vulkan", "Automatic"])
+  expect(parent.queryByLabelText("On command")).toBeNull()
+  expect(parent.getByText("None")).toBeTruthy()
+  expect(parent.getByText("Default").closest("li")?.textContent).toContain(
+    "Vulkan",
+  )
+  await actions("OpenGL", "Edit")
+  const child = within(
+    await screen.findByRole("dialog", { name: "Edit dropdown value" }),
+  )
+  const command = child.getByLabelText<HTMLInputElement>("On command")
+  expect(command.value).toBe("-opengl")
+  fireEvent.change(command, { target: { value: "-gl" } })
+  await expandAdvanced(child)
+  const value = child.getByLabelText<HTMLInputElement>("Value Name")
+  expect(value.value).toBe("OpenGL")
+  fireEvent.change(value, { target: { value: "Legacy" } })
+  await waitFor(() => expect(value.value).toBe("Legacy"))
+  fireEvent.keyDown(value, { key: "Escape" })
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1))
+  expect(parent.getByText("-gl")).toBeTruthy()
+  expect(values()).toEqual(["Legacy", "Vulkan", "Automatic"])
+  expect(picker.textContent).toBe("Vulkan")
+  fireEvent.change(parent.getByLabelText("Name"), {
+    target: { value: "Backend" },
+  })
+  await waitFor(() =>
+    expect(parent.getByLabelText<HTMLInputElement>("Name").value).toBe(
+      "Backend",
+    ),
+  )
+  fireEvent.click(parent.getByText("Done"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(screen.getByLabelText("Backend").textContent).toBe("Vulkan")
+  const settings = JSON.parse(localStorage.getItem("dlo.desktop.steam.1234")!)
+  expect(settings.launchOptions).toMatchObject([
+    { id: "auto", name: "Backend", valueName: "Automatic", on: "" },
+    {
+      id: "vk",
+      name: "Backend",
+      valueName: "Vulkan",
+      on: "-vulkan",
+      fallbackValue: true,
+    },
+    {
+      id: "gl",
+      name: "Backend",
+      valueName: "Legacy",
+      on: "-gl",
+      fallbackValue: false,
+    },
+  ])
+})
+
+test("manages unset dropdown values with bounded moves, fallback, duplication and confirmed removal", async () => {
+  const { parent, values, actions } = await openDropdownEditor()
+  const up = parent.getByLabelText<HTMLButtonElement>("Move Vulkan up")
+  const down = parent.getByLabelText<HTMLButtonElement>("Move Vulkan down")
+  expect(
+    parent.getByLabelText<HTMLButtonElement>("Move OpenGL up").disabled,
+  ).toBe(true)
+  expect(
+    parent.getByLabelText<HTMLButtonElement>("Move Automatic down").disabled,
+  ).toBe(true)
+  fireEvent.click(down)
+  await waitFor(() =>
+    expect(values()).toEqual(["OpenGL", "Automatic", "Vulkan"]),
+  )
+  expect(down.disabled).toBe(true)
+  expect(document.activeElement).toBe(up)
+  const fallback = (name: string) =>
+    parent.getByLabelText<HTMLInputElement>(`Set ${name} as fallback value`)
+  expect(parent.queryByText("Default")).toBeNull()
+  fireEvent.click(fallback("Vulkan"))
+  await waitFor(() => expect(fallback("Vulkan").checked).toBe(true))
+  fireEvent.click(fallback("OpenGL"))
+  await waitFor(() => expect(fallback("Vulkan").checked).toBe(false))
+  expect(fallback("OpenGL").checked).toBe(true)
+  await actions("OpenGL", "Duplicate")
+  await waitFor(() =>
+    expect(values()).toEqual([
+      "OpenGL",
+      "Automatic",
+      "Vulkan",
+      "OpenGL (Copy)",
+    ]),
+  )
+  expect(fallback("OpenGL (Copy)").checked).toBe(false)
+  await actions("OpenGL (Copy)", "Remove")
+  expect(
+    await screen.findByText(/"OpenGL \(Copy\)" dropdown value/),
+  ).toBeTruthy()
+  fireEvent.click(button("Cancel"))
+  await waitFor(() => expect(screen.queryByText("Cancel")).toBeNull())
+  expect(values()).toHaveLength(4)
+  await actions("OpenGL (Copy)", "Remove")
+  fireEvent.click(await screen.findByText("Confirm"))
+  await waitFor(() =>
+    expect(values()).toEqual(["OpenGL", "Automatic", "Vulkan"]),
+  )
+  fireEvent.click(parent.getByText("Remove launch options"))
+  expect(
+    await screen.findByText("Do you want to remove 3 launch options?"),
+  ).toBeTruthy()
+  fireEvent.click(button("Cancel"))
+  await waitFor(() => expect(screen.queryByText("Cancel")).toBeNull())
+  expect(values()).toHaveLength(3)
+})
+
+test("suggests raw Value IDs and supports custom IDs and clearing in Add and Edit", async () => {
+  vi.stubGlobal("CSS", { escape: (value: string) => value })
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({
+          name: "Video",
+          valueId: "Video-ID",
+          valueName: "High",
+        }),
+        launchOptionFactory({ name: "Audio", valueId: "audio" }),
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  fireEvent.click(button("Add launch option"))
+  const add = within(await screen.findByRole("dialog"))
+  fireEvent.change(add.getByLabelText("Name"), { target: { value: "Extra" } })
+  await expandAdvanced(add)
+  const id = await add.findByRole<HTMLInputElement>("combobox", {
+    name: "Value ID",
+  })
+  const fallback = add.getByLabelText<HTMLInputElement>("Set as fallback value")
+  expect(fallback.disabled).toBe(true)
+  act(() => id.focus())
+  fireEvent.change(id, { target: { value: "vid" } })
+  const list = await openListbox()
+  expect(within(list).getByText("Video-ID")).toBeTruthy()
+  expect(within(list).queryByText("audio")).toBeNull()
+  fireEvent.keyDown(id, { key: "ArrowDown" })
+  await waitFor(() =>
+    expect(id.getAttribute("aria-activedescendant")).toBeTruthy(),
+  )
+  fireEvent.keyDown(id, { key: "Enter" })
+  await waitFor(() => expect(id.value).toBe("Video-ID"))
+  expect(fallback.disabled).toBe(false)
+  fireEvent.click(add.getByLabelText("Clear value ID"))
+  await waitFor(() => expect(id.value).toBe(""))
+  expect(fallback.disabled).toBe(true)
+  fireEvent.change(id, { target: { value: "Raw.ID-42" } })
+  await waitFor(() => expect(id.value).toBe("Raw.ID-42"))
+  fireEvent.blur(id)
+  fireEvent.click(add.getByText("Add launch option", { selector: "button" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Extra actions"))
+  fireEvent.click(await screen.findByText("Edit"))
+  const edit = within(await screen.findByRole("dialog"))
+  await expandAdvanced(edit)
+  const saved = await edit.findByRole<HTMLInputElement>("combobox", {
+    name: "Value ID",
+  })
+  expect(saved.value).toBe("Raw.ID-42")
+  fireEvent.click(edit.getByLabelText("Show value IDs"))
+  const options = await openListbox()
+  fireEvent.click(within(options).getByText("audio"))
+  await waitFor(() => expect(saved.value).toBe("audio"))
+  fireEvent.click(edit.getByLabelText("Clear value ID"))
+  await waitFor(() => expect(saved.value).toBe(""))
+})
+
+test("filters and chooses a group, then preserves the saved group and signed priority across edits", async () => {
+  // jsdom omits CSS.escape, used by Chakra to locate the highlighted option.
+  vi.stubGlobal("CSS", { escape: (value: string) => value })
+  await openGroupedEditor()
+  fireEvent.click(button("Add launch option"))
+  const form = within(await screen.findByRole("dialog"))
+  fireEvent.change(form.getByLabelText("Name"), { target: { value: "Extra" } })
+  fireEvent.click(form.getByText("Advanced"))
+  const group = await form.findByRole<HTMLInputElement>("combobox", {
+    name: "Group",
+  })
+  act(() => group.focus())
+  fireEvent.change(group, { target: { value: "rap" } })
+  const list = await openListbox()
+  expect(within(list).queryByText("local")).toBeNull()
+  fireEvent.keyDown(group, { key: "ArrowDown" })
+  await waitFor(() =>
+    expect(group.getAttribute("aria-activedescendant")).toBeTruthy(),
+  )
+  fireEvent.keyDown(group, { key: "Enter" })
+  await waitFor(() => expect(group.value).toBe("Graphics"))
+
+  const priority = form.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Priority",
+  })
+  expect(priority.value).toBe("")
+  expect(priority.step).toBe("any")
+  expect(priority.min).toBe("")
+  expect(priority.max).toBe("")
+  const decrease = form.getByLabelText<HTMLButtonElement>("Decrease priority")
+  const increase = form.getByLabelText<HTMLButtonElement>("Increase priority")
+  expect(decrease.type).toBe("button")
+  expect(increase.type).toBe("button")
+  fireEvent.click(decrease)
+  await waitFor(() => expect(priority.value).toBe("-1"))
+  fireEvent.input(priority, { target: { value: "-0.9" } })
+  await waitFor(() => expect(priority.value).toBe("-0.9"))
+  fireEvent.click(increase)
+  await waitFor(() => expect(priority.value).toBe("0.1"))
+  fireEvent.keyDown(priority, { key: "ArrowDown" })
+  await waitFor(() => expect(priority.value).toBe("-0.9"))
+  fireEvent.keyDown(priority, { key: "ArrowUp" })
+  await waitFor(() => expect(priority.value).toBe("0.1"))
+  const submit = form.getByRole<HTMLButtonElement>("button", {
+    name: "Add launch option",
+  })
+  // jsdom sanitizes incomplete numbers without modelling the badInput flag.
+  const bad = vi
+    .spyOn(priority.validity, "badInput", "get")
+    .mockReturnValue(true)
+  fireEvent.input(priority)
+  expect(form.getByRole("alert")).toBeTruthy()
+  expect(submit.disabled).toBe(true)
+  expect(decrease.disabled).toBe(true)
+  expect(increase.disabled).toBe(true)
+  bad.mockRestore()
+  fireEvent.input(priority, { target: { value: "-2.5" } })
+  await waitFor(() => expect(submit.disabled).toBe(false))
+  fireEvent.click(submit)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await selectGroup("Graphics")
+  fireEvent.click(button("Extra actions"))
+  fireEvent.click(await screen.findByText("Edit"))
+  const edit = within(await screen.findByRole("dialog"))
+  fireEvent.click(edit.getByText("Advanced"))
+  const saved = await edit.findByRole<HTMLInputElement>("spinbutton", {
+    name: "Priority",
+  })
+  expect(saved.value).toBe("-2.5")
+  fireEvent.click(edit.getByLabelText("Increase priority"))
+  await waitFor(() => expect(saved.value).toBe("-1.5"))
+  fireEvent.click(edit.getByLabelText("Decrease priority"))
+  await waitFor(() => expect(saved.value).toBe("-2.5"))
+  const input = edit.getByRole<HTMLInputElement>("combobox", { name: "Group" })
+  expect(input.value).toBe("Graphics")
+  fireEvent.click(edit.getByLabelText("Clear group"))
+  await waitFor(() => expect(input.value).toBe(""))
+  fireEvent.input(saved, { target: { value: "7" } })
+  const stored = () =>
+    JSON.parse(
+      localStorage.getItem("dlo.desktop.steam.1234")!,
+    ).launchOptions.find((item: { name: string }) => item.name === "Extra")
+  await waitFor(() =>
+    expect(stored()).toMatchObject({ group: "", priority: 7 }),
+  )
+  fireEvent.input(saved, { target: { value: "" } })
+  await waitFor(() => expect(stored().priority).toBe(0))
+})
 
 test("places group actions beside named tabs and edits the clicked group during search", async () => {
   await openGroupedEditor()

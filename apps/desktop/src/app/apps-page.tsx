@@ -35,18 +35,13 @@ import {
 } from "./desktop-core"
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
-import { themeOptions, useDesktopTheme } from "./theme"
+import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
 import { SearchField } from "./search-field"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
-import {
-  artworkUrl,
-  runApp,
-  type InstalledGame,
-  type LibrarySnapshot,
-} from "./steam"
+import { artworkUrl, runApp, type InstalledGame } from "./steam"
 import type { LibraryState } from "./use-library"
 
 const dots =
@@ -80,13 +75,11 @@ const navButton = {
 function LibrarySettings({
   theme,
   session,
-  library,
   showRedists,
   onChange,
 }: {
   theme: ReturnType<typeof useDesktopTheme>
   session?: DesktopCore
-  library: LibrarySnapshot | undefined
   showRedists: boolean
   onChange: (show: boolean) => void
 }) {
@@ -203,22 +196,18 @@ function LibrarySettings({
                     <Switch.Thumb />
                   </Switch.Control>
                 </Switch.Root>
-                {library && (
-                  <Stack gap="1" color="fg.muted" fontSize="sm">
-                    <Text color="fg" fontWeight="semibold">
-                      Steam
-                    </Text>
-                    <Text overflowWrap="anywhere">{library.steamPath}</Text>
-                    <Text>{library.ipcStatus}</Text>
-                  </Stack>
-                )}
               </Stack>
             </Dialog.Body>
-            <Dialog.Footer>
-              <Dialog.ActionTrigger asChild>
-                <Button>Done</Button>
-              </Dialog.ActionTrigger>
-            </Dialog.Footer>
+            <Dialog.CloseTrigger asChild>
+              <IconButton
+                aria-label="Close settings"
+                variant="ghost"
+                size="sm"
+                color="fg"
+              >
+                <X />
+              </IconButton>
+            </Dialog.CloseTrigger>
           </Dialog.Content>
         </Dialog.Positioner>
       </Portal>
@@ -256,7 +245,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
     () =>
       game || !library
         ? new Map<number, number>()
-        : optionCounts(library.activeUser, apps),
+        : optionCounts(library.activeUser, apps, library.runner),
     [library, apps, game],
   )
   const visible = useMemo(() => {
@@ -267,7 +256,6 @@ export function AppsPage({ state }: { state: LibraryState }) {
         String(app.appId).includes(term),
     )
     if (sort === "name") filtered.sort((a, b) => a.name.localeCompare(b.name))
-    if (sort === "size") filtered.sort((a, b) => b.sizeOnDisk - a.sizeOnDisk)
     return filtered
   }, [apps, query, sort])
   useEffect(() => {
@@ -323,13 +311,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
   }
 
   return (
-    <Flex
-      flex="1"
-      minH="0"
-      fontFamily="'Inter Variable', sans-serif"
-      color="fg"
-      bg="bg"
-    >
+    <Flex flex="1" minH="0" fontFamily={desktopFont} color="fg" bg="bg">
       <Flex
         as="aside"
         position="relative"
@@ -417,7 +399,6 @@ export function AppsPage({ state }: { state: LibraryState }) {
             key={game?.appId ?? "home"}
             theme={theme}
             session={state.session}
-            library={library}
             showRedists={showRedists}
             onChange={setShowRedists}
           />
@@ -536,7 +517,6 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 items={[
                   { value: "recent", label: "Last played" },
                   { value: "name", label: "Name" },
-                  { value: "size", label: "Size" },
                 ]}
               />
               <Flex role="group" aria-label="View" layerStyle="viewSelector">

@@ -3,6 +3,8 @@ mod artwork;
 mod linux_ipc;
 mod offline;
 mod platform;
+#[cfg(target_os = "linux")]
+mod runner;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod steam_ipc;
 mod steam_library;
@@ -45,14 +47,52 @@ async fn get_live_launch_options(app_id: u32, active_user: u32) -> Result<String
     with_steam(move |steam| steam.options(app_id, active_user)).await
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn read_runner() -> Result<runner::Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(|| runner::Library::current()?.snapshot())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn save_runner_settings(change: runner::Change) -> Result<(), String> {
+    with_steam(move |steam| steam.save_runner_settings(&runner::Library::current()?, &change)).await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn runner_history(
+    app_id: u32,
+    active_user: u32,
+    operation: runner::History,
+) -> Result<Vec<runner::Backup>, String> {
+    with_steam(move |steam| {
+        if !matches!(operation, runner::History::List) {
+            steam.options(app_id, active_user)?;
+        }
+        runner::Library::current()?.history(app_id, operation)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn save_launch_options(
     app_id: u32,
     active_user: u32,
     launch_options: String,
     expected_value: String,
+    expected_settings: Option<String>,
 ) -> Result<SaveResult, String> {
-    with_steam(move |steam| steam.save(app_id, active_user, &launch_options, &expected_value)).await
+    with_steam(move |steam| {
+        #[cfg(target_os = "linux")]
+        runner::Library::current()?.before_apply(expected_settings.as_deref(), &launch_options)?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = expected_settings;
+        steam.save(app_id, active_user, &launch_options, &expected_value)
+    })
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -70,6 +110,12 @@ pub fn run() {
             run_app,
             open_app_folder,
             get_live_launch_options,
+            #[cfg(target_os = "linux")]
+            read_runner,
+            #[cfg(target_os = "linux")]
+            save_runner_settings,
+            #[cfg(target_os = "linux")]
+            runner_history,
             save_launch_options
         ])
         .run(tauri::generate_context!())
