@@ -302,7 +302,7 @@ test("respects app overrides and reconciles external Steam commands without writ
   expect(localStorage.getItem(key)).toBe(saved)
 })
 
-test("applies all six themes from Settings immediately and restores the choice without Steam writes", async () => {
+test("applies all themes immediately and restores Jade by its stable ID without Steam writes", async () => {
   const api = start()
   await screen.findByText("Skylight")
   const root = document.documentElement
@@ -318,6 +318,7 @@ test("applies all six themes from Settings immediately and restores the choice w
     "Orchid & Aubergine",
     "Coral & Charcoal",
     "Black & Orange",
+    "Jade",
   ]
   expect(select.textContent).toBe(names[0])
   fireEvent.click(select)
@@ -331,8 +332,10 @@ test("applies all six themes from Settings immediately and restores the choice w
   await waitFor(() =>
     expect(select.getAttribute("aria-expanded")).toBe("false"),
   )
-  for (const value of names.slice(1)) {
-    await choose(select, value)
+  for (const label of names.slice(1)) {
+    await choose(select, label)
+    const value = label === "Jade" ? "jade" : label
+    expect(select.textContent).toBe(label)
     expect(root.dataset.desktopTheme).toBe(value)
     expect(localStorage.getItem("dlo.desktop.theme")).toBe(value)
   }
@@ -341,7 +344,18 @@ test("applies all six themes from Settings immediately and restores the choice w
   cleanup()
   start()
   await screen.findByText("Skylight")
-  expect(root.dataset.desktopTheme).toBe("Black & Orange")
+  expect(root.dataset.desktopTheme).toBe("jade")
+  fireEvent.click(button("Settings"))
+  expect(
+    (await screen.findByRole("combobox", { name: "Theme" })).textContent,
+  ).toBe("Jade")
+})
+
+test("keeps previously saved desktop theme names valid", async () => {
+  localStorage.setItem("dlo.desktop.theme", "Black & Orange")
+  start()
+  await screen.findByText("Skylight")
+  expect(document.documentElement.dataset.desktopTheme).toBe("Black & Orange")
   fireEvent.click(button("Settings"))
   expect(
     (await screen.findByRole("combobox", { name: "Theme" })).textContent,
@@ -1013,7 +1027,9 @@ test("opens only the clicked picker from named and cross-group rows", async () =
   expect(searchPicker.textContent).toBe("Low")
   fireEvent.click(searchPicker)
   fireEvent.click(button("Video mode actions"))
-  await screen.findByText("Edit")
+  const menu = await screen.findByRole("menu")
+  expect(getComputedStyle(menu).fontFamily).toContain("Inter Variable")
+  expect(within(menu).getByRole("menuitem", { name: "Edit" })).toBeTruthy()
   expect(screen.queryByRole("listbox", { hidden: true })).toBeNull()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
@@ -1411,6 +1427,29 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
   expect(inlinePreview().value).toBe("-live")
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("shows the find shortcut only on the empty main search and respects dialogs", async () => {
+  start()
+  await openEditor()
+  const search = screen.getByLabelText("Search launch options")
+  const groups = screen.getByLabelText("Search groups")
+  expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+f Meta+f")
+  expect(groups.hasAttribute("aria-keyshortcuts")).toBe(false)
+  expect(screen.getByText("Ctrl").parentElement?.textContent).toBe("Ctrl+F")
+  groups.focus()
+  fireEvent.keyDown(groups, { key: "f", ctrlKey: true })
+  expect(document.activeElement).toBe(search)
+  searchOptions("Original")
+  expect(screen.queryByText("Ctrl")).toBeNull()
+  searchOptions("")
+  expect(screen.getByText("Ctrl")).toBeTruthy()
+  fireEvent.click(button("Add launch option"))
+  const dialog = within(await screen.findByRole("dialog"))
+  const cancel = dialog.getByRole("button", { name: "Cancel" })
+  cancel.focus()
+  expect(fireEvent.keyDown(cancel, { key: "f", ctrlKey: true })).toBe(true)
+  expect(document.activeElement).toBe(cancel)
 })
 
 test("scrolls the full details surface with a capped options stack and an anchored command", async () => {

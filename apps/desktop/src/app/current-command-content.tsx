@@ -156,7 +156,7 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
           className={styles.mode}
           color="fg.muted"
           _hover={{ color: "fg" }}
-          _checked={{ bg: "bg.emphasized", color: "brand.solid" }}
+          _checked={{ bg: "bg.emphasized", color: "brand.emphasis" }}
         />
       </SegmentGroup.Root>
       {mode === "inline" ? (

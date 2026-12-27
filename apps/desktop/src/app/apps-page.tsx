@@ -10,9 +10,6 @@ import {
   Heading,
   HStack,
   IconButton,
-  Input,
-  InputGroup,
-  Kbd,
   Portal,
   Spinner,
   Stack,
@@ -24,7 +21,6 @@ import {
   LayoutGrid,
   List,
   RefreshCw,
-  Search,
   Settings,
   SquareTerminal,
   Terminal,
@@ -39,8 +35,9 @@ import {
 } from "./desktop-core"
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
-import { themeNames, useDesktopTheme } from "./theme"
+import { themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
+import { SearchField } from "./search-field"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
@@ -74,23 +71,10 @@ const navButton = {
   _hover: { bg: "bg.active" },
   _currentPage: {
     bg: "bg.emphasized",
-    color: "brand.solid",
+    color: "brand.emphasis",
     _icon: { color: "inherit" },
     fontWeight: "semibold",
   },
-} as const
-const field = {
-  bg: "bg.control",
-  borderColor: "border",
-  borderRadius: "4px",
-  fontSize: "sm",
-  h: "40px",
-}
-const searchKey = {
-  bg: "bg.indicator",
-  color: "fg",
-  fontFamily: "inherit",
-  px: "1.5",
 } as const
 
 function LibrarySettings({
@@ -148,10 +132,7 @@ function LibrarySettings({
                 <DesktopSelect
                   inSettings
                   label="Theme"
-                  items={themeNames.map((name) => ({
-                    value: name,
-                    label: name,
-                  }))}
+                  items={themeOptions}
                   value={theme.name}
                   onChange={(value) => save(() => theme.select(value))}
                 />
@@ -235,7 +216,7 @@ function LibrarySettings({
             </Dialog.Body>
             <Dialog.Footer>
               <Dialog.ActionTrigger asChild>
-                <Button size="sm">Done</Button>
+                <Button>Done</Button>
               </Dialog.ActionTrigger>
             </Dialog.Footer>
           </Dialog.Content>
@@ -514,8 +495,6 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 {visible.length}
               </Badge>
               <Button
-                size="sm"
-                h="9"
                 ms="auto"
                 rounded="4px"
                 ref={refreshButton}
@@ -526,56 +505,28 @@ export function AppsPage({ state }: { state: LibraryState }) {
               </Button>
             </HStack>
             <HStack gap="3" color="fg">
-              <InputGroup
-                flex="1"
-                minW="0"
-                startElement={<Search size={16} color="var(--dlo-muted)" />}
-                endElement={
-                  !query && (
-                    <HStack
-                      as="span"
-                      aria-hidden="true"
-                      hideBelow="lg"
-                      gap="1"
-                      color="fg.muted"
-                      fontSize="sm"
-                      pointerEvents="none"
-                    >
-                      <Kbd {...searchKey}>Ctrl</Kbd>
-                      <span>+</span>
-                      <Kbd {...searchKey}>F</Kbd>
-                    </HStack>
+              <SearchField
+                shortcut
+                label="Search apps by name or ID"
+                placeholder="Search apps"
+                rounded="4px"
+                spellCheck={false}
+                value={query}
+                update={setQuery}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    visible.length &&
+                    !disabled &&
+                    !e.nativeEvent.isComposing
                   )
-                }
-              >
-                <Input
-                  id="game-search"
-                  type="search"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Search apps by name or ID"
-                  aria-keyshortcuts="Control+f Meta+f"
-                  placeholder="Search apps"
-                  {...field}
-                  pe={!query ? { lg: "6rem" } : undefined}
-                  _placeholder={{ color: "fg.muted" }}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      visible.length &&
-                      !disabled &&
-                      !e.nativeEvent.isComposing
-                    )
-                      open(visible[0])
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault()
-                      results.current?.querySelector("button")?.focus()
-                    }
-                  }}
-                />
-              </InputGroup>
+                    open(visible[0])
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault()
+                    results.current?.querySelector("button")?.focus()
+                  }
+                }}
+              />
               <DesktopSelect
                 label="Sort apps"
                 icon={<ArrowDownWideNarrow size={16} />}
@@ -605,7 +556,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                     size="sm"
                     variant="ghost"
                     color="fg.muted"
-                    _pressed={{ bg: "bg.emphasized", color: "brand.solid" }}
+                    _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
                     _hover={{ bg: "bg.active" }}
                   >
                     <Icon />

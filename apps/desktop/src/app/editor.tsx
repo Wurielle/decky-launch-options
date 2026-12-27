@@ -7,7 +7,6 @@ import {
   HStack,
   IconButton,
   Input,
-  InputGroup,
   Menu,
   Portal,
   Stack,
@@ -32,7 +31,6 @@ import {
   Monitor,
   Play,
   Plus,
-  Search,
   SlidersHorizontal,
   Terminal,
 } from "lucide-react"
@@ -49,6 +47,7 @@ import {
 import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
 import { DesktopSelect } from "./desktop-select"
+import { SearchField } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import type { DesktopCore } from "./desktop-core"
 import { openAppFolder } from "./steam"
@@ -133,37 +132,6 @@ type EditorProps = {
   running: boolean
   onRun: () => void
   runError?: string
-}
-
-function SearchField({
-  label,
-  value,
-  update,
-  id,
-}: {
-  label: string
-  value: string
-  update: (value: string) => void
-  id?: string
-}) {
-  return (
-    <InputGroup
-      flex="1"
-      minW="0"
-      startElement={<Search size={16} color={muted} />}
-    >
-      <Input
-        {...field}
-        type="search"
-        autoComplete="off"
-        id={id}
-        placeholder={label}
-        aria-label={label}
-        value={value}
-        onChange={(event) => update(event.target.value)}
-      />
-    </InputGroup>
-  )
 }
 
 const pageInsets = {
@@ -280,7 +248,6 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       <Input
         {...field}
         aria-label="Original launch options"
-        size="sm"
         fontWeight="normal"
         fontFamily="mono"
         readOnly={disabled}
@@ -387,12 +354,13 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <>
                 <HStack gap="3">
                   <SearchField
-                    id="game-search"
+                    shortcut
                     label="Search launch options"
                     value={query}
                     update={setQuery}
                   />
                   <Button
+                    px={{ lgDown: "0" }}
                     disabled={disabled}
                     onClick={() => setEdit({})}
                     aria-label="Add launch option"
@@ -659,7 +627,6 @@ function AppPanel({
           ref={back}
           aria-label="Back to apps"
           title="Back to apps"
-          size="sm"
           variant="outline"
           disabled={locked}
           onClick={() => state.back()}
@@ -697,7 +664,6 @@ function AppPanel({
       <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
         <Button
           w="full"
-          size="sm"
           disabled={locked || running || !!state.libraryError}
           loading={running}
           title={"Run in Steam"}
@@ -707,7 +673,6 @@ function AppPanel({
         </Button>
         <Button
           w="full"
-          size="sm"
           variant="outline"
           disabled={locked || openingFolder || !!state.libraryError}
           loading={openingFolder}
@@ -746,7 +711,7 @@ function AppPanel({
             variant="ghost"
             color="fg"
             aria-pressed={advanced}
-            _pressed={{ bg: "bg.emphasized", color: "brand.solid" }}
+            _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
             onClick={() => api.selectTab("__advanced")}
           >
             <SlidersHorizontal color={advanced ? undefined : muted} />
@@ -784,7 +749,7 @@ const GroupRow = memo(function GroupRow({
       h="44px"
       rounded="sm"
       bg={selected ? "bg.emphasized" : undefined}
-      color={selected ? "brand.solid" : "fg"}
+      color={selected ? "brand.emphasis" : "fg"}
       _hover={{ bg: "bg.active" }}
     >
       <Button
@@ -837,7 +802,10 @@ function Actions({
   size?: "xs" | "sm"
 }) {
   return (
-    <Menu.Root onSelect={({ value }) => items[value]()}>
+    <Menu.Root
+      positioning={{ placement: "bottom-end" }}
+      onSelect={({ value }) => items[value]()}
+    >
       <Menu.Trigger asChild>
         <IconButton
           variant="ghost"
@@ -853,18 +821,21 @@ function Actions({
       </Menu.Trigger>
       <Portal>
         <Menu.Positioner>
-          <Menu.Content>
+          <Menu.Content fontFamily="'Inter Variable', sans-serif">
             {Object.keys(items).map((key) => (
               <Menu.Item
                 key={key}
                 value={key}
+                minH="8"
                 color={
                   key === "Remove" || key.startsWith("Delete")
                     ? "fg.error"
                     : undefined
                 }
               >
-                {key}
+                <Menu.ItemText textBox="trim-both cap alphabetic">
+                  {key}
+                </Menu.ItemText>
               </Menu.Item>
             ))}
           </Menu.Content>
@@ -949,7 +920,7 @@ function OptionRowView({
   const { command, isActive } = row
   const on = item.on.trim()
   const off = item.off.trim()
-  const active = "var(--dlo-accent)"
+  const active = "var(--dlo-emphasis)"
   return (
     <HStack
       {...card}
@@ -1076,7 +1047,6 @@ function Advanced({
           <Text>Current: {api.currentCommand || "(empty)"}</Text>
           <Text>Original: {api.originalLaunchOptions || "(empty)"}</Text>
           <Button
-            size="sm"
             alignSelf="end"
             disabled={disabled || !api.canManuallyChange}
             onClick={api.showRevert ? api.revert : api.reset}
@@ -1128,12 +1098,8 @@ function Backups({
             {row.command}
           </Text>
           <HStack>
-            <Button size="sm" onClick={() => api.restore(row.id)}>
-              Restore
-            </Button>
-            <Button size="sm" onClick={() => api.requestDelete(row.id)}>
-              Delete
-            </Button>
+            <Button onClick={() => api.restore(row.id)}>Restore</Button>
+            <Button onClick={() => api.requestDelete(row.id)}>Delete</Button>
           </HStack>
         </Stack>
       ))}

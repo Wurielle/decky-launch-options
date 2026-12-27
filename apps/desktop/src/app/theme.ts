@@ -130,13 +130,42 @@ const palettes = {
       reflection: "#000000",
     },
   },
+  jade: {
+    canvas: "#101A27",
+    panel: "#121F2F",
+    card: "#1A293B",
+    control: "#0D1928",
+    border: "#405A76",
+    text: "#F3F8FC",
+    muted: "#B2C5D8",
+    accent: "#219FFC",
+    "on-accent": "#071E33",
+    active: "#1C3B56",
+    selected: "#1C4262",
+    indicator: "#2A435C",
+    artwork: {
+      top: "#173654",
+      mid: "#14263A",
+      base: "#101B29",
+      bottom: "#0F1C2A",
+      backdrop: "#1B4972",
+      glow: "#1B3D5A",
+      header: "#121F2F",
+      reflection: "#09111C",
+    },
+  },
 }
 
-type ThemeName = keyof typeof palettes
-export const themeNames = Object.keys(palettes) as ThemeName[]
-const defaultTheme: ThemeName = "Black & White"
+type ThemeId = keyof typeof palettes
+// The original six labels are also their persisted IDs.
+const themeIds = Object.keys(palettes) as ThemeId[]
+export const themeOptions = themeIds.map((value) => ({
+  value,
+  label: value === "jade" ? "Jade" : value,
+}))
+const defaultTheme: ThemeId = "Black & White"
 const preference = "dlo.desktop.theme"
-const valid = (name: string | null): name is ThemeName =>
+const valid = (name: string | null): name is ThemeId =>
   name !== null && Object.prototype.hasOwnProperty.call(palettes, name)
 
 function initialTheme() {
@@ -167,10 +196,15 @@ export function useDesktopTheme() {
   return { name, select }
 }
 
-function variables(name: ThemeName) {
+function variables(name: ThemeId) {
   const { artwork, ...roles } = palettes[name]
   const { top, mid, base, header, reflection } = artwork
   const { canvas } = roles
+  // The original Steam-blue interface has a distinct main backdrop and sidebar.
+  const { bottom, backdrop, glow } =
+    "backdrop" in artwork
+      ? artwork
+      : { bottom: canvas, backdrop: top, glow: mid }
   // The neutral design has a denser scrim over its full-colour artwork.
   const neutral = name === "Black & White"
   const [a, b, c, d, e, f] = neutral
@@ -180,16 +214,20 @@ function variables(name: ThemeName) {
     ...Object.fromEntries(
       Object.entries(roles).map(([role, color]) => [`--dlo-${role}`, color]),
     ),
-    "--dlo-sidebar": `linear-gradient(${top}, ${mid} 17%, ${base} 47% 65%, ${canvas})`,
+    // Jade's button blue has insufficient text contrast on highlighted surfaces.
+    "--dlo-emphasis": name === "jade" ? roles.text : roles.accent,
+    "--dlo-sidebar": `linear-gradient(${top}, ${mid} 17%, ${base} 47% 65%, ${bottom})`,
     "--dlo-sidebar-fade": `linear-gradient(${base} 6%, ${base}ED 23%, ${base}B0 44%, ${base}${neutral ? "72" : "2A"} 69%, ${base}${neutral ? "98" : "73"} 76%, ${base}FB 86%, ${base})`,
-    "--dlo-backdrop": `radial-gradient(ellipse at 98% 105%, ${mid}, transparent 36%), linear-gradient(${top}, ${canvas} 46%)`,
+    "--dlo-backdrop": `radial-gradient(ellipse at 98% 105%, ${glow}, transparent 36%), linear-gradient(${backdrop}, ${canvas} 46%)`,
     "--dlo-backdrop-fade": `linear-gradient(${canvas}${a}, ${canvas}${b} 7%, ${canvas}${c} 18%, ${canvas}${d} 29%, ${canvas}${e} 48%, ${canvas}${f})`,
     "--dlo-header": `linear-gradient(90deg, ${header}, ${header}A6 35%, ${header}00), linear-gradient(${header}00 40%, ${header})`,
     "--dlo-reflection": `linear-gradient(${reflection}90, ${reflection}C7)`,
   }
 }
 
-const token = (role: keyof Omit<(typeof palettes)[ThemeName], "artwork">) => ({
+const token = (
+  role: keyof Omit<(typeof palettes)[ThemeId], "artwork"> | "emphasis",
+) => ({
   value: `var(--dlo-${role})`,
 })
 
@@ -199,7 +237,7 @@ export const desktopSystem = createSystem(
     globalCss: {
       html: { ...variables(defaultTheme), colorPalette: "brand" },
       ...Object.fromEntries(
-        themeNames
+        themeIds
           .filter((name) => name !== defaultTheme)
           .map((name) => [
             `html[data-desktop-theme="${name}"]`,
@@ -241,6 +279,7 @@ export const desktopSystem = createSystem(
           border: { DEFAULT: token("border"), emphasized: token("border") },
           brand: {
             solid: token("accent"),
+            emphasis: token("emphasis"),
             contrast: token("on-accent"),
             fg: token("text"),
             border: token("border"),

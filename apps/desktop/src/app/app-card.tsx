@@ -187,7 +187,7 @@ export function AppCard({
           rounded="6px"
           gap="1"
           borderWidth="1px"
-          color={configured ? "brand.solid" : "fg.muted"}
+          color={configured ? "brand.emphasis" : "fg.muted"}
           borderColor="border"
           bg="bg.indicator"
           backdropFilter="blur(6px)"
