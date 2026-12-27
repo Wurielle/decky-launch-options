@@ -33,6 +33,9 @@ export const artworkUrl = (appId: number) =>
 
 export const runApp = (appId: number) => invoke<void>("run_app", { appId })
 
+export const openAppFolder = (appId: number) =>
+  invoke<void>("open_app_folder", { appId })
+
 export const readOptions = (appId: number, activeUser: number) =>
   invoke<string>("get_live_launch_options", { appId, activeUser })
 

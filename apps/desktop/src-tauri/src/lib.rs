@@ -36,6 +36,11 @@ async fn run_app(app_id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_app_folder(app_id: u32) -> Result<(), String> {
+    with_steam(move |steam| platform::open_folder(&steam.app_folder(app_id)?)).await
+}
+
+#[tauri::command]
 async fn get_live_launch_options(app_id: u32, active_user: u32) -> Result<String, String> {
     with_steam(move |steam| steam.options(app_id, active_user)).await
 }
@@ -63,6 +68,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_library,
             run_app,
+            open_app_folder,
             get_live_launch_options,
             save_launch_options
         ])

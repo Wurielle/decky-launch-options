@@ -1,6 +1,4 @@
-#[cfg(target_os = "linux")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub enum State {
     Closed,
@@ -238,23 +236,52 @@ pub fn open_steam(uri: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn open_steam(uri: &str) -> Result<(), String> {
+    shell_open(uri.as_ref(), false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("xdg-open")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("Cannot open the file manager: {e}"))?;
+    if !status.success() {
+        return Err("The file manager could not open the app folder.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    // Explorer expects ordinary drive paths rather than verbatim paths.
+    shell_open(dunce::simplified(path).as_os_str(), true)
+}
+
+#[cfg(windows)]
+fn shell_open(target: &std::ffi::OsStr, explore: bool) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
     use std::ptr::null;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    let uri: Vec<u16> = uri.encode_utf16().chain([0]).collect();
-    // The OS dispatches the fixed Steam URI. Only the numeric app ID is variable.
+    let target: Vec<u16> = target.encode_wide().chain([0]).collect();
+    let verb = if explore {
+        windows_sys::w!("explore")
+    } else {
+        null()
+    };
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
-            null(),
-            uri.as_ptr(),
+            verb,
+            target.as_ptr(),
             null(),
             null(),
             SW_SHOWNORMAL,
         )
     };
     if result as isize <= 32 {
+        let name = if explore { "app folder" } else { "Steam" };
         return Err(format!(
-            "Cannot open Steam (shell error {}).",
+            "Cannot open {name} (shell error {}).",
             result as isize
         ));
     }
@@ -264,4 +291,9 @@ pub fn open_steam(uri: &str) -> Result<(), String> {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_steam(_: &str) -> Result<(), String> {
     Err("Steam support requires Linux or Windows.".into())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn open_folder(_: &Path) -> Result<(), String> {
+    Err("Opening app folders requires Linux or Windows.".into())
 }

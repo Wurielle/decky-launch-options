@@ -233,15 +233,40 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         Ok(())
     }
 
-    pub(crate) fn validate_app(&self, app: u32) -> Result<(), String> {
-        if library_folders(&self.root)
-            .iter()
-            .any(|lib| manifest(lib, app).is_some())
+    pub(crate) fn validate_app(&self, app: u32) -> Result<(PathBuf, InstalledGame), String> {
+        // Match the first valid manifest, just as the library snapshot does.
+        library_folders(&self.root)
+            .into_iter()
+            .find_map(|lib| manifest(&lib, app).map(|game| (lib, game)))
+            .ok_or_else(|| "Game is no longer installed. Refresh the library.".into())
+    }
+
+    pub(crate) fn app_folder(&self, app: u32) -> Result<PathBuf, String> {
+        let (library, game) = self.validate_app(app)?;
+        let name = game.install_dir;
+        // Steam supplies a directory name, never a path or a drive prefix.
+        if name.trim().is_empty()
+            || matches!(name.as_str(), "." | "..")
+            || name.contains(['/', '\\', ':'])
         {
-            Ok(())
-        } else {
-            Err("Game is no longer installed. Refresh the library.".into())
+            return Err("Invalid app folder in the Steam manifest.".into());
         }
+        let resolve = |path: &Path| {
+            path.canonicalize()
+                .map_err(|e| format!("Cannot locate app folder: {e}"))
+        };
+        let library = resolve(&library)?;
+        let common = resolve(&library.join("steamapps").join("common"))?;
+        // Check the resolved paths so symlinks and junctions cannot redirect
+        // the file manager outside the selected library.
+        if !common.starts_with(&library) || common == library {
+            return Err("Invalid Steam library folder.".into());
+        }
+        let folder = resolve(&common.join(name))?;
+        if folder.parent() != Some(&common) || !folder.is_dir() {
+            return Err("Invalid app folder. Check the installation in Steam.".into());
+        }
+        Ok(folder)
     }
 
     fn validate_user(&self, user: u32) -> Result<(), String> {

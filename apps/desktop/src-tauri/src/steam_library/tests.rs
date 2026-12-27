@@ -159,6 +159,87 @@ fn scans_both_library_formats_deduplicates_and_checks_ids() {
 }
 
 #[test]
+fn app_folder_uses_the_matching_manifest_and_library() {
+    let (_dir, steam) = fixture();
+    let primary = steam.root.join("steamapps/common/A");
+    fs::create_dir_all(&primary).unwrap();
+    let other = steam.root.join("Other Library");
+    let second = other.join("steamapps/common/ゲーム & Friends");
+    fs::create_dir_all(&second).unwrap();
+    for id in [7, 8] {
+        fs::write(
+            other.join(format!("steamapps/appmanifest_{id}.acf")),
+            format!(r#"AppState {{ appid {id} installdir "ゲーム & Friends" }}"#),
+        )
+        .unwrap();
+    }
+    let path = other.to_string_lossy().replace('\\', "\\\\");
+    for entry in [format!("\"{path}\""), format!("{{ path \"{path}\" }}")] {
+        fs::write(
+            steam.root.join("steamapps/libraryfolders.vdf"),
+            format!("LibraryFolders {{ 1 {entry} }}"),
+        )
+        .unwrap();
+        assert_eq!(
+            steam.app_folder(7).unwrap(),
+            primary.canonicalize().unwrap()
+        );
+        assert_eq!(steam.app_folder(8).unwrap(), second.canonicalize().unwrap());
+    }
+    fs::remove_file(other.join("steamapps/appmanifest_8.acf")).unwrap();
+    assert!(steam.app_folder(8).is_err());
+}
+
+#[test]
+fn app_folder_rejects_bad_ids_paths_missing_directories_and_files() {
+    let (_dir, steam) = fixture();
+    let common = steam.root.join("steamapps/common");
+    fs::create_dir_all(common.join("valid")).unwrap();
+    fs::write(common.join("file"), b"").unwrap();
+    assert!(steam.app_folder(0).is_err());
+    assert!(steam.app_folder(7).is_err()); // Registered, but A is missing.
+    let manifest = steam.root.join("steamapps/appmanifest_7.acf");
+    fs::write(&manifest, "AppState { appid 8 installdir valid }").unwrap();
+    assert!(steam.app_folder(7).is_err());
+    for name in [
+        "",
+        " ",
+        ".",
+        "..",
+        "file",
+        "../common/valid",
+        "./valid",
+        r"..\valid",
+        "/tmp",
+        "C:valid",
+    ] {
+        fs::write(
+            &manifest,
+            format!(r#"AppState {{ appid 7 installdir "{name}" }}"#),
+        )
+        .unwrap();
+        assert!(steam.app_folder(7).is_err(), "{name:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn app_folder_rejects_links_outside_the_library() {
+    use std::os::unix::fs::symlink;
+    let (_dir, steam) = fixture();
+    let outside = tempdir().unwrap();
+    let common = steam.root.join("steamapps/common");
+    fs::create_dir(&common).unwrap();
+    symlink(outside.path(), common.join("A")).unwrap();
+    assert!(steam.app_folder(7).is_err());
+
+    fs::rename(&common, common.with_file_name("original")).unwrap();
+    fs::create_dir(outside.path().join("A")).unwrap();
+    symlink(outside.path(), common).unwrap();
+    assert!(steam.app_folder(7).is_err());
+}
+
+#[test]
 fn round_trip_unicode_escaping_backup_and_clear_preserve_unrelated_bytes() {
     let (_dir, steam) = fixture();
     let path = steam.root.join(CONFIG);
