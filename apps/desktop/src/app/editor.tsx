@@ -3,7 +3,6 @@ import {
   Badge,
   Box,
   Button,
-  Flex,
   Heading,
   HStack,
   IconButton,
@@ -28,6 +27,7 @@ import {
   ChevronDown,
   ChevronUp,
   EllipsisVertical,
+  FolderOpen,
   Globe,
   Layers,
   Monitor,
@@ -37,10 +37,20 @@ import {
   SlidersHorizontal,
   Terminal,
 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
+import { CurrentCommandContent } from "./current-command-content"
 import type { DesktopCore } from "./desktop-core"
+import { openAppFolder } from "./steam"
 import type { LibraryState } from "./use-library"
 import styles from "./editor.module.css"
 
@@ -132,11 +142,16 @@ function SearchField({
   )
 }
 
+const pageInsets = {
+  "--page-x": { base: "0.75rem", lg: "1.25rem", xl: "1.5rem" },
+  "--page-y": { base: "0.75rem", md: "1.25rem" },
+}
+
 export function Editor(props: EditorProps) {
   const { session, notice, operation, back, reload } = props.state
   if (!session)
     return (
-      <HStack>
+      <HStack css={pageInsets} px="var(--page-x)" py="var(--page-y)">
         <Button onClick={() => back()}>
           <ArrowLeft />
           Back to apps
@@ -171,9 +186,49 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const { activeTab, pendingConfirmation: prompt } = api
   const group = api.groups.find((name) => api.groupTabId(name) === activeTab)
   const [query, setQuery] = useState("")
+  const [folderError, setFolderError] = useState<string>()
   const [edit, setEdit] = useState<{ id?: string }>()
-  const [rename, setRename] = useState<string>()
+  const editOption = useCallback((id: string) => setEdit({ id }), [])
+  const [rename, setRename] = useState<{ group: string; value: string }>()
+  const renameGroup = useCallback(
+    (name: string) => setRename({ group: name, value: name }),
+    [],
+  )
   const [expanded, setExpanded] = useState(commandExpanded)
+  const page = useRef<HTMLDivElement>(null)
+  const commandPanel = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const scroller = page.current
+    const panel = commandPanel.current
+    if (!scroller || !panel) return
+
+    // Remember the user's position before a resize changes the scroll range.
+    let atEnd = false
+    const trackEnd = () => {
+      atEnd =
+        scroller.scrollTop > 0 &&
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 1
+    }
+    const measure = () => {
+      scroller.style.setProperty(
+        "--command-height",
+        `${panel.getBoundingClientRect().height}px`,
+      )
+      if (atEnd)
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
+      else if (scroller.contains(document.activeElement))
+        document.activeElement?.scrollIntoView?.({ block: "nearest" })
+    }
+    scroller.addEventListener("scroll", trackEnd)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller, { box: "border-box" })
+    observer.observe(panel, { box: "border-box" })
+    return () => {
+      scroller.removeEventListener("scroll", trackEnd)
+      observer.disconnect()
+    }
+  }, [activeTab])
   function toggleCommand() {
     setExpanded(!expanded)
     try {
@@ -219,11 +274,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             <div className={styles.content}>
               <OptionRow
                 row={row}
+                catalog={settings.store.state.launchOptions}
                 showGroup={!!term}
                 showFullName={!!term && groupName !== undefined}
                 api={api}
                 disabled={disabled}
-                onEdit={(id) => setEdit({ id })}
+                onEdit={editOption}
               />
             </div>
             {children.length > 0 && renderTree(children)}
@@ -234,141 +290,174 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   }
   const error = state.notice || runError
   return (
-    <Flex
-      flex="1"
-      w="full"
-      maxW="1044px"
-      alignSelf="flex-start"
-      minH="0"
-      gap={{ base: "3", lg: "5" }}
-    >
-      <AppPanel {...props} api={api} />
-      <Stack flex="1" minW="0" gap="6">
-        {error && (
-          <Alert.Root status="error" role="alert">
-            <Alert.Description overflowWrap="anywhere">
-              {error}
-            </Alert.Description>
-            {state.notice && (
-              <Button size="xs" onClick={state.reload}>
-                Reload
-              </Button>
+    <>
+      <Box
+        flex="1"
+        minH="0"
+        className={styles.details}
+        css={{
+          ...pageInsets,
+          "--panel-width": { base: "218px", md: "255px", xl: "304px" },
+          "--panel-gap": { base: "0.75rem", lg: "1.25rem" },
+        }}
+      >
+        <AppPanel
+          {...props}
+          api={api}
+          disabled={disabled}
+          onFolderError={setFolderError}
+          onRenameGroup={renameGroup}
+        />
+        <Box
+          key={activeTab}
+          ref={page}
+          position="absolute"
+          inset="0"
+          px="inherit"
+          overflowY="auto"
+          className={styles.page}
+          data-command={activeTab === "__advanced" ? undefined : ""}
+          onFocus={(event) => {
+            if (event.target.matches(":focus-visible"))
+              event.target.scrollIntoView?.({ block: "nearest" })
+          }}
+        >
+          <Stack gap="6" maxW="720px" pb="var(--clearance, 0px)">
+            {folderError && (
+              <Alert.Root status="error" role="alert">
+                <Alert.Description overflowWrap="anywhere">
+                  {folderError}
+                </Alert.Description>
+                <Button size="xs" onClick={() => setFolderError(undefined)}>
+                  Dismiss
+                </Button>
+              </Alert.Root>
             )}
-          </Alert.Root>
-        )}
-        {!state.editable && (
-          <Alert.Root status="warning">
-            <Alert.Description>{state.library?.ipcStatus}</Alert.Description>
-          </Alert.Root>
-        )}
-        {activeTab === "__advanced" ? (
-          <Advanced api={api} session={session} disabled={disabled} />
-        ) : (
-          <>
-            <HStack gap="3">
-              <SearchField
-                id="game-search"
-                label="Search launch options"
-                value={query}
-                update={setQuery}
-              />
-              <Button
-                bg="#219ffc"
-                color="#071e33"
-                _hover={{ bg: "#53b6ff" }}
-                disabled={disabled}
-                onClick={() => setEdit({})}
-                aria-label="Add launch option"
-              >
-                <Plus />
-                <Box as="span" hideBelow="md">
-                  Add launch option
-                </Box>
-              </Button>
-              {group && (
-                <Actions
-                  label="Group actions"
-                  disabled={disabled}
-                  items={{
-                    Edit: () => setRename(group),
-                    Delete: () => api.requestDeleteGroup(group),
-                  }}
-                />
-              )}
-            </HStack>
-            <Stack key={activeTab} gap="2" flex="1" overflowY="auto" minH="0">
-              {api.showInactiveAutoManageWarning && (
-                <Alert.Root status="warning">
-                  <Alert.Description>
-                    {api.scopeLabel} is disabled for this app.
-                  </Alert.Description>
-                </Alert.Root>
-              )}
-              {sectionGroups ? (
-                <Stack gap="6" flexShrink="0">
-                  {api.groupSectionOrder.map((scope) => {
-                    // Each group owns its hierarchy, sort order and dropdown IDs.
-                    const trees = sectionGroups.flatMap((name) => {
-                      const items = name ? api.groupedItems[name] : ungrouped
-                      const nodes = optionTree(items[scope], matches)
-                      return nodes.length ? [renderTree(nodes, name)] : []
-                    })
-                    const original = scope === "local" && originalField
-                    if (!trees.length && !original) return null
-                    return (
-                      <Stack as="section" gap="2" key={scope}>
-                        <Heading size="sm">
-                          {scope === "local" ? "Local" : "Global"}
-                        </Heading>
-                        {original}
-                        {trees}
-                      </Stack>
-                    )
-                  })}
-                </Stack>
-              ) : (
-                <>
-                  {originalField}
-                  {renderTree(
-                    optionTree(
-                      activeTab === "local" ? api.localItems : api.globalItems,
-                      matches,
-                    ),
+            {error && (
+              <Alert.Root status="error" role="alert">
+                <Alert.Description overflowWrap="anywhere">
+                  {error}
+                </Alert.Description>
+                {state.notice && (
+                  <Button size="xs" onClick={state.reload}>
+                    Reload
+                  </Button>
+                )}
+              </Alert.Root>
+            )}
+            {!state.editable && (
+              <Alert.Root status="warning">
+                <Alert.Description>
+                  {state.library?.ipcStatus}
+                </Alert.Description>
+              </Alert.Root>
+            )}
+            {activeTab === "__advanced" ? (
+              <Advanced api={api} session={session} disabled={disabled} />
+            ) : (
+              <>
+                <HStack gap="3">
+                  <SearchField
+                    id="game-search"
+                    label="Search launch options"
+                    value={query}
+                    update={setQuery}
+                  />
+                  <Button
+                    bg="#219ffc"
+                    color="#071e33"
+                    _hover={{ bg: "#53b6ff" }}
+                    disabled={disabled}
+                    onClick={() => setEdit({})}
+                    aria-label="Add launch option"
+                  >
+                    <Plus />
+                    <Box as="span" hideBelow="md">
+                      Add launch option
+                    </Box>
+                  </Button>
+                </HStack>
+                <Stack gap="2">
+                  {api.showInactiveAutoManageWarning && (
+                    <Alert.Root status="warning">
+                      <Alert.Description>
+                        {api.scopeLabel} is disabled for this app.
+                      </Alert.Description>
+                    </Alert.Root>
                   )}
-                </>
-              )}
-            </Stack>
-            <Box {...card} px="1" py="0" bg="#122335">
-              <Button
-                variant="ghost"
-                w="full"
-                justifyContent="start"
-                color="#cbddeb"
-                aria-expanded={expanded}
-                onClick={toggleCommand}
-              >
-                <Terminal color="#77caff" />
-                Current launch command
-                <Box ms="auto">
-                  {expanded ? <ChevronUp /> : <ChevronDown />}
-                </Box>
-              </Button>
-              {expanded && (
-                <Text
-                  fontFamily="mono"
-                  fontSize="sm"
-                  maxH="24"
-                  overflowY="auto"
-                  overflowWrap="anywhere"
-                  p="3"
-                >
-                  {api.currentCommand || "(empty)"}
-                </Text>
-              )}
-            </Box>
-          </>
+                  {sectionGroups ? (
+                    <Stack gap="6" flexShrink="0">
+                      {api.groupSectionOrder.map((scope) => {
+                        // Each group owns its hierarchy, sort order and dropdown IDs.
+                        const trees = sectionGroups.flatMap((name) => {
+                          const items = name
+                            ? api.groupedItems[name]
+                            : ungrouped
+                          const nodes = optionTree(items[scope], matches)
+                          return nodes.length ? [renderTree(nodes, name)] : []
+                        })
+                        const original = scope === "local" && originalField
+                        if (!trees.length && !original) return null
+                        return (
+                          <Stack as="section" gap="2" key={scope}>
+                            <Heading size="sm">
+                              {scope === "local" ? "Local" : "Global"}
+                            </Heading>
+                            {original}
+                            {trees}
+                          </Stack>
+                        )
+                      })}
+                    </Stack>
+                  ) : (
+                    <>
+                      {originalField}
+                      {renderTree(
+                        optionTree(
+                          activeTab === "local"
+                            ? api.localItems
+                            : api.globalItems,
+                          matches,
+                        ),
+                      )}
+                    </>
+                  )}
+                </Stack>
+              </>
+            )}
+          </Stack>
+        </Box>
+        {activeTab !== "__advanced" && (
+          <Box
+            {...card}
+            ref={commandPanel}
+            className={styles.command}
+            px="1"
+            py="0"
+            bg="#122335"
+          >
+            <Button
+              variant="ghost"
+              w="full"
+              justifyContent="start"
+              color="#cbddeb"
+              flexShrink="0"
+              aria-expanded={expanded}
+              onClick={toggleCommand}
+            >
+              <Terminal color="#77caff" />
+              Current launch command
+              <Box ms="auto">{expanded ? <ChevronUp /> : <ChevronDown />}</Box>
+            </Button>
+            {expanded && (
+              <CurrentCommandContent
+                command={session.previewCommand()}
+                className={styles.commandText}
+              />
+            )}
+          </Box>
         )}
-      </Stack>
+      </Box>
       {edit && (
         <OptionDialog
           session={session}
@@ -378,14 +467,15 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           close={() => setEdit(undefined)}
         />
       )}
-      {rename !== undefined && group && (
+      {rename && (
         <Modal
           title="Edit group"
           close={() => setRename(undefined)}
           actions={
             <Button
+              disabled={disabled}
               onClick={() => {
-                api.renameGroup(group, rename)
+                api.renameGroup(rename.group, rename.value)
                 setRename(undefined)
               }}
             >
@@ -395,8 +485,10 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         >
           <Input
             aria-label="Group"
-            value={rename}
-            onChange={(event) => setRename(event.target.value)}
+            value={rename.value}
+            onChange={(event) =>
+              setRename({ ...rename, value: event.target.value })
+            }
           />
         </Modal>
       )}
@@ -432,7 +524,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 : "Delete all original launch options backups for this app?"}
           </Confirmation>
         ))}
-    </Flex>
+    </>
   )
 }
 function AppPanel({
@@ -441,21 +533,57 @@ function AppPanel({
   dots,
   running,
   onRun,
+  onFolderError,
+  onRenameGroup,
+  disabled,
   api,
-}: EditorProps & { api: Api }) {
+}: EditorProps & {
+  api: Api
+  disabled: boolean
+  onFolderError: (message?: string) => void
+  onRenameGroup: (name: string) => void
+}) {
+  const panelGap = "2"
   const { game, locked } = state
   const group = api.activeTab
   const advanced = group === "__advanced"
-  const groups = [
-    { name: "Local", id: "local", Icon: Monitor },
-    { name: "Global", id: "global", Icon: Globe },
-    ...api.groups.map((name) => ({
-      name,
-      id: api.groupTabId(name),
-      Icon: Layers,
-    })),
-  ]
+  // The machine actions capture the immutable catalog, not checked values.
+  const groups = useMemo(
+    () =>
+      [
+        { name: "Local", id: "local", Icon: Monitor },
+        { name: "Global", id: "global", Icon: Globe },
+        ...api.groups.map((name) => ({
+          name,
+          id: api.groupTabId(name),
+          Icon: Layers,
+        })),
+      ].map(({ name, id, Icon }) => ({
+        name,
+        id,
+        Icon,
+        select: () => api.selectTab(id),
+        remove:
+          id === "local" || id === "global"
+            ? undefined
+            : () => api.requestDeleteGroup(name),
+      })),
+    [state.session, state.session?.settings.store.state.launchOptions],
+  )
   const [groupsQuery, setGroupsQuery] = useState("")
+  const [openingFolder, setOpeningFolder] = useState(false)
+  async function openFolder() {
+    if (!game || openingFolder) return
+    onFolderError()
+    setOpeningFolder(true)
+    try {
+      await openAppFolder(game.appId)
+    } catch (reason) {
+      onFolderError(`Could not open the folder for ${game.name}. ${reason}`)
+    } finally {
+      setOpeningFolder(false)
+    }
+  }
   const back = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     back.current?.focus({ preventScroll: true })
@@ -469,13 +597,16 @@ function AppPanel({
   )
   return (
     <Stack
-      w={{ base: "218px", md: "255px", xl: "304px" }}
-      flexShrink="0"
+      position="absolute"
+      insetInlineStart="var(--page-x)"
+      insetY="var(--page-y)"
+      w="var(--panel-width)"
+      zIndex="1"
       bg="#121f2f"
       rounded="12px"
       border="1px solid #ffffff17"
       overflow="hidden"
-      gap="0"
+      gap={panelGap}
     >
       <HStack
         position="relative"
@@ -517,17 +648,21 @@ function AppPanel({
             {game.name}
           </Heading>
           <HStack gap="1.5" color="#e1ebf5" fontSize={{ base: "xs", xl: "sm" }}>
-            <SiSteam /> Steam ·{" "}
-            <Box as="span" hideBelow="md">
-              App ID
-            </Box>{" "}
-            {game.appId}
+            <SiSteam />
+            <span>Steam</span>
+            <span>·</span>
+            <span>
+              <Box as="span" hideBelow="md">
+                App ID{" "}
+              </Box>
+              {game.appId}
+            </span>
           </HStack>
         </Box>
       </HStack>
-      <HStack px="3" gap="2" mb="3">
+      <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
         <Button
-          flex="1"
+          w="full"
           size="sm"
           bg="#1c3431"
           color="#a9e790"
@@ -540,8 +675,19 @@ function AppPanel({
         >
           <Play fill="currentColor" strokeWidth={0} /> Run
         </Button>
-      </HStack>
-      <Stack px="3" pb="3" flex="1" minH="0" gap="3">
+        <Button
+          w="full"
+          size="sm"
+          bg="#1a2b41"
+          color="#d1deeb"
+          border="1px solid #40566d"
+          _hover={{ bg: "#243d54" }}
+          disabled={locked || openingFolder || !!state.libraryError}
+          loading={openingFolder}
+          onClick={openFolder}
+        >
+          <FolderOpen /> Open app folder
+        </Button>
         <HStack>
           <SearchField
             label="Search groups"
@@ -549,41 +695,24 @@ function AppPanel({
             update={setGroupsQuery}
           />
         </HStack>
-        <Stack gap="1" overflowY="auto" flex="1" minH="0">
-          {matches.map(({ id, name, Icon }) => {
-            const count = api.tabCounts[id]
-            return (
-              <Button
-                key={id}
-                flexShrink="0"
-                justifyContent="start"
-                px="3"
-                gap="3"
-                h="44px"
-                color="#d1deeb"
-                variant="ghost"
-                aria-pressed={!advanced && group === id}
-                _pressed={{ bg: "#1c4262", color: "#c8edff" }}
-                _hover={{ bg: "#243d54" }}
-                onClick={() => api.selectTab(id)}
-              >
-                <Icon />
-                <Text as="span" truncate>
-                  {name}
-                </Text>
-                <Badge ms="auto" bg="#ffffff13" color="inherit">
-                  {count}
-                </Badge>
-              </Button>
-            )
-          })}
+        <Stack gap={panelGap} overflowY="auto" flex="1" minH="0">
+          {matches.map(({ id, ...row }) => (
+            <GroupRow
+              key={id}
+              {...row}
+              count={api.tabCounts[id]}
+              selected={group === id}
+              disabled={disabled}
+              onRenameGroup={onRenameGroup}
+            />
+          ))}
           {!matches.length && (
             <Text fontSize="sm" color={muted} p="2">
               No matching groups
             </Text>
           )}
         </Stack>
-        <Box borderTop="1px solid #2a4057" pt="2">
+        <Box borderTop="1px solid #2a4057" pt={panelGap}>
           <Button
             w="full"
             justifyContent="start"
@@ -601,6 +730,71 @@ function AppPanel({
     </Stack>
   )
 }
+const GroupRow = memo(function GroupRow({
+  name,
+  Icon,
+  select,
+  remove,
+  count,
+  selected,
+  disabled,
+  onRenameGroup,
+}: {
+  name: string
+  Icon: typeof Monitor
+  select: () => void
+  remove?: () => void
+  count: number
+  selected: boolean
+  disabled: boolean
+  onRenameGroup: (name: string) => void
+}) {
+  return (
+    <HStack
+      flexShrink="0"
+      gap="0"
+      pe="1"
+      h="44px"
+      rounded="sm"
+      bg={selected ? "#1c4262" : undefined}
+      color={selected ? "#c8edff" : "#d1deeb"}
+      _hover={{ bg: "#243d54" }}
+    >
+      <Button
+        flex="1"
+        minW="0"
+        h="full"
+        justifyContent="start"
+        ps="3"
+        pe="1"
+        gap="3"
+        color="inherit"
+        variant="plain"
+        aria-pressed={selected}
+        title={name}
+        onClick={select}
+      >
+        <Icon />
+        <Text as="span" truncate>
+          {name}
+        </Text>
+        <Badge ms="auto" bg="#ffffff13" color="inherit">
+          {count}
+        </Badge>
+      </Button>
+      {remove ? (
+        <Actions
+          label={`Group actions for ${name}`}
+          disabled={disabled}
+          items={{ Edit: () => onRenameGroup(name), Delete: remove }}
+        />
+      ) : (
+        <Box aria-hidden="true" w="8" flexShrink="0" />
+      )}
+    </HStack>
+  )
+})
+
 function Actions({
   label,
   items,
@@ -645,7 +839,27 @@ function Actions({
     </Menu.Root>
   )
 }
-function OptionRow({
+// The core rebuilds row objects and actions on each snapshot. Its actions
+// capture the immutable catalog, including choices outside the visible group.
+// Refresh every row when that catalog changes, otherwise only affected rows.
+const OptionRow = memo(
+  OptionRowView,
+  (a, b) =>
+    a.catalog === b.catalog &&
+    a.api.showCommands === b.api.showCommands &&
+    a.showGroup === b.showGroup &&
+    a.showFullName === b.showFullName &&
+    a.disabled === b.disabled &&
+    a.onEdit === b.onEdit &&
+    a.row.launchOption === b.row.launchOption &&
+    a.row.displayName === b.row.displayName &&
+    a.row.selectedOption === b.row.selectedOption &&
+    a.row.actionTargetId === b.row.actionTargetId &&
+    a.row.command === b.row.command &&
+    a.row.isChecked === b.row.isChecked &&
+    a.row.isActive === b.row.isActive,
+)
+function OptionRowView({
   row,
   showGroup,
   showFullName,
@@ -654,6 +868,7 @@ function OptionRow({
   onEdit,
 }: {
   row: Row
+  catalog: Row["launchOption"][]
   showGroup: boolean
   showFullName: boolean
   api: Api
@@ -668,9 +883,19 @@ function OptionRow({
     isChecked,
   } = row
   const label = showFullName ? item.name : displayName
+  const { command, isActive } = row
+  const on = item.on.trim()
+  const off = item.off.trim()
   const active = "#87caff"
   return (
-    <HStack {...card} minH="44px" gap="1" pe="1.5">
+    <HStack
+      {...card}
+      minH="44px"
+      gap="1"
+      pe="1.5"
+      data-checked={isActive ? "" : undefined}
+      _checked={{ bg: "#1c3b56" }}
+    >
       <Box flex="1" minW="0" overflowWrap="anywhere">
         <Text fontWeight="semibold" fontSize="sm">
           {label !== displayName && (
@@ -694,25 +919,25 @@ function OptionRow({
         {api.showCommands && (
           <Text fontFamily="mono" fontSize="xs" color={muted}>
             {item.valueId ? (
-              selectedOption?.on ? (
-                <span style={{ color: active }}>ON: {selectedOption.on}</span>
+              command ? (
+                <span style={{ color: active }}>ON: {command}</span>
               ) : (
                 selectedOption?.valueName || selectedOption?.name || "None"
               )
             ) : (
               <>
-                {item.on && (
+                {on && (
                   <span style={{ color: isChecked ? active : undefined }}>
-                    ON: {item.on}
+                    ON: {on}
                   </span>
                 )}
-                {item.on && item.off && " | "}
-                {item.off && (
+                {on && off && " | "}
+                {off && (
                   <span style={{ color: !isChecked ? active : undefined }}>
-                    OFF: {item.off}
+                    OFF: {off}
                   </span>
                 )}
-                {!item.off && !item.on && "None"}
+                {!off && !on && "None"}
               </>
             )}
           </Text>
@@ -776,7 +1001,7 @@ function Advanced({
 }) {
   const [backups, setBackups] = useState(false)
   return (
-    <Stack overflowY="auto" gap="3">
+    <Stack gap="3">
       <Stack {...card} py="4">
         <Toggle
           label={'Disable "Auto-manage Launch Options" for this app'}

@@ -21,7 +21,10 @@ export default function App() {
       const key = event.key.toLowerCase()
       if (key === "f") {
         event.preventDefault()
-        document.getElementById("game-search")?.focus()
+        const search = document.getElementById("game-search")
+        search?.focus()
+        // The toolbar may have scrolled away while the input kept focus.
+        search?.scrollIntoView?.({ block: "start" })
       }
     }
     window.addEventListener("keydown", shortcuts)

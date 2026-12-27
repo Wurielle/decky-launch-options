@@ -1,5 +1,8 @@
 import type { Settings } from "launch-options-core/shared"
-import { getLaunchOptionState } from "launch-options-core/utils"
+import {
+  effectiveLaunchOptionCommand,
+  resolveLaunchOptions,
+} from "launch-options-core/utils"
 
 // Steam accepts one command string. Keep quoting, escaped characters and
 // Windows paths intact when splitting the wrappers from the app arguments.
@@ -32,12 +35,16 @@ function parse(value: string) {
 }
 
 export function steamCommand(settings: Settings, appId: string) {
-  const original = settings.profiles[appId]?.originalLaunchOptions ?? ""
-  const enabled = settings.launchOptions.flatMap((option) => {
-    const active = getLaunchOptionState(settings, appId, option.id)
-    const value = (active ? option.on : option.valueId ? "" : option.off).trim()
-    return value ? [{ ...parse(value), priority: option.priority }] : []
-  })
+  const profile = settings.profiles[appId]
+  const original = profile?.originalLaunchOptions ?? ""
+  const { checkedIds, activeOptions } = resolveLaunchOptions(
+    settings.launchOptions,
+    profile,
+  )
+  const enabled = activeOptions.map((option) => ({
+    ...parse(effectiveLaunchOptionCommand(option, checkedIds.has(option.id))),
+    priority: option.priority,
+  }))
   if (!enabled.length) return original
 
   // Match run.py. Higher-priority variables win, while higher-priority

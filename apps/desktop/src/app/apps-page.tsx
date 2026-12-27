@@ -43,6 +43,7 @@ import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
+import { Backdrop } from "./backdrop"
 import {
   artworkUrl,
   runApp,
@@ -246,9 +247,14 @@ export function AppsPage({ state }: { state: LibraryState }) {
         ),
     [library, showRedists],
   )
+  // Re-read definitions after leaving the editor even when no Steam write
+  // was needed (e.g. global edits with auto-management disabled).
   const counts = useMemo(
-    () => optionCounts(library?.activeUser ?? 0, apps),
-    [library, apps],
+    () =>
+      game || !library
+        ? new Map<number, number>()
+        : optionCounts(library.activeUser, apps),
+    [library, apps, game],
   )
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase()
@@ -283,9 +289,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
 
   // Keep the search, view and scroll position when returning from the editor.
   const backgroundApp = game ?? apps[0]
-  const art = backgroundApp
-    ? `url("${artworkUrl(backgroundApp.appId)}")`
-    : "none"
+  const artwork = backgroundApp && artworkUrl(backgroundApp.appId)
+  const art = artwork ? `url("${artwork}")` : "none"
   const disabled = locked || !!libraryError
   const loading = operation === "refresh"
   function open(app: InstalledGame) {
@@ -338,8 +343,15 @@ export function AppsPage({ state }: { state: LibraryState }) {
           bottom="0"
           h="min(334px,46vh)"
           opacity=".76"
-          background={`linear-gradient(#101b29 6%,#101b29ed 23%,#101b29b0 44%,#101b292a 69%,#101b29fb 86%,#101b29), ${art} center / cover`}
-        />
+          pointerEvents="none"
+        >
+          <Backdrop src={artwork} />
+          <Box
+            position="absolute"
+            inset="0"
+            background="linear-gradient(#101b29 6%,#101b29ed 23%,#101b29b0 44%,#101b292a 69%,#101b29fb 86%,#101b29)"
+          />
+        </Box>
         <Box position="absolute" zIndex="-1" inset="0" background={dots} />
         <HStack minH="10" ps={{ base: "0", lg: "2" }} gap="2">
           <SquareTerminal size={28} color="#66c0f4" />
@@ -412,8 +424,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
         position="relative"
         isolation="isolate"
         overflow="hidden"
-        px={game ? { base: "3", lg: "5", xl: "6" } : { base: "4", lg: "8" }}
-        py={game ? { base: "3", md: "5" } : { base: "4", lg: "6" }}
+        px={game ? "0" : { base: "4", lg: "8" }}
+        py={game ? "0" : { base: "4", lg: "6" }}
         background="radial-gradient(ellipse at 98% 105%,#1b3d5a,transparent 36%),linear-gradient(180deg,#1b4972,#101a27 46%)"
       >
         <Box
@@ -422,10 +434,12 @@ export function AppsPage({ state }: { state: LibraryState }) {
           top="-22%"
           h="66%"
           zIndex="-3"
-          background={`${art} center / cover`}
           filter="blur(40px)"
           opacity=".55"
-        />
+          pointerEvents="none"
+        >
+          <Backdrop src={artwork} />
+        </Box>
         <Box
           position="absolute"
           inset="0"

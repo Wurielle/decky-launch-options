@@ -2,6 +2,63 @@ import { expect, test } from "vitest"
 import { normalizeSettings } from "launch-options-core/utils"
 import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
 import { steamCommand } from "./options"
+import { optionCounts } from "./desktop-core"
+
+test("library counts and draft commands agree on Off, blank choices and inherited defaults", () => {
+  const key = "dlo.desktop.steam.91"
+  const settings = normalizeSettings({
+    launchOptions: [
+      launchOptionFactory({ id: "off", off: " -off ", on: " " }),
+      launchOptionFactory({
+        id: "global",
+        enableGlobally: true,
+        on: " -global ",
+      }),
+      launchOptionFactory({
+        id: "blank",
+        on: " ",
+        valueId: "mode",
+        fallbackValue: true,
+      }),
+      launchOptionFactory({
+        id: "fast",
+        valueId: "mode",
+        group: "Video",
+        on: "-fast",
+        off: "-never",
+      }),
+    ],
+    profiles: {
+      2: profileFactory({
+        state: { off: true, global: false, fast: true },
+        originalLaunchOptions: "  ",
+      }),
+    },
+  })
+  const app = {
+    name: "Game",
+    installDir: "Game",
+    libraryPath: "/games",
+    sizeOnDisk: 0,
+    lastPlayed: 0,
+    isRedist: false,
+  }
+  const apps = [
+    { ...app, appId: 1, launchOptions: "" },
+    { ...app, appId: 2, launchOptions: "-fast" },
+  ]
+  localStorage.setItem(key, JSON.stringify(settings))
+  try {
+    expect(steamCommand(settings, "1")).toBe("-off -global")
+    expect(steamCommand(settings, "2")).toBe("-fast")
+    expect([...optionCounts(91, apps).values()]).toEqual([2, 1])
+    settings.profiles["2"].state.fast = false
+    expect(steamCommand(settings, "2")).toBe("  ")
+    expect(optionCounts(91, apps).get(2)).toBe(1)
+  } finally {
+    localStorage.removeItem(key)
+  }
+})
 
 test("keeps untouched original commands byte-for-byte", () => {
   const originalLaunchOptions = '  env LANG=C %command% -title "Hello World" '

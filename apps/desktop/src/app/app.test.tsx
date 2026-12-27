@@ -19,6 +19,7 @@ import {
 import { StrictMode } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import App from "./app"
+import { optionCounts } from "./desktop-core"
 import type { LibrarySnapshot } from "./steam"
 
 const game = {
@@ -67,6 +68,7 @@ function start(snapshot = library, native = false) {
   mockConvertFileSrc("linux")
   const commands = {
     run_app: vi.fn().mockResolvedValue(undefined),
+    open_app_folder: vi.fn().mockResolvedValue(undefined),
     "plugin:window|destroy": vi.fn(),
     get_library: vi.fn().mockResolvedValue(snapshot),
     get_live_launch_options: vi.fn().mockResolvedValue("-current"),
@@ -125,6 +127,11 @@ const change = (value: string) =>
 const waitForOptions = (value: string) =>
   waitFor(() => expect(editor().value).toBe(value))
 
+function openInlineCommand() {
+  localStorage.setItem("dlo.desktop.currentCommandMode", "inline")
+  fireEvent.click(button("Current launch command"))
+}
+
 async function openEditor() {
   fireEvent.click(
     await screen.findByRole("button", {
@@ -164,6 +171,103 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
+test("counts inherited options on untouched cards and updates every app after a global edit and refresh", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const mode = { name: "Mode", valueId: "mode", group: "Graphics" }
+  const launchOptions = [
+    launchOptionFactory({
+      id: "hud",
+      name: "HUD",
+      on: "-hud",
+      enableGlobally: true,
+    }),
+    launchOptionFactory({
+      ...mode,
+      id: "fast",
+      on: "-fast",
+      enableGlobally: true,
+    }),
+    launchOptionFactory({ ...mode, id: "none", valueName: "None" }),
+  ]
+  const initial = JSON.stringify({ launchOptions })
+  localStorage.setItem(key, initial)
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ autoManageByScope: { steam: false } }),
+  )
+  const api = start()
+  await screen.findByText("Skylight")
+  const counts = () =>
+    ["Skylight", "Lighthouse"].map(
+      (name) => button("Edit launch options for " + name).textContent,
+    )
+  expect(counts()).toEqual(["3", "2"])
+  fireEvent.click(button("List view"))
+  expect(counts()).toEqual(["3", "2"])
+  expect(localStorage.getItem(key)).toBe(initial)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await openEditor()
+  openInlineCommand()
+  expect(screen.getByText("-current")).toBeTruthy()
+  await selectGroup("Graphics")
+  const picker = screen.getByLabelText<HTMLSelectElement>("Mode")
+  fireEvent.change(picker, { target: { value: "none" } })
+  await waitFor(() => expect(picker.value).toBe("none"))
+  fireEvent.click(button("Back to apps"))
+  await screen.findByText("Lighthouse")
+  expect(counts()).toEqual(["2", "1"])
+  expect(api.get_live_launch_options).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(localStorage.getItem(key)!).profiles["201"]).toBeUndefined()
+  localStorage.setItem(key, initial)
+  api.get_library.mockResolvedValueOnce({ ...library })
+  fireEvent.click(button("Refresh library"))
+  await waitFor(() => expect(counts()).toEqual(["3", "2"]))
+  expect(localStorage.getItem(key)).toBe(initial)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("respects app overrides and reconciles external Steam commands without writing profiles", () => {
+  const key = "dlo.desktop.steam.1234"
+  const saved = JSON.stringify({
+    launchOptions: [
+      { id: "hud", on: "-hud", enableGlobally: true },
+      {
+        id: "low",
+        on: "-low",
+        valueId: "mode",
+        group: "A",
+        enableGlobally: true,
+      },
+      { id: "high", on: "-high", valueId: "mode", group: "B" },
+      { id: "skip", on: "-skip", group: "Startup" },
+      { id: "off", off: "-off" },
+      { id: "fallback", valueId: "fps", fallbackValue: true, on: "-fps" },
+    ],
+    profiles: {
+      100: {
+        state: { hud: false, low: false, skip: true },
+        originalLaunchOptions: "-original",
+      },
+      201: { state: { hud: false, high: true }, originalLaunchOptions: "" },
+      302: { state: { hud: false, low: false }, originalLaunchOptions: "-old" },
+    },
+  })
+  localStorage.setItem(key, saved)
+  localStorage.setItem(key + ".applied.100", "-snapshot")
+  localStorage.setItem(key + ".applied.302", "-old")
+  const apps = [
+    game,
+    { ...library.games[1], launchOptions: "-high -off -fps" },
+    library.games[2],
+  ]
+  expect([...optionCounts(1234, apps)]).toEqual([
+    [100, 4],
+    [201, 3],
+    [302, 5],
+  ])
+  expect(localStorage.getItem(key)).toBe(saved)
+})
+
 test("shows Steam status and can include redistributables in the library", async () => {
   start()
   await screen.findByText("Skylight")
@@ -184,6 +288,55 @@ test("runs only the chosen app and reports a failed Steam handoff", async () => 
   fireEvent.click(button("Dismiss error"))
   expect(screen.queryByRole("alert")).toBeNull()
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
+})
+
+test("opens only the selected app folder from search and Advanced without running or saving", async () => {
+  const api = start()
+  await openEditor()
+  searchOptions("Original")
+  const folder = button("Open app folder")
+  expect(button("Run").nextElementSibling).toBe(folder)
+  expect(
+    folder.compareDocumentPosition(screen.getByLabelText("Search groups")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  fireEvent.click(folder)
+  expect(api.open_app_folder).toHaveBeenCalledExactlyOnceWith({ appId: 100 })
+  await waitFor(() => expect(folder.disabled).toBe(false))
+  expect(
+    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+  ).toBe("Original")
+
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Lighthouse",
+    }),
+  )
+  await waitForOptions("-current")
+  await selectGroup("Advanced")
+  fireEvent.click(button("Open app folder"))
+  await waitFor(() =>
+    expect(api.open_app_folder).toHaveBeenNthCalledWith(2, { appId: 201 }),
+  )
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("reports a missing app folder and allows retry even in read-only mode", async () => {
+  const api = start({ ...library, canWrite: false })
+  api.open_app_folder.mockRejectedValueOnce("Folder missing.")
+  await openEditor()
+  const folder = button("Open app folder")
+  fireEvent.click(folder)
+  await screen.findByText(
+    /Could not open the folder for Skylight.*Folder missing/,
+  )
+  fireEvent.click(folder)
+  await waitFor(() => expect(folder.disabled).toBe(false))
+  expect(screen.queryByText(/Folder missing/)).toBeNull()
+  expect(api.open_app_folder).toHaveBeenCalledTimes(2)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
 test("the sidebar shortcut opens the most recent app even when cover art is missing", async () => {
@@ -226,6 +379,39 @@ test("focus refreshes the filtered library once and preserves the view", async (
   expect(screen.queryByText("Lighthouse")).toBeNull()
   expect(button("List view").getAttribute("aria-pressed")).toBe("true")
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
+})
+
+test("keeps both backdrops while new art loads and ignores a late image after navigation", async () => {
+  start()
+  await screen.findByText("Lighthouse")
+  const layers = () =>
+    Array.from(
+      document.querySelectorAll<HTMLImageElement>(
+        "aside img, main img:not(article img)",
+      ),
+    )
+  const visible = () =>
+    layers().filter((image) => getComputedStyle(image).opacity === "1")
+  const initial = layers()
+  expect(initial).toHaveLength(2)
+  initial.forEach((image) => fireEvent.load(image))
+  expect(visible()).toEqual(initial)
+  fireEvent.click(button("Edit launch options for Lighthouse"))
+  await waitForOptions("-current")
+  const pending = layers().filter((image) => !initial.includes(image))
+  expect(pending).toHaveLength(2)
+  expect(visible()).toEqual(initial)
+  fireEvent.click(button("Back to apps"))
+  await screen.findByText("Lighthouse")
+  pending.forEach((image) => fireEvent.load(image))
+  expect(layers()).toEqual(initial)
+  expect(visible()).toEqual(initial)
+  fireEvent.click(button("Edit launch options for Lighthouse"))
+  await waitForOptions("-current")
+  layers()
+    .filter((image) => !initial.includes(image))
+    .forEach((image) => fireEvent.error(image))
+  expect(visible()).toHaveLength(0)
 })
 
 test("focus leaves the open editor and its draft alone", async () => {
@@ -304,6 +490,181 @@ test("uses the current value and account without exposing a badge or manual save
   })
   expect(document.activeElement).toBe(
     button("Edit launch options for Skylight"),
+  )
+})
+
+const groupCount = (name: string) =>
+  screen.getByTitle(name).lastElementChild?.textContent
+
+test("highlights the effective switch command and only the selected dropdown command", async () => {
+  const mode = { name: "Renderer", valueId: "renderer" }
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Overlay", on: "  ", off: "-nohud" }),
+        launchOptionFactory({
+          ...mode,
+          id: "vulkan",
+          valueName: "Vulkan",
+          on: "-vulkan",
+          off: "-ignored",
+        }),
+        launchOptionFactory({
+          ...mode,
+          id: "none",
+          valueName: "None",
+          fallbackValue: true,
+        }),
+        launchOptionFactory({
+          ...mode,
+          id: "default",
+          valueName: "Default",
+          on: "  ",
+        }),
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  const highlighted = (name: string) =>
+    !!screen.getByText(name).closest("[data-checked]")
+  const picker = screen.getByLabelText<HTMLSelectElement>("Renderer")
+  const overlay = screen.getByLabelText<HTMLInputElement>("Overlay")
+  expect(picker.value).toBe("none")
+  expect(highlighted("Renderer")).toBe(false)
+  expect(overlay.checked).toBe(false)
+  expect(highlighted("Overlay")).toBe(true)
+  expect(groupCount("Local")).toBe("2")
+  fireEvent.click(overlay)
+  await waitFor(() => expect(highlighted("Overlay")).toBe(false))
+  expect(overlay.checked).toBe(true)
+  expect(groupCount("Local")).toBe("1")
+  fireEvent.change(picker, { target: { value: "vulkan" } })
+  await waitFor(() => expect(highlighted("Renderer")).toBe(true))
+  expect(screen.queryByText(/-vulkan/)).toBeNull()
+  expect(highlighted("Original launch options")).toBe(false)
+  fireEvent.click(overlay)
+  await waitFor(() => expect(highlighted("Overlay")).toBe(true))
+  expect(groupCount("Local")).toBe("3")
+  fireEvent.change(picker, { target: { value: "default" } })
+  await waitFor(() => expect(highlighted("Renderer")).toBe(false))
+  expect(groupCount("Local")).toBe("2")
+})
+
+test("keeps app, tab and search activity aligned with the contributing commands", async () => {
+  const mode = { name: "Preset mode", group: "Graphics", valueId: "preset" }
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        { id: "blank", name: "Blank mode", off: "  " },
+        { id: "off", name: "Window mode", off: "-windowed" },
+        {
+          id: "shared",
+          name: "Global mode",
+          enableGlobally: true,
+          on: "-shared",
+        },
+        { ...mode, id: "none", valueName: "None", off: "-ignored" },
+        {
+          ...mode,
+          id: "fast",
+          valueName: "Fast",
+          fallbackValue: true,
+          on: "-fast",
+        },
+        { id: "frame", name: "Frame mode", group: "Graphics", off: "-auto" },
+      ],
+    }),
+  )
+  const api = start()
+  await screen.findByText("Lighthouse")
+  expect(button("Edit launch options for Lighthouse").textContent).toBe("4")
+  expect(button("Edit launch options for Skylight").textContent).toBe("5")
+  await openEditor()
+  expect(groupCount("Local")).toBe("2")
+  expect(groupCount("Global")).toBe("1")
+  expect(groupCount("Graphics")).toBe("2")
+  expect(
+    screen.getAllByRole("checkbox").map((el) => el.getAttribute("aria-label")),
+  ).toEqual(["Window mode", "Blank mode"])
+  openInlineCommand()
+  expect(
+    screen.getByText("-current -windowed -shared -fast -auto"),
+  ).toBeTruthy()
+  await selectGroup("Graphics")
+  expect(screen.getByLabelText<HTMLSelectElement>("Preset mode").value).toBe(
+    "fast",
+  )
+  searchOptions("mode")
+  for (const name of [
+    "Window mode",
+    "Global mode",
+    "Preset mode",
+    "Frame mode",
+  ]) {
+    expect(screen.getByLabelText(name).closest("[data-checked]")).toBeTruthy()
+  }
+  expect(
+    screen.getByLabelText("Blank mode").closest("[data-checked]"),
+  ).toBeNull()
+  expect(screen.getByLabelText<HTMLInputElement>("Frame mode").checked).toBe(
+    false,
+  )
+  expect(section("Local").getAllByRole("combobox")).toHaveLength(1)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("updates the editor while a previous Steam write is still being verified", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Alpha", on: "-alpha" }),
+        launchOptionFactory({ name: "Log", on: "-log" }),
+      ],
+    }),
+  )
+  const api = start()
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  api.save_launch_options.mockImplementationOnce(
+    async ({ appId, launchOptions }) => {
+      await pending
+      return { appId, savedValue: launchOptions }
+    },
+  )
+  await openEditor()
+  openInlineCommand()
+  const preview = screen.getByRole("region", { name: "Launch command preview" })
+  const log = screen.getByLabelText<HTMLInputElement>("Log")
+  log.focus()
+  fireEvent.click(log)
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(preview.textContent).toBe("-current -log"))
+  expect(log.checked).toBe(true)
+  expect(log.closest("[data-checked]")).toBeTruthy()
+  expect(screen.getByTitle("Local").textContent).toBe("Local2")
+  expect(screen.getAllByRole("listitem")[0].contains(log)).toBe(true)
+  expect(document.activeElement).toBe(log)
+  fireEvent.click(log)
+  await waitFor(() => expect(preview.textContent).toBe("-current"))
+  expect(log.checked).toBe(false)
+  expect(log.closest("[data-checked]")).toBeNull()
+  expect(screen.getByTitle("Local").textContent).toBe("Local1")
+  expect(screen.getAllByRole("listitem")[1].contains(log)).toBe(true)
+  expect(api.save_launch_options).toHaveBeenCalledTimes(1)
+  release()
+  await waitFor(() =>
+    expect(api.save_launch_options).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedValue: "-current -log",
+        launchOptions: "-current",
+      }),
+    ),
   )
 })
 
@@ -526,12 +887,182 @@ test("prevents Run after failed verification and rereads the Steam value", async
   await waitForOptions("-current")
 })
 
+test("previews inherited commands before editing without saving a profile or overwriting Steam", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const saved = JSON.stringify({
+    launchOptions: [
+      { id: "hud", name: "HUD", on: "HUD=1", enableGlobally: true },
+      {
+        id: "low",
+        name: "Mode",
+        group: "Graphics",
+        valueId: "mode",
+        on: "-low",
+        enableGlobally: true,
+      },
+      {
+        id: "high",
+        name: "Mode",
+        group: "Graphics",
+        valueId: "mode",
+        on: "-high",
+      },
+    ],
+  })
+  localStorage.setItem(key, saved)
+  const api = start()
+  api.get_live_launch_options.mockResolvedValueOnce("")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Lighthouse",
+    }),
+  )
+  await waitForOptions("")
+  openInlineCommand()
+  const command = () =>
+    screen.getByRole("region", { name: "Launch command preview" }).textContent
+  expect(command()).toBe("HUD=1 %command% -low")
+  fireEvent.click(button("Back to apps"))
+  await openEditor()
+  expect(command()).toBe("HUD=1 %command% -current -low")
+  expect(localStorage.getItem(key)).toBe(saved)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await selectGroup("Advanced")
+  expect(screen.getByText("Current: -current")).toBeTruthy()
+  await selectGroup("Graphics")
+  fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "high" } })
+  await waitFor(() => expect(command()).toBe("HUD=1 %command% -current -high"))
+  fireEvent.click(button("Back to apps"))
+  await screen.findByText("Lighthouse")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    activeUser: 1234,
+    appId: 100,
+    expectedValue: "-current",
+    launchOptions: "HUD=1 %command% -current -high",
+  })
+})
+
+test("previews saved opt-outs without duplicating the original and uses Steam when management is disabled", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const saved = JSON.stringify({
+    launchOptions: [
+      { id: "hud", name: "HUD", on: "-hud", enableGlobally: true },
+      { id: "skip", name: "Skip", on: "-skip", enableGlobally: true },
+    ],
+    profiles: {
+      100: { originalLaunchOptions: "-current", state: { hud: false } },
+      201: {
+        originalLaunchOptions: "-draft",
+        disableAutoManageLaunchOptions: true,
+      },
+    },
+  })
+  localStorage.setItem(key, saved)
+  localStorage.setItem(key + ".applied.100", "-current -skip")
+  localStorage.setItem(key + ".applied.201", "-live")
+  const api = start()
+  api.get_live_launch_options
+    .mockResolvedValueOnce("-current -skip")
+    .mockResolvedValueOnce("-live")
+  await openEditor()
+  openInlineCommand()
+  expect(screen.getByText("-current -skip")).toBeTruthy()
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Lighthouse",
+    }),
+  )
+  await waitForOptions("-draft")
+  expect(screen.getByText("-live")).toBeTruthy()
+  expect(localStorage.getItem(key)).toBe(saved)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("scrolls the full details surface with a capped options stack and an anchored command", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [launchOptionFactory({ name: "Overlay" })],
+    }),
+  )
+  start()
+  const observers = new Map<Element, () => void>()
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.callback)
+      }
+      disconnect() {
+        for (const [target, callback] of observers)
+          if (callback === this.callback) observers.delete(target)
+      }
+    },
+  )
+  await openEditor()
+  const disclosure = button("Current launch command")
+  const panel = disclosure.parentElement!
+  const page = panel.previousElementSibling as HTMLElement
+  const stack = page.firstElementChild!
+  const surface = getComputedStyle(page)
+  expect(surface.position).toBe("absolute")
+  expect(surface.inset).toMatch(/^0(px)?$/)
+  expect(surface.overflowY).toBe("auto")
+  expect(getComputedStyle(stack).maxWidth).toBe("720px")
+  const search = screen.getByLabelText("Search launch options")
+  expect(stack.contains(search)).toBe(true)
+  expect(stack.contains(screen.getByLabelText("Overlay"))).toBe(true)
+  expect(page.contains(button("Run"))).toBe(false)
+  search.focus()
+  search.scrollIntoView = vi.fn()
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true })
+  expect(search.scrollIntoView).toHaveBeenCalledWith({ block: "start" })
+  const size = vi.spyOn(panel, "getBoundingClientRect")
+  function resize(height: number) {
+    size.mockReturnValue(new DOMRect(0, 0, 660, height))
+    observers.get(panel)!()
+    expect(page.style.getPropertyValue("--command-height")).toBe(height + "px")
+  }
+  resize(42)
+  Object.defineProperties(page, {
+    clientHeight: { value: 500 },
+    scrollHeight: { value: 800, configurable: true },
+  })
+  page.scrollTop = 300
+  fireEvent.scroll(page)
+  fireEvent.click(disclosure)
+  const mode = (name: string) =>
+    screen.getByRole<HTMLInputElement>("radio", { name })
+  expect(mode("Pretty").checked).toBe(true)
+  Object.defineProperty(page, "scrollHeight", { value: 973 })
+  resize(214.8)
+  expect(page.scrollTop).toBe(473)
+  fireEvent.click(mode("Inline"))
+  await waitFor(() => expect(mode("Inline").checked).toBe(true))
+  Object.defineProperty(page, "scrollHeight", { value: 896 })
+  resize(138)
+  expect(page.scrollTop).toBe(396)
+  await selectGroup("Advanced")
+  expect(observers.has(panel)).toBe(false)
+  expect(screen.queryByText("Current launch command")).toBeNull()
+  await selectGroup("Local")
+  expect(button("Current launch command").getAttribute("aria-expanded")).toBe(
+    "true",
+  )
+  expect(observers.has(button("Current launch command").parentElement!)).toBe(
+    true,
+  )
+  expect(mode("Inline").checked).toBe(true)
+})
+
 test("remembers the current command disclosure across apps and restarts", async () => {
   const api = start()
   await openEditor()
   const disclosure = () => button("Current launch command")
   expect(disclosure().getAttribute("aria-expanded")).toBe("false")
-  fireEvent.click(disclosure())
+  openInlineCommand()
   expect(screen.getByText("-current")).toBeTruthy()
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
@@ -592,6 +1123,97 @@ const scopeHeadings = () =>
     .map((heading) => heading.textContent)
 const section = (name: string) =>
   within(screen.getByRole("heading", { name }).closest("section")!)
+
+async function openGroupedEditor(snapshot = library) {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "FPS counter", group: "Graphics" }),
+        launchOptionFactory({ name: "FPS limit", group: "local" }),
+        launchOptionFactory({ name: "VSync", group: "local" }),
+      ],
+    }),
+  )
+  start(snapshot)
+  await openEditor()
+}
+
+test("places group actions beside named tabs and edits the clicked group during search", async () => {
+  await openGroupedEditor()
+  for (const name of ["Local", "Global"]) {
+    const tab = screen.getByText(name).closest("button")!
+    const spacer = tab.nextElementSibling as HTMLElement
+    expect(spacer.getAttribute("aria-hidden")).toBe("true")
+    expect(spacer.tabIndex).toBe(-1)
+    expect(spacer.childNodes).toHaveLength(0)
+  }
+  const selected = await selectGroup("Graphics")
+  const toolbar = within(button("Add launch option").parentElement!)
+  expect(toolbar.getAllByRole("button")).toHaveLength(1)
+  expect(
+    screen.getAllByRole("button", { name: /^Group actions for / }),
+  ).toHaveLength(2)
+  const target = screen.getByText("local").closest("button")!
+  const actions = button("Group actions for local")
+  expect(target.parentElement).toBe(actions.parentElement)
+  searchOptions("FPS")
+  fireEvent.click(actions)
+  fireEvent.click(await screen.findByText("Edit"))
+  const input = await screen.findByLabelText<HTMLInputElement>("Group")
+  expect(input.value).toBe("local")
+  expect(selected.getAttribute("aria-pressed")).toBe("true")
+  expect(target.getAttribute("aria-pressed")).toBe("false")
+  expect(
+    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+  ).toBe("FPS")
+  fireEvent.change(input, { target: { value: "Display" } })
+  fireEvent.click(button("Save"))
+  await screen.findByText('Move all launch options from "local" to "Display"?')
+  fireEvent.click(button("Save"))
+  await screen.findByLabelText("Group actions for Display")
+  expect(screen.queryByLabelText("Group actions for local")).toBeNull()
+  expect(screen.getByLabelText("Group actions for Graphics")).toBeTruthy()
+  expect(screen.getByText("VSync")).toBeTruthy()
+})
+
+test("confirms deletion of the filtered sidebar group without selecting it", async () => {
+  await openGroupedEditor()
+  await selectGroup("Graphics")
+  fireEvent.change(screen.getByLabelText("Search groups"), {
+    target: { value: "loc" },
+  })
+  fireEvent.click(button("Group actions for local"))
+  fireEvent.click(await screen.findByText("Delete"))
+  await screen.findByText('Delete all 2 launch options in "local"?')
+  fireEvent.click(button("Cancel"))
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Group actions for local" }),
+  )
+  fireEvent.click(await screen.findByText("Delete"))
+  const confirmation = within(await screen.findByRole("dialog"))
+  fireEvent.click(confirmation.getByRole("button", { name: "Delete" }))
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Group actions for local")).toBeNull(),
+  )
+  expect(screen.getByText("FPS counter")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Search groups"), {
+    target: { value: "" },
+  })
+  expect(
+    screen
+      .getByText("Graphics")
+      .closest("button")
+      ?.getAttribute("aria-pressed"),
+  ).toBe("true")
+})
+
+test("keeps group selection available but disables group actions in read-only mode", async () => {
+  await openGroupedEditor({ ...library, canWrite: false })
+  await selectGroup("Graphics")
+  expect(button("Group actions for Graphics").disabled).toBe(true)
+  expect(button("Group actions for local").disabled).toBe(true)
+})
 
 test("searches all groups from each tab and restores its rows when cleared", async () => {
   localStorage.setItem(
@@ -716,10 +1338,14 @@ test("keeps same-name dropdowns in their own groups with shared global state", a
   expect(global.getAllByRole("combobox")).toHaveLength(2)
   expect(picker("local").value).toBe("low")
   expect(picker("group:local").value).toBe("")
+  expect(picker("local").closest("[data-checked]")).toBeTruthy()
+  expect(picker("group:local").closest("[data-checked]")).toBeNull()
   expect(global.getByText("ON: -low")).toBeTruthy()
   fireEvent.change(picker("group:local"), { target: { value: "high" } })
   await waitFor(() => expect(picker("group:local").value).toBe("high"))
   expect(picker("local").value).toBe("")
+  expect(picker("local").closest("[data-checked]")).toBeNull()
+  expect(picker("group:local").closest("[data-checked]")).toBeTruthy()
   expect(global.getByText("ON: -high")).toBeTruthy()
   expect(global.queryByText("ON: -low")).toBeNull()
 })

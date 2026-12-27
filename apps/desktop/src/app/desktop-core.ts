@@ -8,11 +8,14 @@ import type {
   OriginalLaunchOptionsBackup,
 } from "launch-options-core/adapters"
 import { createPreferencesStore } from "launch-options-core/preferences-store"
-import { profileFactory, type Settings } from "launch-options-core/shared"
+import {
+  profileFactory,
+  type Profile,
+  type Settings,
+} from "launch-options-core/shared"
 import {
   normalizeSettings,
-  countActiveLaunchOptions,
-  getLaunchOptionState,
+  resolveLaunchOptions,
 } from "launch-options-core/utils"
 import { steamCommand } from "./options"
 import { saveOptions, type InstalledGame } from "./steam"
@@ -34,27 +37,54 @@ const preferences: PlatformAdapter["preferences"] = {
 export const libraryPreferences = () =>
   createPreferencesStore({ preferences }, scopes)
 const settingsKey = (account: number) => "dlo.desktop.steam." + account
+const appliedCommandKey = (account: number, id: string) =>
+  settingsKey(account) + ".applied." + id
 function stored(account: number): Settings {
   return normalizeSettings(
     JSON.parse(localStorage.getItem(settingsKey(account)) ?? "null"),
   )
 }
 
+// A change made outside the editor becomes the new original. The last applied
+// command can still match even when a global definition has since changed.
+function retainedProfile(
+  settings: Settings,
+  id: string,
+  appliedKey: string,
+  current: string,
+) {
+  const profile = settings.profiles[id]
+  return profile &&
+    (localStorage.getItem(appliedKey) === current ||
+      steamCommand(settings, id) === current)
+    ? profile
+    : undefined
+}
+
 export function optionCounts(account: number, apps: InstalledGame[]) {
   const counts = new Map<number, number>()
   try {
     const settings = stored(account)
+    const count = (profile?: Profile) =>
+      resolveLaunchOptions(settings.launchOptions, profile).activeOptions.length
+    // All untouched apps share the same defaults, including dropdown choices.
+    const inherited = count()
     for (const app of apps) {
       const id = String(app.appId)
-      const profile = settings.profiles[id]
-      if (profile && steamCommand(settings, id) === app.launchOptions) {
-        counts.set(
-          app.appId,
-          countActiveLaunchOptions(settings.launchOptions, id, (key, option) =>
-            getLaunchOptionState(settings, key, option),
-          ) + Number(!!profile.originalLaunchOptions.trim()),
-        )
-      }
+      const profile = retainedProfile(
+        settings,
+        id,
+        appliedCommandKey(account, id),
+        app.launchOptions,
+      )
+      const original = profile
+        ? (profile.originalLaunchOptions ?? "")
+        : app.launchOptions
+      const active =
+        profile?.state && Object.keys(profile.state).length
+          ? count(profile)
+          : inherited
+      counts.set(app.appId, active + Number(!!original.trim()))
     }
   } catch {
     /* The editor reports invalid settings when opened. */
@@ -76,23 +106,17 @@ export async function openCore(
 ) {
   const id = String(appId)
   const key = settingsKey(account)
-  const appliedKey = key + ".applied." + id
+  const appliedKey = appliedCommandKey(account, id)
   const backupKey = key + ".backups." + id
   const backups = (): OriginalLaunchOptionsBackup[] =>
     JSON.parse(localStorage.getItem(backupKey) ?? "[]")
   let current = command
   let data = stored(account)
-  const previous = data.profiles[id]
-  const previousCommand = localStorage.getItem(appliedKey)
-  // Retain a composed profile across launches. A change made in Steam is the
-  // new original. Merely opening a page must never rewrite the Steam field.
-  if (
-    !previous ||
-    (previousCommand !== current && steamCommand(data, id) !== current)
-  ) {
+  if (!retainedProfile(data, id, appliedKey, current)) {
     data.profiles[id] = profileFactory({
       originalLaunchOptions: current,
-      disableAutoManageLaunchOptions: previous?.disableAutoManageLaunchOptions,
+      disableAutoManageLaunchOptions:
+        data.profiles[id]?.disableAutoManageLaunchOptions,
     })
   }
   const listeners = new Set<(snapshot: StoreAppSnapshot) => void>()
@@ -162,8 +186,11 @@ export async function openCore(
     async saveSettings(next) {
       if (!writable) throw new Error("Steam launch options are read-only.")
       localStorage.setItem(key, JSON.stringify(next))
+      const originalChanged =
+        next.profiles[id]?.originalLaunchOptions !==
+        data.profiles[id]?.originalLaunchOptions
       data = next
-      schedule()
+      schedule(originalChanged)
     },
     listBackups: async () => backups(),
     async saveBackup(_, value) {
@@ -193,15 +220,28 @@ export async function openCore(
   }
   const core = createLaunchOptionsCore({ store, platform })
   await core.settings.load()
+  function managedCommand(settings: Settings) {
+    return core.preferences.state.autoManageByScope.steam &&
+      !settings.profiles[id]?.disableAutoManageLaunchOptions
+      ? steamCommand(settings, id)
+      : undefined
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
   let disposed = false
   let pending: Promise<void> = Promise.resolve()
   let failure: Error | undefined
-  function schedule() {
+  function schedule(typing = false) {
     if (disposed || !writable) return
     clearTimeout(timer)
     const job = ++revision
+    // A discrete edit includes any typed draft and can enter the profile
+    // queue immediately. Only typing needs a quiet period for backups.
+    if (!typing) {
+      timer = undefined
+      void commit(job)
+      return
+    }
     timer = setTimeout(() => {
       timer = undefined
       void commit(job)
@@ -217,11 +257,8 @@ export async function openCore(
           await core.settings.saveBackup(id, lastOriginal)
         lastOriginal = original
         if (disposed || job !== revision) return
-        if (
-          core.preferences.state.autoManageByScope.steam &&
-          !data.profiles[id]?.disableAutoManageLaunchOptions
-        )
-          await store.writeAppCommand(id, steamCommand(data, id))
+        const command = managedCommand(data)
+        if (command !== undefined) await store.writeAppCommand(id, command)
         else localStorage.setItem(appliedKey, current)
         failure = undefined
         events.synced()
@@ -243,9 +280,12 @@ export async function openCore(
   return {
     ...core,
     appId: id,
+    // Preview the live draft without changing the authoritative Steam snapshot.
+    previewCommand: () => managedCommand(core.settings.store.state) ?? current,
     onNotify: events.notify,
     async flush() {
       // A newer change can arrive while a native write is being verified.
+      let draining: Promise<void>
       do {
         await core.settings.flush()
         if (timer) {
@@ -253,9 +293,10 @@ export async function openCore(
           timer = undefined
           commit(revision)
         }
-        await pending
+        draining = pending
+        await draining
         await core.sync.runForProfile(id, async () => {})
-      } while (timer)
+      } while (timer || draining !== pending)
       if (failure) throw failure
     },
     dispose() {
