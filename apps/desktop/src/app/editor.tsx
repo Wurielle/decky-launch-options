@@ -3,6 +3,7 @@ import {
   Badge,
   Box,
   Button,
+  createListCollection,
   Heading,
   HStack,
   IconButton,
@@ -11,6 +12,7 @@ import {
   Menu,
   NativeSelect,
   Portal,
+  Select,
   Stack,
   Text,
   Spinner,
@@ -23,6 +25,7 @@ import {
   connectBackups,
 } from "launch-options-core/machines"
 import {
+  Activity,
   ArrowLeft,
   ChevronDown,
   ChevronUp,
@@ -39,6 +42,7 @@ import {
 } from "lucide-react"
 import {
   memo,
+  type MouseEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -58,9 +62,32 @@ type Api = ReturnType<typeof connectAppLaunchOptions>
 type Row = Api["localItems"][number]
 type OptionNode = { row: Row; children: OptionNode[] }
 
+// Named groups always have nonempty IDs. Keep this desktop-only view out of
+// the core's group namespace, even when a user has a group named "Active".
+const activeViewId = ""
+function useDesktopTabs(api: Api): Api {
+  const [showActive, setShowActive] = useState(false)
+  return {
+    ...api,
+    activeTab: showActive ? activeViewId : api.activeTab,
+    tabCounts: {
+      ...api.tabCounts,
+      // The core partitions active IDs by source tab and counts Original in Local.
+      [activeViewId]: Object.values(api.tabCounts).reduce(
+        (sum, n) => sum + n,
+        0,
+      ),
+    },
+    selectTab(id) {
+      setShowActive(id === activeViewId)
+      if (id !== activeViewId) api.selectTab(id)
+    },
+  }
+}
+
 // Use the core's sorted depths. When a parent is filtered out, promote its
 // matching descendants instead of attaching them to an unrelated sibling.
-function optionTree(items: Row[], matches: (text: string) => boolean) {
+function optionTree(items: Row[], matches: (row: Row) => boolean) {
   const roots: OptionNode[] = []
   const parents: OptionNode[] = []
   for (const row of items) {
@@ -69,7 +96,7 @@ function optionTree(items: Row[], matches: (text: string) => boolean) {
       parents[parents.length - 1].row.indentLevel >= row.indentLevel
     )
       parents.pop()
-    if (!matches(row.displayName) && !matches(row.launchOption.name)) continue
+    if (!matches(row)) continue
     const node: OptionNode = { row, children: [] }
     const siblings = parents[parents.length - 1]?.children ?? roots
     siblings.push(node)
@@ -182,7 +209,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     onNotify,
     loadSettings: false,
   })
-  const api = connectAppLaunchOptions(service)
+  const api = useDesktopTabs(connectAppLaunchOptions(service))
   const { activeTab, pendingConfirmation: prompt } = api
   const group = api.groups.find((name) => api.groupTabId(name) === activeTab)
   const [query, setQuery] = useState("")
@@ -241,11 +268,22 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   useEffect(() => setQuery(""), [activeTab])
   const term = query.trim().toLowerCase()
   const matches = (value: string) => value.toLowerCase().includes(term)
+  const activeOnly = activeTab === activeViewId && !term
+  const acrossGroups = activeOnly || !!term
+  const includeRow = (row: Row) =>
+    term
+      ? matches(row.displayName) || matches(row.launchOption.name)
+      : !activeOnly || row.isActive
   const ungrouped = { local: api.localItems, global: api.globalItems }
-  const sectionGroups = term ? ["", ...api.groups] : group ? [group] : null
+  const sectionGroups = acrossGroups
+    ? ["", ...api.groups]
+    : group
+      ? [group]
+      : null
   const originalField = (term
     ? matches("Original launch options")
-    : activeTab === "local") && (
+    : activeTab === "local" ||
+      (activeOnly && !!api.originalLaunchOptions.trim())) && (
     <Stack {...card} gap="1" as="label" fontSize="sm" fontWeight="semibold">
       Original launch options
       <Input
@@ -275,8 +313,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <OptionRow
                 row={row}
                 catalog={settings.store.state.launchOptions}
-                showGroup={!!term}
-                showFullName={!!term && groupName !== undefined}
+                showGroup={acrossGroups}
+                showFullName={acrossGroups && groupName !== undefined}
                 api={api}
                 disabled={disabled}
                 onEdit={editOption}
@@ -393,7 +431,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                           const items = name
                             ? api.groupedItems[name]
                             : ungrouped
-                          const nodes = optionTree(items[scope], matches)
+                          const nodes = optionTree(items[scope], includeRow)
                           return nodes.length ? [renderTree(nodes, name)] : []
                         })
                         const original = scope === "local" && originalField
@@ -417,7 +455,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                           activeTab === "local"
                             ? api.localItems
                             : api.globalItems,
-                          matches,
+                          includeRow,
                         ),
                       )}
                     </>
@@ -551,6 +589,7 @@ function AppPanel({
   const groups = useMemo(
     () =>
       [
+        { name: "Active", id: activeViewId, Icon: Activity },
         { name: "Local", id: "local", Icon: Monitor },
         { name: "Global", id: "global", Icon: Globe },
         ...api.groups.map((name) => ({
@@ -564,7 +603,7 @@ function AppPanel({
         Icon,
         select: () => api.selectTab(id),
         remove:
-          id === "local" || id === "global"
+          id === activeViewId || id === "local" || id === "global"
             ? undefined
             : () => api.requestDeleteGroup(name),
       })),
@@ -771,6 +810,9 @@ const GroupRow = memo(function GroupRow({
         color="inherit"
         variant="plain"
         aria-pressed={selected}
+        aria-label={
+          remove && name === "Active" ? `Active group ${count}` : undefined
+        }
         title={name}
         onClick={select}
       >
@@ -839,6 +881,115 @@ function Actions({
     </Menu.Root>
   )
 }
+// Extend the real control's pointer target without another tab stop. Direct
+// control clicks (including the switch label) and portalled menus handle
+// their own events. A drag across the command should still select its text.
+function activateOption(event: MouseEvent<HTMLDivElement>) {
+  const { currentTarget: card, target } = event
+  if (
+    event.defaultPrevented ||
+    !(target instanceof Element) ||
+    !card.contains(target) ||
+    target.closest("button, label, input, select")
+  )
+    return
+  const selection = window.getSelection()
+  if (
+    selection &&
+    !selection.isCollapsed &&
+    selection.getRangeAt(0).intersectsNode(card)
+  )
+    return
+  const control = card.querySelector<HTMLElement>(
+    'input[type="checkbox"], select, button[role="combobox"]',
+  )
+  if (!control) return
+  control.focus({ preventScroll: true })
+  if (control instanceof HTMLSelectElement) control.showPicker()
+  else control.click()
+}
+
+// WebKitGTK lacks select.showPicker(), and a synthetic click only focuses
+// a native select there. Use the same accessible trigger for field and card.
+function OptionPicker({
+  row,
+  label,
+  disabled,
+  select,
+}: {
+  row: Row
+  label: string
+  disabled: boolean
+  select: (id: string) => void
+}) {
+  const items = row.choices.map((option) => ({
+    value: option.id,
+    label: option.valueName || option.on || option.name,
+  }))
+  const root = { w: "min(44%,174px)", size: "sm", disabled } as const
+  const field = { "aria-label": label, rounded: "md", borderColor: "#53697f" }
+  if (typeof HTMLSelectElement.prototype.showPicker === "function")
+    return (
+      <NativeSelect.Root {...root}>
+        <NativeSelect.Field
+          {...field}
+          value={row.selectedId ?? ""}
+          onChange={(event) => select(event.target.value)}
+        >
+          {!row.selectedId && (
+            <option value="" disabled>
+              None
+            </option>
+          )}
+          {items.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </NativeSelect.Field>
+        <NativeSelect.Indicator />
+      </NativeSelect.Root>
+    )
+  return (
+    <Select.Root
+      {...root}
+      minW="0"
+      collection={createListCollection({ items })}
+      value={row.selectedId ? [row.selectedId] : []}
+      onValueChange={({ value }) => {
+        if (value[0]) select(value[0])
+      }}
+      positioning={{ placement: "bottom-end", sameWidth: false }}
+      lazyMount
+      unmountOnExit
+    >
+      <Select.Trigger {...field} gap="2">
+        <Select.ValueText truncate placeholder="None" />
+        <Select.Indicator flexShrink="0" boxSize="4" />
+      </Select.Trigger>
+      <Portal>
+        <Select.Positioner>
+          <Select.Content
+            aria-label={label}
+            minW="var(--reference-width)"
+            maxW="min(420px, 90vw)"
+            maxH="min(24rem, var(--available-height))"
+          >
+            {items.map((item) => (
+              <Select.Item key={item.value} item={item}>
+                <Select.ItemText overflowWrap="anywhere">
+                  {item.label}
+                </Select.ItemText>
+                <Select.ItemIndicator />
+              </Select.Item>
+            ))}
+          </Select.Content>
+        </Select.Positioner>
+      </Portal>
+    </Select.Root>
+  )
+}
+
 // The core rebuilds row objects and actions on each snapshot. Its actions
 // capture the immutable catalog, including choices outside the visible group.
 // Refresh every row when that catalog changes, otherwise only affected rows.
@@ -893,6 +1044,9 @@ function OptionRowView({
       minH="44px"
       gap="1"
       pe="1.5"
+      role="group"
+      cursor={disabled ? undefined : "pointer"}
+      onClick={disabled ? undefined : activateOption}
       data-checked={isActive ? "" : undefined}
       _checked={{ bg: "#1c3b56" }}
     >
@@ -944,29 +1098,12 @@ function OptionRowView({
         )}
       </Box>
       {item.valueId ? (
-        <NativeSelect.Root w="min(44%,174px)" size="sm" disabled={disabled}>
-          <NativeSelect.Field
-            aria-label={label}
-            rounded="md"
-            borderColor="#53697f"
-            value={row.selectedId ?? ""}
-            onChange={(event) =>
-              api.selectValueId(item.valueId, event.target.value)
-            }
-          >
-            {!row.selectedId && (
-              <option value="" disabled>
-                None
-              </option>
-            )}
-            {row.choices.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.valueName || option.on || option.name}
-              </option>
-            ))}
-          </NativeSelect.Field>
-          <NativeSelect.Indicator />
-        </NativeSelect.Root>
+        <OptionPicker
+          row={row}
+          label={label}
+          disabled={disabled}
+          select={(id) => api.selectValueId(item.valueId, id)}
+        />
       ) : (
         <Toggle
           label={label}

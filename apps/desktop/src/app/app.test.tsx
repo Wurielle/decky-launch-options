@@ -17,7 +17,7 @@ import {
   within,
 } from "@testing-library/react"
 import { StrictMode } from "react"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import App from "./app"
 import { optionCounts } from "./desktop-core"
 import type { LibrarySnapshot } from "./steam"
@@ -105,7 +105,14 @@ function start(snapshot = library, native = false) {
   return commands
 }
 
+// jsdom has no native picker. Exercise the WebView2 path by default and
+// remove the mock when testing the WebKitGTK combobox.
+beforeEach(() => {
+  HTMLSelectElement.prototype.showPicker = vi.fn()
+})
+
 afterEach(() => {
+  Reflect.deleteProperty(HTMLSelectElement.prototype, "showPicker")
   cleanup()
   localStorage.clear()
   vi.restoreAllMocks()
@@ -496,6 +503,154 @@ test("uses the current value and account without exposing a badge or manual save
 const groupCount = (name: string) =>
   screen.getByTitle(name).lastElementChild?.textContent
 
+test("places Active above Local but opens each app on Local", async () => {
+  const api = start()
+  await openEditor()
+  const active = screen.getByTitle("Active")
+  const local = screen.getByTitle("Local")
+  expect(active.parentElement?.nextElementSibling).toBe(local.parentElement)
+  expect(active.getAttribute("aria-pressed")).toBe("false")
+  expect(local.getAttribute("aria-pressed")).toBe("true")
+  expect(groupCount("Active")).toBe("1")
+  fireEvent.click(active)
+  expect(scopeHeadings()).toEqual(["Local"])
+  expect(editor().value).toBe("-current")
+  fireEvent.click(button("Back to apps"))
+  await screen.findByText("All apps")
+  await openEditor()
+  expect(screen.getByTitle("Local").getAttribute("aria-pressed")).toBe("true")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("keeps Active live across sources, dropdown changes, search and clearing Original", async () => {
+  const mode = { name: "Video mode", valueId: "video", group: "Graphics" }
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ launchOptionSort: "local-active" }),
+  )
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        { id: "off", name: "Windowed", off: "-windowed" },
+        { id: "parent", name: "Video", group: "Graphics", on: "-video" },
+        {
+          ...mode,
+          id: "fast",
+          valueName: "Fast",
+          on: "-fast",
+          fallbackValue: true,
+        },
+        { ...mode, id: "none", valueName: "None", off: "-ignored" },
+        { ...mode, id: "other", group: "Other", on: "-other" },
+        { id: "global", name: "Log", enableGlobally: true, on: "-log" },
+        {
+          id: "named",
+          name: "Log",
+          group: "Tools",
+          enableGlobally: true,
+          on: "-tools",
+        },
+      ],
+    }),
+  )
+  const api = start()
+  await openEditor()
+  const active = await selectGroup("Active")
+  expect(scopeHeadings()).toEqual(["Local", "Global"])
+  expect(groupCount("Active")).toBe("5")
+  expect(screen.getAllByLabelText("Original launch options")).toHaveLength(1)
+  const picker = screen.getByRole<HTMLSelectElement>("combobox")
+  expect(picker.value).toBe("fast")
+  expect(picker.closest("li")?.textContent).toContain("Graphics")
+  expect(screen.queryByLabelText("Video")).toBeNull()
+  expect(screen.getByLabelText<HTMLInputElement>("Windowed").checked).toBe(
+    false,
+  )
+  const logs = section("Global").getAllByLabelText("Log")
+  expect(logs).toHaveLength(2)
+  expect(logs[1].closest("li")?.textContent).toContain("Tools")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(section("Global").getByText("Tools"))
+  await waitFor(() => expect(groupCount("Active")).toBe("4"))
+  expect(groupCount("Tools")).toBe("0")
+  expect(groupCount("Global")).toBe("1")
+  expect(screen.getByLabelText("Log")).toBe(logs[0])
+  fireEvent.change(picker, { target: { value: "none" } })
+  await waitFor(() => expect(groupCount("Active")).toBe("3"))
+  expect(screen.queryByRole("combobox")).toBeNull()
+  expect(groupCount("Graphics")).toBe("0")
+  searchOptions("video")
+  expect(screen.getAllByRole("combobox")).toHaveLength(2)
+  expect(screen.getByLabelText("Video")).toBeTruthy()
+  searchOptions("   ")
+  expect(active.getAttribute("aria-pressed")).toBe("true")
+  expect(screen.queryByRole("combobox")).toBeNull()
+  fireEvent.click(screen.getByText("Windowed"))
+  await waitFor(() => expect(groupCount("Active")).toBe("2"))
+  expect(screen.queryByLabelText("Windowed")).toBeNull()
+  change("   ")
+  await waitFor(() => expect(groupCount("Active")).toBe("1"))
+  expect(scopeHeadings()).toEqual(["Global"])
+  expect(screen.queryByLabelText("Original launch options")).toBeNull()
+  expect(groupCount("Local")).toBe("0")
+  expect(active.getAttribute("aria-pressed")).toBe("true")
+})
+
+test("distinguishes an empty Active view from a named Active group and keeps new options ungrouped", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        { id: "debug", name: "Debug", group: "Active", on: "-debug" },
+      ],
+    }),
+  )
+  const api = start()
+  api.get_live_launch_options.mockResolvedValue("")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await waitForOptions("")
+  const [active, named] = screen.getAllByTitle("Active")
+  expect(
+    named.parentElement?.contains(button("Group actions for Active")),
+  ).toBe(true)
+  fireEvent.click(named)
+  await screen.findByLabelText("Debug")
+  fireEvent.click(active)
+  expect(scopeHeadings()).toEqual([])
+  expect(active.textContent).toBe("Active0")
+  expect(screen.queryByLabelText("Debug")).toBeNull()
+  expect(screen.queryByLabelText("Original launch options")).toBeNull()
+  searchOptions("Debug")
+  fireEvent.click(screen.getByText("Debug"))
+  await waitFor(() => expect(active.textContent).toBe("Active1"))
+  searchOptions("")
+  expect(named.getAttribute("aria-pressed")).toBe("false")
+  expect(named.textContent).toBe("Active1")
+  fireEvent.click(button("Debug actions"))
+  fireEvent.click(await screen.findByText("Edit"))
+  const edit = within(await screen.findByRole("dialog"))
+  fireEvent.click(edit.getByText("Advanced"))
+  expect((await edit.findByLabelText<HTMLInputElement>("Group")).value).toBe(
+    "Active",
+  )
+  fireEvent.click(edit.getByText("Done"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Add launch option"))
+  const create = within(await screen.findByRole("dialog"))
+  fireEvent.click(create.getByText("Advanced"))
+  expect((await create.findByLabelText<HTMLInputElement>("Group")).value).toBe(
+    "",
+  )
+  expect(
+    create.getByLabelText<HTMLInputElement>("Enable globally").checked,
+  ).toBe(false)
+})
+
 test("highlights the effective switch command and only the selected dropdown command", async () => {
   const mode = { name: "Renderer", valueId: "renderer" }
   localStorage.setItem(
@@ -613,6 +768,125 @@ test("keeps app, tab and search activity aligned with the contributing commands"
     false,
   )
   expect(section("Local").getAllByRole("combobox")).toHaveLength(1)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+async function openClickableRows(snapshot = library) {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ showCommands: true }),
+  )
+  const mode = { name: "Video mode", valueId: "mode", group: "Graphics" }
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        { id: "hud", name: "Video HUD", on: "-hud" },
+        { id: "fps", name: "Video HUD FPS", on: "-fps" },
+        { id: "log", name: "Video log", on: "-log", enableGlobally: true },
+        { ...mode, id: "high", valueName: "High", on: "-high" },
+        {
+          ...mode,
+          id: "low",
+          valueName: "Low",
+          on: "-low",
+          fallbackValue: true,
+        },
+      ],
+    }),
+  )
+  const api = start(snapshot)
+  await openEditor()
+  return api
+}
+
+test("extends the switch target to the card without activating from menus, selections or gutters", async () => {
+  const api = await openClickableRows()
+  const toggle = screen.getByLabelText<HTMLInputElement>("Video HUD")
+  const card = toggle.closest('[role="group"]')!
+  const command = screen.getByText("ON: -hud")
+  const clicks = vi.fn()
+  toggle.addEventListener("click", clicks)
+  const selection = window.getSelection()!
+  selection.selectAllChildren(command)
+  fireEvent.click(command)
+  selection.removeAllRanges()
+  fireEvent.click(screen.getByText("FPS").closest("li")!)
+  fireEvent.click(button("Video HUD actions"))
+  fireEvent.click(await screen.findByText("Remove"))
+  fireEvent.click(await screen.findByText("Cancel"))
+  expect(clicks).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  for (const target of [
+    screen.getByText("Video HUD"),
+    command,
+    card,
+    toggle.closest("label")!,
+  ]) {
+    const before = toggle.checked
+    fireEvent.click(target)
+    await waitFor(() => expect(toggle.checked).toBe(!before))
+  }
+  expect(clicks).toHaveBeenCalledTimes(4)
+  await selectGroup("Global")
+  fireEvent.click(screen.getByText("Video log"))
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLInputElement>("Video log").checked).toBe(
+      false,
+    ),
+  )
+})
+
+test("opens only the clicked native picker from named and cross-group rows", async () => {
+  const api = await openClickableRows()
+  await selectGroup("Graphics")
+  const picker = screen.getByLabelText<HTMLSelectElement>("Video mode")
+  fireEvent.click(screen.getByText("Video mode"))
+  expect(document.activeElement).toBe(picker)
+  fireEvent.click(screen.getByText("ON: -low"))
+  fireEvent.click(picker.closest('[role="group"]')!)
+  fireEvent.click(picker)
+  expect(picker.showPicker).toHaveBeenCalledTimes(3)
+  fireEvent.click(screen.getByTitle("Local"))
+  await waitForOptions("-current")
+  searchOptions("Video")
+  const searchPicker = section("Local").getByRole<HTMLSelectElement>("combobox")
+  fireEvent.click(section("Local").getByText("Graphics"))
+  expect(vi.mocked(searchPicker.showPicker).mock.contexts[3]).toBe(searchPicker)
+  expect(searchPicker.value).toBe("low")
+  fireEvent.click(button("Video mode actions"))
+  await screen.findByText("Edit")
+  expect(searchPicker.showPicker).toHaveBeenCalledTimes(4)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("opens a real listbox on engines without native showPicker and commits only the chosen value", async () => {
+  Reflect.deleteProperty(HTMLSelectElement.prototype, "showPicker")
+  const api = await openClickableRows()
+  await selectGroup("Graphics")
+  const trigger = screen.getByRole("combobox", { name: "Video mode" })
+  fireEvent.click(screen.getByText("Video mode"))
+  const popup = await screen.findByRole("listbox")
+  popup.scrollTo = vi.fn()
+  expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(within(popup).getByText("High"))
+  await waitFor(() => expect(trigger.textContent).toBe("High"))
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+})
+
+test("leaves disabled cards inert in search", async () => {
+  const api = await openClickableRows({ ...library, canWrite: false })
+  searchOptions("Video")
+  const picker = section("Local").getByRole<HTMLSelectElement>("combobox")
+  const toggle = section("Global").getByLabelText<HTMLInputElement>("Video log")
+  fireEvent.click(section("Global").getByText("Video log"))
+  fireEvent.click(section("Local").getByText("ON: -low"))
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(true)
+  expect(picker.disabled).toBe(true)
+  expect(picker.showPicker).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -1141,7 +1415,7 @@ async function openGroupedEditor(snapshot = library) {
 
 test("places group actions beside named tabs and edits the clicked group during search", async () => {
   await openGroupedEditor()
-  for (const name of ["Local", "Global"]) {
+  for (const name of ["Active", "Local", "Global"]) {
     const tab = screen.getByText(name).closest("button")!
     const spacer = tab.nextElementSibling as HTMLElement
     expect(spacer.getAttribute("aria-hidden")).toBe("true")
