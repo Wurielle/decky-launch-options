@@ -255,7 +255,7 @@ test("refuses Steam writes when the native settings, runtime or account checks f
   const { edit, apply, notify } = await setup(
     "",
     catalog,
-    "Steam Flatpak cannot verify the shared launcher",
+    "Cannot verify the shared launcher in Flatpak",
   )
   await expect(edit()).rejects.toThrow(/Flatpak/)
   expect(apply).not.toHaveBeenCalled()

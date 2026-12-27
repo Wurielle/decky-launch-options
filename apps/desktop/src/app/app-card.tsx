@@ -9,7 +9,6 @@ import {
 } from "@chakra-ui/react"
 import { AppWindow, Play, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
-import { SiSteam } from "react-icons/si"
 import { artworkUrl, type InstalledGame } from "./steam"
 import { DesktopTooltip } from "./desktop-tooltip"
 
@@ -149,18 +148,15 @@ export function AppCard({
         >
           {app.name}
         </Text>
-        <HStack
+        <Text
           position="relative"
           fontSize="xs"
-          color="fg.muted"
+          color="fg"
           lineHeight="16px"
-          gap="1.5"
+          truncate
         >
-          <SiSteam size={14} aria-hidden style={{ flexShrink: 0 }} />
-          <Text color="fg" truncate>
-            Steam · {played}
-          </Text>
-        </HStack>
+          {played}
+        </Text>
       </Flex>
       <DesktopTooltip
         label={overCount ? countHint : `${app.name} · App ID ${app.appId}`}
@@ -204,7 +200,7 @@ export function AppCard({
           </HStack>
         </chakra.button>
       </DesktopTooltip>
-      <DesktopTooltip label={`Run ${app.name} in Steam`}>
+      <DesktopTooltip label={`Run ${app.name}`}>
         <IconButton
           aria-label={`Run ${app.name}`}
           position={list ? "relative" : "absolute"}

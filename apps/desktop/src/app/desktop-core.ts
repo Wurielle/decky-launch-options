@@ -22,11 +22,12 @@ import { runnerLibrary, runnerHistory, type RunnerSnapshot } from "./runner"
 import { steamCommand } from "./options"
 import { saveOptions, type InstalledGame } from "./steam"
 
+export const autoManageLabel = "Auto-manage launch options"
 const scopes = [
   {
     id: "steam",
-    label: "Auto-manage Steam App Launch Options",
-    description: "Manage the Launch Options field for Steam apps automatically",
+    label: autoManageLabel,
+    description: "Manage app launch options automatically",
     defaultEnabled: true,
   },
 ]
@@ -221,7 +222,7 @@ export async function openCore(
   }
   const store: StoreAdapter = {
     id: "steam",
-    label: "Steam",
+    label: "App library",
     autoManageScopes: scopes,
     capabilities: {
       autoManage: true,
@@ -244,7 +245,7 @@ export async function openCore(
     },
     async writeAppCommand(app, value) {
       if (!writable || app !== id)
-        throw new Error("Steam launch options are read-only.")
+        throw new Error("Launch options are read-only.")
       await serialize(async () => {
         if (!shared && current === value) {
           localStorage.setItem(appliedKey, current)
@@ -261,7 +262,7 @@ export async function openCore(
           : await saveOptions(appId, account, value, current)
         if (result.appId !== appId || result.savedValue !== value)
           throw new Error(
-            "Steam returned a different value. Reload to check the saved options.",
+            "The client returned a different value. Reload to check the saved options.",
           )
         current = value
         events.updated(value)
@@ -294,7 +295,7 @@ export async function openCore(
     getDebugLog: async () => null,
     loadSettings: async () => data,
     async saveSettings(next) {
-      if (!writable) throw new Error("Steam launch options are read-only.")
+      if (!writable) throw new Error("Launch options are read-only.")
       if (shared) await serialize(() => saveShared(next))
       else localStorage.setItem(key, JSON.stringify(next))
       const originalChanged =
@@ -419,7 +420,7 @@ export async function openCore(
         failure = error instanceof Error ? error : new Error(String(error))
         events.notify({
           tone: "error",
-          title: "Could not update Steam",
+          title: "Could not update launch options",
           body: failure.message,
         })
       })

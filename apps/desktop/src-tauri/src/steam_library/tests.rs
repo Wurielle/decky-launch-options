@@ -59,6 +59,7 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
         snapshot.ipc_status
     );
     assert_eq!(snapshot.active_user, 42);
+    assert_eq!(snapshot.ipc_status, "Connected. Changes apply immediately.");
     let catalog = crate::runner::Library(root.join(".dlo"));
     let mut edit = crate::runner::CatalogChange {
         active_user: 43,
@@ -156,7 +157,8 @@ fn scans_both_library_formats_deduplicates_and_checks_ids() {
         .unwrap();
         let snap = steam.snapshot().unwrap();
         assert_eq!(snap.active_user, 42);
-        assert!(snap.can_write && !snap.ipc_connected && !snap.ipc_status.is_empty());
+        assert!(snap.can_write && !snap.ipc_connected);
+        assert!(snap.ipc_status.starts_with("The store client is closed."));
         assert_eq!(
             snap.games.iter().map(|g| g.app_id).collect::<Vec<_>>(),
             [8, 7, 228980]
@@ -260,6 +262,10 @@ fn round_trip_unicode_escaping_backup_and_clear_preserve_unrelated_bytes() {
     let value = "  \"C:\\ゲーム\\bin\" %command% 😺\n\t\r ";
     let saved = steam.save(7, 42, value, "old").unwrap();
     assert_eq!(saved.app_id, 7);
+    assert_eq!(
+        saved.message,
+        "Saved launch options for the next client session."
+    );
     assert_eq!(saved.saved_value, value);
     assert_eq!(steam.options(7, 42).unwrap(), value);
     let edited = fs::read_to_string(&path).unwrap();
@@ -374,7 +380,7 @@ fn refuses_running_unknown_and_starting_steam() {
     let (_dir, mut steam) = fixture();
     steam.inspect = || Ok(State::Running);
     let snap = steam.snapshot().unwrap();
-    assert!(!snap.can_write && !snap.ipc_connected && snap.ipc_status.contains("Exit Steam"));
+    assert!(!snap.can_write && !snap.ipc_connected && snap.ipc_status.contains(EXIT_STEAM));
     assert_eq!(steam.options(7, 42).unwrap(), "old");
     assert!(steam.save(7, 42, "new", "old").is_err());
     steam.inspect = || Err("unknown".into());

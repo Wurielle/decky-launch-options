@@ -87,7 +87,7 @@ impl SteamIpcClient {
             .map_err(Clone::clone)?;
         type CreateInterfaceFn = unsafe extern "C" fn(*const c_char, *mut c_int) -> *mut c_void;
         let create_interface = unsafe { module.get::<CreateInterfaceFn>(c"CreateInterface") }
-            .map_err(|e| format!("Cannot access Steam IPC: {e}"))?;
+            .map_err(|e| format!("Cannot access client IPC: {e}"))?;
         let iface_name = c"CLIENTENGINE_INTERFACE_VERSION005";
         let mut ret_code: c_int = 0;
         let client_engine = unsafe { create_interface(iface_name.as_ptr(), &mut ret_code) };
@@ -100,14 +100,14 @@ impl SteamIpcClient {
         let engine_vtable = unsafe { *(client_engine as *const *const usize) };
 
         if engine_vtable.is_null() {
-            return Err("Steam client engine is unavailable.".into());
+            return Err("The store client engine is unavailable.".into());
         }
         type CreateSteamPipeFn = unsafe extern "C" fn(*mut c_void) -> HSteamPipe;
         let create_pipe: CreateSteamPipeFn =
             unsafe { std::mem::transmute(*engine_vtable.add(SLOT_CREATE_STEAM_PIPE)) };
         let pipe = unsafe { create_pipe(client_engine) };
         if pipe == 0 {
-            return Err("IClientEngine::CreateSteamPipe returned 0.".into());
+            return Err("The client returned 0 when opening the IPC pipe.".into());
         }
 
         type ConnectToGlobalUserFn = unsafe extern "C" fn(*mut c_void, HSteamPipe) -> HSteamUser;
@@ -116,7 +116,7 @@ impl SteamIpcClient {
         let user = unsafe { connect_user(client_engine, pipe) };
         if user == 0 {
             return Err(
-                "IClientEngine::ConnectToGlobalUser returned 0 (is a Steam user logged in?)."
+                "IClientEngine::ConnectToGlobalUser returned 0. Check that you are signed in."
                     .into(),
             );
         }
@@ -136,7 +136,7 @@ impl SteamIpcClient {
             Some(".?AVIClientConfigStoreMap@@") | Some(".?AVCConfigStore@@") => {}
             other => {
                 return Err(format!(
-                    "Safety check failed: slot {SLOT_GET_ICLIENT_CONFIG_STORE} returned unexpected RTTI {other:?}. Steam client vtable layout may have changed."
+                    "Safety check failed: slot {SLOT_GET_ICLIENT_CONFIG_STORE} returned unexpected RTTI {other:?}. The client vtable layout may have changed."
                 ));
             }
         }
@@ -171,12 +171,12 @@ impl SteamIpcClient {
                 c_default.as_ptr(),
             );
             if ptr.is_null() {
-                Err("Steam failed to read launch options.".into())
+                Err("The client could not read launch options.".into())
             } else {
                 CStr::from_ptr(ptr)
                     .to_str()
                     .map(str::to_owned)
-                    .map_err(|_| "Steam returned invalid text.".into())
+                    .map_err(|_| "The client returned invalid text.".into())
             }
         }
     }
@@ -203,14 +203,14 @@ impl SteamIpcClient {
                 c_key.as_ptr(),
                 c_val.as_ptr(),
             ) {
-                return Err("Steam rejected the launch options.".into());
+                return Err("The client rejected the launch options.".into());
             }
             if options.is_empty() {
                 type RemoveKeyFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char) -> bool;
                 let remove: RemoveKeyFn = std::mem::transmute(*vtable.add(SLOT_CS_REMOVE_KEY));
                 if !remove(self.config_store, E_CONFIG_STORE_USER_LOCAL, c_key.as_ptr()) {
                     return Err(
-                        "Steam could not remove launch options. Refresh to check the result."
+                        "The client could not remove launch options. Refresh to check the result."
                             .into(),
                     );
                 }
@@ -220,14 +220,15 @@ impl SteamIpcClient {
             let flush: FlushToDiskFn = std::mem::transmute(*vtable.add(SLOT_CS_FLUSH_TO_DISK));
             if !flush(self.config_store, false) {
                 return Err(
-                    "Steam could not flush the change to disk. Refresh to check the result.".into(),
+                    "The client could not flush the change to disk. Refresh to check the result."
+                        .into(),
                 );
             }
         }
         let saved = self.get_launch_options(app_id)?;
         if saved != options {
             return Err(
-                "Steam returned a different value after saving. Refresh to check the result."
+                "The client returned a different value after saving. Refresh to check the result."
                     .into(),
             );
         }
@@ -237,7 +238,7 @@ impl SteamIpcClient {
     fn check_account(&self) -> Result<(), String> {
         match platform::state()? {
             State::Live { pid, user } if pid == self.steam_pid && user == self.user => Ok(()),
-            _ => Err("Steam session changed. Refresh before continuing.".into()),
+            _ => Err("The client session changed. Refresh before continuing.".into()),
         }
     }
 }
@@ -249,7 +250,7 @@ pub fn with_steam_ipc<T>(
 ) -> Result<T, String> {
     let mut guard = IPC_SINGLETON
         .lock()
-        .map_err(|_| "Steam IPC unavailable. Restart Launch Options.")?;
+        .map_err(|_| "Client IPC unavailable. Restart Launch Options.")?;
     if guard
         .as_ref()
         .is_none_or(|client| client.steam_pid != pid || client.user != user)

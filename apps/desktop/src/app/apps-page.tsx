@@ -10,6 +10,7 @@ import {
   Heading,
   HStack,
   IconButton,
+  Image,
   Portal,
   Spinner,
   Stack,
@@ -23,13 +24,13 @@ import {
   List,
   RefreshCw,
   Settings,
-  SquareTerminal,
   Terminal,
   X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { SiSteam } from "react-icons/si"
 import {
+  autoManageLabel,
   optionCounts,
   libraryPreferences,
   type DesktopCore,
@@ -157,7 +158,7 @@ function LibrarySettings({
                 />
                 {(
                   [
-                    ["steam", "Auto-manage Steam App Launch Options"],
+                    ["steam", autoManageLabel],
                     ["useHierarchy", "Enable hierarchy display"],
                     ["showCommands", "Show commands"],
                   ] as const
@@ -350,7 +351,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         </Box>
         <Box position="absolute" zIndex="-1" inset="0" background={dots} />
         <HStack minH="10" ps={{ base: "0", lg: "2" }} gap="2">
-          <SquareTerminal size={28} color="var(--dlo-accent)" />
+          <Image src="/icon.svg" alt="" boxSize="7" flexShrink="0" />
           <Text
             fontSize={{ base: "md", lg: "17px" }}
             whiteSpace="nowrap"
@@ -493,7 +494,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 fontWeight="semibold"
                 letterSpacing="-0.75px"
               >
-                {steamOnly ? "Steam apps" : "All apps"}
+                {steamOnly ? "Apps" : "All apps"}
               </Heading>
               <Badge bg="bg.indicator" color="fg" size="lg">
                 {visible.length}

@@ -43,7 +43,7 @@ impl Object {
             .filter(|e| e.key.eq_ignore_ascii_case(key));
         let first = matches.next();
         if matches.next().is_some() {
-            return Err(format!("Duplicate {key} in Steam configuration."));
+            return Err(format!("Duplicate {key} in the client configuration."));
         }
         Ok(first)
     }

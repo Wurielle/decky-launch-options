@@ -8,8 +8,8 @@ use std::path::Path;
 type Ptr = *mut c_void;
 type Result<T> = std::result::Result<T, &'static str>;
 const USER_LOCAL: i32 = 3;
-const SESSION: &str = "Steam session changed. Refresh the library.";
-const INTERFACE: &str = "Unsupported Steam client interface.";
+const SESSION: &str = "The client session changed. Refresh the library.";
+const INTERFACE: &str = "Unsupported store client interface.";
 
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -92,11 +92,11 @@ impl Client {
             )?;
             let pipe = method!(api, 0, () -> i32)(api.0);
             if pipe == 0 {
-                return Err("Steam did not open an IPC pipe.");
+                return Err("The client did not open an IPC pipe.");
             }
             let user = method!(api, 2, (i32) -> i32)(api.0, pipe);
             if user == 0 {
-                return Err("Sign in to Steam and refresh.");
+                return Err("Sign in to the store client and refresh.");
             }
             let account = Interface::checked(
                 method!(api, 5, (i32, i32, *const c_char) -> Ptr)(
@@ -125,7 +125,7 @@ impl Client {
         let user = self.account;
         unsafe {
             if !method!(user, 1, () -> bool)(user.0) {
-                return Err("Sign in to Steam and refresh.");
+                return Err("Sign in to the store client and refresh.");
             }
             let id = method!(user, 2, () -> u64)(user.0);
             if id >> 32 != 0x0110_0001 || id as u32 == 0 {
@@ -141,12 +141,12 @@ impl Client {
             let get = method!(store, 5, (i32, *const c_char, *const c_char) -> *const c_char);
             let ptr = get(store.0, USER_LOCAL, key.as_ptr(), c"".as_ptr());
             if ptr.is_null() {
-                return Err("Steam failed to read launch options.");
+                return Err("The client could not read launch options.");
             }
             CStr::from_ptr(ptr)
                 .to_str()
                 .map(str::to_owned)
-                .map_err(|_| "Invalid Steam text.")
+                .map_err(|_| "The client returned invalid text.")
         }
     }
 
@@ -156,7 +156,7 @@ impl Client {
         unsafe {
             let set = method!(store, 13, (i32, *const c_char, *const c_char) -> bool);
             if !set(store.0, USER_LOCAL, key.as_ptr(), value.as_ptr()) {
-                return Err("Steam rejected the launch options.");
+                return Err("The client rejected the launch options.");
             }
             if value.as_bytes().is_empty()
                 && !method!(store, 16, (i32, *const c_char) -> bool)(
@@ -165,11 +165,11 @@ impl Client {
                     key.as_ptr(),
                 )
             {
-                return Err("Steam could not clear the options. Reload to check the result.");
+                return Err("The client could not clear the options. Reload to check the result.");
             }
             if !method!(store, 18, (bool) -> bool)(store.0, false) {
                 return Err(
-                    "Steam could not flush the change to disk. Reload to check the result.",
+                    "The client could not flush the change to disk. Reload to check the result.",
                 );
             }
         }
@@ -188,7 +188,7 @@ impl Drop for Client {
 }
 
 fn run(input: &str) -> Result<String> {
-    let bad = "Invalid Steam IPC request.";
+    let bad = "Invalid client IPC request.";
     let mut args = std::env::args_os().skip(1);
     let lib = args.next().ok_or(bad)?;
     let pid_path = args.next().ok_or(bad)?;
@@ -236,7 +236,9 @@ fn run(input: &str) -> Result<String> {
                 client.set(&key, new)?;
                 current = client.get(&key)?;
                 if current != new {
-                    return Err("Steam returned a different value. Reload to check the result.");
+                    return Err(
+                        "The client returned a different value. Reload to check the result.",
+                    );
                 }
             }
         }

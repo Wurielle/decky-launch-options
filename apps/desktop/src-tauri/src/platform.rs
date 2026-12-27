@@ -42,15 +42,16 @@ pub fn linux_path(home: &Path, data: Option<&Path>) -> Result<PathBuf, String> {
         if path.join("steamapps").is_dir() && path.join("userdata").is_dir() {
             return path
                 .canonicalize()
-                .map_err(|e| format!("Cannot open Steam folder: {e}"));
+                .map_err(|e| format!("Cannot open the client folder: {e}"));
         }
     }
-    Err("Cannot find Steam. Install Steam and sign in first.".into())
+    Err("Cannot find the store client. Install it and sign in first.".into())
 }
 
 #[cfg(target_os = "linux")]
 pub fn state() -> Result<State, String> {
-    linux_state(Path::new("/proc")).map_err(|e| format!("Cannot check Steam processes: {e}"))
+    linux_state(Path::new("/proc"))
+        .map_err(|e| format!("Cannot check for running store processes: {e}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -110,7 +111,7 @@ pub fn linux_state(proc: &Path) -> std::io::Result<State> {
 fn steam_key() -> Result<winreg::RegKey, String> {
     winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\Valve\Steam")
-        .map_err(|e| format!("Cannot read Steam registry: {e}"))
+        .map_err(|e| format!("Cannot read the store client’s registry settings: {e}"))
 }
 
 #[cfg(windows)]
@@ -122,7 +123,7 @@ pub fn steam_path() -> Result<PathBuf, String> {
         .filter(|root| root.is_absolute() && root.is_dir())
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Steam"));
     if !root.is_dir() {
-        return Err("Cannot locate Steam. Install Steam and sign in first.".into());
+        return Err("Cannot find the store client. Install it and sign in first.".into());
     }
     Ok(root)
 }
@@ -214,12 +215,12 @@ pub fn state() -> Result<State, String> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn steam_path() -> Result<PathBuf, String> {
-    Err("Steam support requires Linux or Windows.".into())
+    Err("Store integration requires Linux or Windows.".into())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn state() -> Result<State, String> {
-    Err("Steam support requires Linux or Windows.".into())
+    Err("Store integration requires Linux or Windows.".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -227,9 +228,9 @@ pub fn open_steam(uri: &str) -> Result<(), String> {
     let status = std::process::Command::new("xdg-open")
         .arg(uri)
         .status()
-        .map_err(|e| format!("Cannot open Steam: {e}"))?;
+        .map_err(|e| format!("Cannot open the store client: {e}"))?;
     if !status.success() {
-        return Err("Cannot open Steam. Check the steam:// handler for your installation.".into());
+        return Err("Cannot open the store client. Check its URL handler.".into());
     }
     Ok(())
 }
@@ -279,7 +280,11 @@ fn shell_open(target: &std::ffi::OsStr, explore: bool) -> Result<(), String> {
         )
     };
     if result as isize <= 32 {
-        let name = if explore { "app folder" } else { "Steam" };
+        let name = if explore {
+            "app folder"
+        } else {
+            "store client"
+        };
         return Err(format!(
             "Cannot open {name} (shell error {}).",
             result as isize
@@ -290,7 +295,7 @@ fn shell_open(target: &std::ffi::OsStr, explore: bool) -> Result<(), String> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_steam(_: &str) -> Result<(), String> {
-    Err("Steam support requires Linux or Windows.".into())
+    Err("Store integration requires Linux or Windows.".into())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

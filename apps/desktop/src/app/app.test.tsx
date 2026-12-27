@@ -39,7 +39,7 @@ const library: LibrarySnapshot = {
   activeUser: 1234,
   ipcConnected: false,
   canWrite: true,
-  ipcStatus: "Steam is closed.",
+  ipcStatus: "The store client is closed.",
   games: [
     game,
     {
@@ -228,7 +228,7 @@ test("offers only Last played and Name in the library grid and Steam list", asyn
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
   fireEvent.click(screen.getByRole("button", { name: /^Steam / }))
   fireEvent.click(button("List view"))
-  expect(screen.getByRole("heading", { name: "Steam apps" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Apps" })).toBeTruthy()
   await sortBy("Last played")
   expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
 })
@@ -429,6 +429,35 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
   }
 })
 
+test("limits store branding to the library filter and keeps user names and commands intact", async () => {
+  const name = "Steam-powered train"
+  const command = "SteamDeck=1 %command% -steam"
+  const api = start({ ...library, games: [{ ...game, name, lastPlayed: 0 }] })
+  api.get_live_launch_options.mockResolvedValue(command)
+  await screen.findByText(name)
+  const filter = button("Steam 1")
+  const main = within(screen.getByRole("main"))
+  for (const view of ["Grid view", "List view"]) {
+    fireEvent.click(button(view))
+    expect(main.getByText("Never played")).toBeTruthy()
+    expect(main.getAllByText(/steam/i)).toHaveLength(1)
+    expect(main.getByText(name)).toBeTruthy()
+  }
+  fireEvent.click(filter)
+  expect(filter.getAttribute("aria-current")).toBe("page")
+  expect(main.getByRole("heading", { name: "Apps" })).toBeTruthy()
+  fireEvent.click(button(`Edit launch options for ${name}`))
+  await waitForOptions(command)
+  expect(main.getByText("App ID 100")).toBeTruthy()
+  expect(main.getByRole("heading", { name })).toBeTruthy()
+  expect(main.queryByText("Steam")).toBeNull()
+  fireEvent.click(button("Advanced"))
+  expect(
+    await main.findByText('Disable "Auto-manage launch options" for this app'),
+  ).toBeTruthy()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("shows a compact app hint on keyboard focus and dismisses it without navigating", async () => {
   start()
   const card = await screen.findByRole("button", {
@@ -451,7 +480,8 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
   const settings = within(await screen.findByRole("dialog"))
-  expect(settings.queryByText("Steam")).toBeNull()
+  expect(settings.queryByText(/steam/i)).toBeNull()
+  expect(settings.getByLabelText("Auto-manage launch options")).toBeTruthy()
   expect(settings.queryByText(library.ipcStatus)).toBeNull()
   expect(settings.queryByText(library.steamPath)).toBeNull()
   expect(settings.queryByRole("button", { name: "Done" })).toBeNull()
@@ -547,14 +577,14 @@ test("groups both libraries above the independent definition managers", async ()
     button("Env. variable merges"),
   ])
   fireEvent.click(steam)
-  expect(screen.getByRole("heading", { name: "Steam apps" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Apps" })).toBeTruthy()
   fireEvent.click(shortcut)
   await screen.findByText("New launch option")
   expect(shortcut.getAttribute("aria-current")).toBe("page")
   expect(steam.hasAttribute("aria-current")).toBe(false)
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   fireEvent.click(steam)
-  await screen.findByRole("heading", { name: "Steam apps" })
+  await screen.findByRole("heading", { name: "Apps" })
   fireEvent.click(button("All apps"))
   await screen.findByRole("heading", { name: "All apps" })
   expect(button("All apps").getAttribute("aria-current")).toBe("page")
@@ -799,8 +829,13 @@ test("keeps navigation mounted during page loads and ignores a cancelled app rea
   const api = start()
   const sidebar = screen.getByRole("complementary")
   const main = screen.getByRole("main")
+  // The browser preview serves the favicon at this exact path, without query strings.
+  const logo = () => sidebar.querySelector('img[src="/icon.svg"]')
+  const brand = logo()
+  expect(brand?.getAttribute("alt")).toBe("")
   const loading = () => {
     expect(screen.getByRole("complementary")).toBe(sidebar)
+    expect(logo()).toBe(brand)
     expect(main.getAttribute("aria-busy")).toBe("true")
     expect(within(main).getByRole("status", { name: "Loading" })).toBeTruthy()
     expect(main.textContent).toBe("")
@@ -829,6 +864,7 @@ test("keeps navigation mounted during page loads and ignores a cancelled app rea
   expect(screen.getByRole("heading", { name: "Lighthouse" })).toBeTruthy()
   expect(main.getAttribute("aria-busy")).toBe("false")
   expect(screen.getByRole("complementary")).toBe(sidebar)
+  expect(logo()).toBe(brand)
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -867,7 +903,7 @@ test("keeps both backdrops while new art loads and ignores a late image after na
   const layers = () =>
     Array.from(
       document.querySelectorAll<HTMLImageElement>(
-        "aside img, main img:not(article img)",
+        "aside [aria-hidden=true] > img, main [aria-hidden=true] > img:not(article img)",
       ),
     )
   const visible = () =>
@@ -921,11 +957,13 @@ test("reports scan failures, retries and handles an empty library", async () => 
   const api = start()
   await screen.findByText("Skylight")
   api.get_library
-    .mockRejectedValueOnce("Steam missing.")
+    .mockRejectedValueOnce("Cannot find the store client.")
     .mockResolvedValueOnce({ ...library, games: [] })
   fireEvent.click(button("Refresh library"))
   expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy()
-  await screen.findByText(/Steam missing/)
+  await screen.findByText(
+    /Could not refresh the library.*Cannot find the store client/,
+  )
   expect(document.activeElement).toBe(button("Refresh library"))
 
   fireEvent.click(button("Refresh library"))
@@ -937,14 +975,14 @@ test("allows browsing without issuing commands for a missing account", async () 
     ...library,
     activeUser: 0,
     canWrite: false,
-    ipcStatus: "Sign in to Steam first.",
+    ipcStatus: "Sign in to the store client first.",
   })
   fireEvent.click(
     await screen.findByRole("button", {
       name: "Edit launch options for Skylight",
     }),
   )
-  await screen.findByText("Sign in to Steam first.")
+  await screen.findByText("Sign in to the store client first.")
 
   expect(editor().readOnly).toBe(true)
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
@@ -1529,7 +1567,9 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   )
   expect(button("Revert").disabled).toBe(false)
   fireEvent.click(screen.getByText("Local"))
-  await screen.findByText(/is disabled for this app/)
+  await screen.findByText(
+    '"Auto-manage launch options" is disabled for this app.',
+  )
   change("-inactive")
   await waitForOptions("-inactive")
   fireEvent.click(button("Back to apps"))
@@ -1537,15 +1577,23 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(button("Edit launch options for Skylight"))
   await waitForOptions("-inactive")
-  await screen.findByText(/is disabled for this app/)
+  await screen.findByText(
+    '"Auto-manage launch options" is disabled for this app.',
+  )
 })
 
 test("reloads after a Steam conflict without overwriting an outside edit", async () => {
   const api = start()
-  api.save_launch_options.mockRejectedValueOnce("Changed in Steam")
+  api.save_launch_options.mockRejectedValueOnce(
+    "Launch options changed externally",
+  )
   await openEditor()
   change("-changed")
-  await screen.findByText(/Changed in Steam/, {}, { timeout: 2500 })
+  await screen.findByText(
+    /Launch options changed externally/,
+    {},
+    { timeout: 2500 },
+  )
   api.get_live_launch_options.mockResolvedValue("-outside")
   fireEvent.click(button("Reload"))
   await waitForOptions("-outside")
@@ -1823,7 +1871,7 @@ test("prevents Run after failed verification and rereads the Steam value", async
   change("-new")
   await waitForOptions("-new")
   fireEvent.click(button("Run"))
-  await screen.findByText(/Steam returned a different value/)
+  await screen.findByText(/The client returned a different value/)
   expect(api.run_app).not.toHaveBeenCalled()
   fireEvent.click(button("Reload"))
   await waitForOptions("-current")

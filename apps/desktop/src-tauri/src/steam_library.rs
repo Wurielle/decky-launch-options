@@ -114,7 +114,7 @@ fn games(root: &Path) -> Result<Vec<InstalledGame>, String> {
     for lib in library_folders(root) {
         let entries = match fs::read_dir(lib.join("steamapps")) {
             Ok(entries) => entries,
-            Err(e) if lib == root => return Err(format!("Cannot read Steam library: {e}")),
+            Err(e) if lib == root => return Err(format!("Cannot read the app library: {e}")),
             Err(_) => continue,
         };
         for file in entries.flatten() {
@@ -135,8 +135,8 @@ fn games(root: &Path) -> Result<Vec<InstalledGame>, String> {
     Ok(games)
 }
 
-const CHANGED: &str = "The Steam account changed. Refresh and select the game again.";
-const EXIT_STEAM: &str = "Exit Steam fully and refresh to enable saving.";
+const CHANGED: &str = "The active account changed. Refresh the library and try again.";
+const EXIT_STEAM: &str = "Exit the store client fully and refresh to enable saving.";
 const STALE: &str = "Launch options changed. Refresh before saving.";
 
 pub struct Steam<F = fn() -> Result<State, String>> {
@@ -184,11 +184,10 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
                         }
                         snapshot.ipc_connected = true;
                         snapshot.can_write = true;
-                        snapshot.ipc_status =
-                            "Connected to Steam. Changes apply immediately.".into();
+                        snapshot.ipc_status = "Connected. Changes apply immediately.".into();
                         return Ok(());
                     }
-                    Err(e) => Some(format!("Steam IPC unavailable. {e} {EXIT_STEAM}")),
+                    Err(e) => Some(format!("Client IPC unavailable. {e} {EXIT_STEAM}")),
                 }
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -203,14 +202,13 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
                     Ok(()) => {
                         snapshot.ipc_connected = true;
                         snapshot.can_write = true;
-                        snapshot.ipc_status =
-                            "Connected to Steam. Changes apply immediately.".into();
+                        snapshot.ipc_status = "Connected. Changes apply immediately.".into();
                         return Ok(());
                     }
-                    Err(e) => Some(format!("Steam IPC unavailable. {e} {EXIT_STEAM}")),
+                    Err(e) => Some(format!("Client IPC unavailable. {e} {EXIT_STEAM}")),
                 }
             }
-            Ok(State::Running) => Some(format!("Steam is running. {EXIT_STEAM}")),
+            Ok(State::Running) => Some(format!("The store client is running. {EXIT_STEAM}")),
             Err(e) => Some(format!("{e} {EXIT_STEAM}")),
             Ok(State::Closed) => None,
         };
@@ -218,7 +216,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             snapshot.active_user = offline::account(&self.root)?;
         }
         let config = LocalConfig::read(&self.root, snapshot.active_user)
-            .map_err(|e| format!("{e} Sign in, exit Steam fully and refresh."))?;
+            .map_err(|e| format!("{e} Sign in, exit the store client fully and refresh."))?;
         for game in &mut snapshot.games {
             game.launch_options = config
                 .options(game.app_id)
@@ -233,7 +231,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             .map_err(|e| format!("{e} Check file permissions and refresh."))?;
         snapshot.can_write = true;
         snapshot.ipc_status =
-            "Steam is closed. Changes will apply the next time Steam starts.".into();
+            "The store client is closed. Changes will apply the next time it starts.".into();
         Ok(())
     }
 
@@ -253,7 +251,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             || matches!(name.as_str(), "." | "..")
             || name.contains(['/', '\\', ':'])
         {
-            return Err("Invalid app folder in the Steam manifest.".into());
+            return Err("Invalid app folder in the installation manifest.".into());
         }
         let resolve = |path: &Path| {
             path.canonicalize()
@@ -264,11 +262,11 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         // Check the resolved paths so symlinks and junctions cannot redirect
         // the file manager outside the selected library.
         if !common.starts_with(&library) || common == library {
-            return Err("Invalid Steam library folder.".into());
+            return Err("Invalid library folder.".into());
         }
         let folder = resolve(&common.join(name))?;
         if folder.parent() != Some(&common) || !folder.is_dir() {
-            return Err("Invalid app folder. Check the installation in Steam.".into());
+            return Err("Invalid app folder. Check the installation in the store client.".into());
         }
         Ok(folder)
     }
@@ -361,7 +359,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             State::Linux(session) => (
                 session.save(&self.root, app, user, expected, value)?,
-                "in Steam",
+                "in the store client",
             ),
             #[cfg(all(windows, target_arch = "x86_64"))]
             State::Live { pid, user: active } => {
@@ -378,7 +376,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
                     }
                     client.set_launch_options(app, value)
                 })?;
-                (saved, "in Steam")
+                (saved, "in the store client")
             }
             State::Running => return Err(EXIT_STEAM.into()),
             State::Closed => {
@@ -399,7 +397,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
                         Ok(())
                     })?
                 };
-                (saved, "for the next Steam session")
+                (saved, "for the next client session")
             }
         };
         let action = if saved_value.is_empty() {

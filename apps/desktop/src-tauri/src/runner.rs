@@ -22,7 +22,7 @@ exec "$@"
 const STALE: &str = "~/.dlo/settings.json changed. Refresh before editing.";
 const CONFLICT: &str = "Existing ~/.dlo launcher is unrecognized or incomplete. Repair it before managing launch options. No launcher was replaced.";
 const FLATPAK: &str = "com.valvesoftware.Steam";
-const ACCESS: &str = "Steam Flatpak cannot verify the shared launcher. Check that the Steam runtime has Bash and Python 3 and can read and execute ~/.dlo and the Decky runner, then restart Steam and retry.";
+const ACCESS: &str = "Cannot verify the shared launcher in Flatpak. Check that the runtime has Bash and Python 3 and can read and execute ~/.dlo and the Decky runner, then restart the store client and retry.";
 
 #[derive(Serialize)]
 pub struct Snapshot {
@@ -252,7 +252,7 @@ impl Library {
             }))
         {
             return Err(
-                "Install Bash and Python 3 (python for Decky) before enabling the Steam launcher."
+                "Install Bash and Python 3 (python for Decky) before enabling the shared launcher."
                     .into(),
             );
         }

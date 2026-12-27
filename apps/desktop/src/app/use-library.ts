@@ -57,8 +57,9 @@ export function useLibrary() {
     } catch (error) {
       if (!reload) {
         setNotice(
-          (manager ? "Could not save changes. " : "Could not update Steam. ") +
-            String(error),
+          (manager
+            ? "Could not save changes. "
+            : "Could not update launch options. ") + String(error),
         )
         return false
       }

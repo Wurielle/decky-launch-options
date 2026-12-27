@@ -46,14 +46,13 @@ import {
   useRef,
   useState,
 } from "react"
-import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
 import { DesktopSelect } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { SearchField } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
-import type { DesktopCore } from "./desktop-core"
+import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { openAppFolder } from "./steam"
 import type { LibraryState } from "./use-library"
 import styles from "./editor.module.css"
@@ -376,7 +375,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                   {api.showInactiveAutoManageWarning && (
                     <Alert.Root status="warning">
                       <Alert.Description>
-                        {api.scopeLabel} is disabled for this app.
+                        &quot;{api.scopeLabel}&quot; is disabled for this app.
                       </Alert.Description>
                     </Alert.Root>
                   )}
@@ -753,25 +752,13 @@ function AppPanel({
               {game.name}
             </Heading>
           </DesktopTooltip>
-          <HStack
-            gap="1.5"
-            color="fg.muted"
-            fontSize={{ base: "xs", xl: "sm" }}
-          >
-            <SiSteam />
-            <span>Steam</span>
-            <span>·</span>
-            <span>
-              <Box as="span" hideBelow="md">
-                App ID{" "}
-              </Box>
-              {game.appId}
-            </span>
-          </HStack>
+          <Text color="fg.muted" fontSize={{ base: "xs", xl: "sm" }}>
+            App ID {game.appId}
+          </Text>
         </Box>
       </HStack>
       <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
-        <DesktopTooltip label="Run in Steam">
+        <DesktopTooltip label={`Run ${game.name}`}>
           <Button
             w="full"
             disabled={locked || running || !!state.libraryError}
@@ -1138,7 +1125,7 @@ function Advanced({
         <li>
           <Stack {...card} py="4">
             <Toggle
-              label={'Disable "Auto-manage Launch Options" for this app'}
+              label={`Disable "${autoManageLabel}" for this app`}
               checked={api.disableAutoManage}
               disabled={disabled}
               change={api.setDisableAutoManage}

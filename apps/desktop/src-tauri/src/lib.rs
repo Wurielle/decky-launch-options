@@ -18,7 +18,7 @@ async fn with_steam<T: Send + 'static>(
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || operation(Steam::discover()?))
         .await
-        .map_err(|e| format!("Cannot complete Steam operation: {e}"))?
+        .map_err(|e| format!("Cannot complete the library operation: {e}"))?
 }
 
 #[tauri::command]

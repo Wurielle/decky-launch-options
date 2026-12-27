@@ -204,9 +204,9 @@ backend.on("exit", (_, signal) => stop(signal === "SIGINT" ? 0 : 1))
 if (fixtures) {
   const library = await invoke({ command: "get_library" })
   if (!library.canWrite || library.ipcConnected)
-    throw new Error("Failed to load writable offline Steam fixtures")
+    throw new Error("Failed to load the writable offline sample library")
 }
-const label = fixtures ? "Sample library" : "Steam library"
+const label = fixtures ? "Sample library · Browser preview" : "Browser preview"
 // Serve only emitted assets. No Vite filesystem, editor or IPC endpoints.
 watcher = await build({
   configFile: false,
@@ -229,7 +229,7 @@ watcher = await build({
             `<body>
         <style>#root>div{height:calc(100vh - 26px)!important}
         #preview{background:#192c38;color:#c5eafb;text-align:center;font:500 12px/26px system-ui;height:26px;white-space:nowrap;overflow:hidden}</style>
-        <div id="preview" role="status">${label} · Browser preview · Temporary edits only</div>`,
+        <div id="preview" role="status"${fixtures ? " data-fixtures" : ""}>${label} · Temporary edits only</div>`,
           ),
       writeBundle(_, bundle) {
         files = new Map([["/icon.svg", readFileSync("public/icon.svg")]])

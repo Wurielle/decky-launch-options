@@ -287,9 +287,9 @@ function OptionForm({
     )
   }
   const examples = {
-    name: "E.g.: Steam Deck Mode",
-    on: "E.g.: SteamDeck=1 ~/script/install %command% -novid",
-    off: "E.g.: SteamDeck=0 ~/script/uninstall %command% -novid",
+    name: "E.g.: Debug logging",
+    on: "E.g.: LOG_LEVEL=debug %command%",
+    off: "E.g.: LOG_LEVEL=info %command%",
     valueName: "E.g.: Version 7",
   }
   function input(label: string, key: "name" | "on" | "off" | "valueName") {

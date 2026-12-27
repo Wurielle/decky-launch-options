@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/steam-ipc"));
 const FLATPAK: &str = "com.valvesoftware.Steam";
-const INVALID: &str = "Invalid Steam IPC response. Refresh the library.";
+const INVALID: &str = "Invalid client IPC response. Refresh the library.";
 
 pub struct Session {
     pub root: PathBuf,
@@ -134,7 +134,7 @@ impl Session {
         change: Option<(&str, &str)>,
     ) -> Result<(u32, Vec<String>), String> {
         if self.root != root || user == Some(0) {
-            return Err("Steam session changed. Refresh the library.".into());
+            return Err("The client session changed. Refresh the library.".into());
         }
         // Only numeric IDs and NUL-delimited values cross the pipe. Never
         // put the user's options in the command line or pass them to a shell.
@@ -155,9 +155,11 @@ impl Session {
         }
         let output = self
             .execute(&request)
-            .map_err(|e| format!("Cannot run Steam IPC helper: {e}"))?;
+            .map_err(|e| format!("Cannot run the client IPC helper: {e}"))?;
         if !output.status.success() {
-            return Err("Steam IPC helper stopped unexpectedly. Refresh before retrying.".into());
+            return Err(
+                "The client IPC helper stopped unexpectedly. Refresh before retrying.".into(),
+            );
         }
         let text = std::str::from_utf8(&output.stdout).map_err(|_| INVALID)?;
         if let Some(message) = text.strip_prefix("ERR\0") {

@@ -49,7 +49,7 @@ export default function App() {
         >
           <Alert.Indicator />
           <Alert.Description>
-            Could not refresh the Steam library. {libraryError}
+            Could not refresh the library. {libraryError}
           </Alert.Description>
         </Alert.Root>
       )}

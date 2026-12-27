@@ -7,6 +7,11 @@ if (location.hash) {
 
 new EventSource("/reload").onmessage = () => location.reload()
 
+// Sample edits go to temporary files. Only the live library uses an in-memory overlay.
+const banner = document.getElementById("preview")
+if (banner && !banner.hasAttribute("data-fixtures"))
+  banner.textContent = "Browser preview · Edits stay in memory only"
+
 export const isTauri = () => false
 let covers = new Map()
 export const convertFileSrc = (id) => covers.get(id) ?? "data:,"
@@ -33,14 +38,8 @@ export async function invoke(command, args) {
   const result = await response.json()
   if ("Err" in result) throw new Error(result.Err)
   if (command === "get_library") {
-    const { games, ipcConnected } = result.Ok
+    const { games } = result.Ok
     covers = new Map(games.map((game) => [String(game.appId), game.cover]))
-    const status = document.getElementById("preview")
-    if (status && status.textContent.startsWith("Steam")) {
-      const source = ipcConnected ? "Steam client" : "Steam files"
-      status.textContent =
-        source + " · Browser preview · Edits stay in memory only"
-    }
   }
   return result.Ok
 }

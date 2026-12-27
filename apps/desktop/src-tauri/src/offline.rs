@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const ROOT: &str = "UserLocalConfigStore";
-const ACCOUNT_ERROR: &str = "Cannot identify one Steam account. Sign in to the intended account, exit Steam fully and refresh.";
+const ACCOUNT_ERROR: &str = "Cannot identify the active account. Sign in to the intended account, exit the store client fully and refresh.";
 
 fn account_id(steam_id: &str) -> Option<u32> {
     // Public, individual SteamID64 with the default desktop instance.
@@ -146,7 +146,7 @@ impl LocalConfig {
         replace(pending, &self.path).map_err(io_error)?;
         if fs::read_to_string(&self.path).map_err(io_error)? != edited {
             return Err(
-                "Steam configuration changed during save. Refresh to check the result.".into(),
+                "The client configuration changed during save. Refresh to check the result.".into(),
             );
         }
         Ok(value.to_owned())
@@ -155,7 +155,7 @@ impl LocalConfig {
     fn check_unchanged(&self) -> Result<(), String> {
         self.check_writable()?;
         if fs::read_to_string(&self.path).map_err(io_error)? != self.content {
-            return Err("Steam configuration changed. Refresh before saving.".into());
+            return Err("The client configuration changed. Refresh before saving.".into());
         }
         Ok(())
     }

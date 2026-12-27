@@ -57,7 +57,7 @@ mod platform {
         }
         let home = std::env::current_dir().map_err(|e| e.to_string())?;
         if !home.join(".browser-fixture").is_file() {
-            return Err("Missing temporary Steam fixture".into());
+            return Err("Missing temporary sample library".into());
         }
         #[cfg(target_os = "linux")]
         if std::env::home_dir().as_ref() != Some(&home) {
@@ -137,7 +137,7 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
             expected_settings,
         } => {
             if !platform::fixtures() {
-                return Err("Steam writes disabled".into());
+                return Err("Library writes disabled".into());
             }
             #[cfg(target_os = "linux")]
             runner::Library::current()?

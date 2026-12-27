@@ -121,7 +121,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     const id = String(appId)
     if (managed && status(expectedValue) === "unknown")
       throw new Error(
-        "Cannot safely identify the existing ~/.dlo/run invocation. Check Steam launch options before applying.",
+        "Cannot safely identify the existing ~/.dlo/run invocation. Check the app’s launch options before applying.",
       )
     const original = next.profiles[id]?.originalLaunchOptions ?? ""
     if (status(original) !== "unmanaged")
