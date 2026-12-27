@@ -15,6 +15,7 @@ export function useLibrary() {
   const [libraryError, setLibraryError] = useState<string>()
   const [session, setSession] = useState<DesktopCore>()
   const active = useRef<DesktopCore>()
+  const beforeWindowClose = useRef<() => Promise<boolean>>()
   const request = useRef(0)
   const game = library?.games.find((item) => item.appId === selectedId)
   const locked = operation === "refresh" || operation === "background"
@@ -174,6 +175,7 @@ export function useLibrary() {
       setOperation("idle")
       after?.()
     },
+    beforeWindowClose,
     flush: () => active.current?.flush(),
   }
 }

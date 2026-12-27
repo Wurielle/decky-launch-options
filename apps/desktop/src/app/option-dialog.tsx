@@ -18,7 +18,7 @@ import {
   connectLaunchOptionEditor,
 } from "launch-options-core/machines"
 import { valueLabel } from "launch-options-core/machines/launch-option-editor"
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, X } from "lucide-react"
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Actions } from "./actions"
 import { EditableChoice } from "./desktop-select"
@@ -48,18 +48,31 @@ export function Modal({
         <Dialog.Backdrop />
         <Dialog.Positioner>
           <Dialog.Content bg="bg.panel" color="fg">
-            <Dialog.Header>
+            <Dialog.Header pe={actions ? undefined : "14"}>
               <Dialog.Title>{title}</Dialog.Title>
             </Dialog.Header>
             <Dialog.Body>
               <Stack gap="4">{children}</Stack>
             </Dialog.Body>
-            <Dialog.Footer>
-              <Button variant="outline" onClick={close}>
-                {actions ? "Cancel" : "Done"}
-              </Button>
-              {actions}
-            </Dialog.Footer>
+            {actions ? (
+              <Dialog.Footer>
+                <Button variant="outline" onClick={close}>
+                  Cancel
+                </Button>
+                {actions}
+              </Dialog.Footer>
+            ) : (
+              <Dialog.CloseTrigger asChild>
+                <IconButton
+                  aria-label="Close"
+                  variant="ghost"
+                  size="sm"
+                  color="fg"
+                >
+                  <X />
+                </IconButton>
+              </Dialog.CloseTrigger>
+            )}
           </Dialog.Content>
         </Dialog.Positioner>
       </Portal>

@@ -72,6 +72,8 @@ function start(snapshot = library, native = false) {
     open_app_folder: vi.fn().mockResolvedValue(undefined),
     "plugin:window|destroy": vi.fn(),
     get_library: vi.fn().mockResolvedValue(snapshot),
+    read_runner: vi.fn(),
+    save_runner_settings: vi.fn(),
     get_live_launch_options: vi.fn().mockResolvedValue("-current"),
     save_launch_options: vi.fn(
       async ({
@@ -866,7 +868,8 @@ test("distinguishes an empty Active view from a named Active group and keeps new
   expect((await edit.findByLabelText<HTMLInputElement>("Group")).value).toBe(
     "Active",
   )
-  fireEvent.click(edit.getByText("Done"))
+  expect(edit.queryByText("Done")).toBeNull()
+  fireEvent.click(edit.getByRole("button", { name: "Close" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   fireEvent.click(button("Add launch option"))
   const create = within(await screen.findByRole("dialog"))
@@ -1265,10 +1268,15 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   const api = start()
   await openEditor()
   fireEvent.click(button("Advanced"))
-  fireEvent.click(await screen.findByText(/Disable "Auto-manage/))
-  const advanced = button("Backups actions").parentElement!.parentElement!
-  expect(getComputedStyle(advanced).gap).toBe("var(--chakra-spacing-2)")
-  await screen.findByRole("button", { name: "Revert" })
+  const section = await screen.findByRole("group", {
+    name: "Revert app launch options to original value",
+  })
+  expect(section.getAttribute("aria-disabled")).toBe("true")
+  fireEvent.click(screen.getByText(/Disable "Auto-manage/))
+  await waitFor(() =>
+    expect(section.getAttribute("aria-disabled")).toBe("false"),
+  )
+  expect(button("Revert").disabled).toBe(false)
   fireEvent.click(screen.getByText("Local"))
   await screen.findByText(/is disabled for this app/)
   change("-inactive")
@@ -1359,6 +1367,168 @@ test("uses the plugin hierarchy and active-first sorting, including hidden comma
   await waitFor(() => expect(names()).toEqual(["Alpha", "Tools", "Tools FPS"]))
 })
 
+test.each([
+  { original: "", manual: false },
+  { original: "", manual: true },
+  { original: '  env NAME="a b" %command%\n--flag  ', manual: false },
+  { original: "-novid", manual: true },
+])(
+  "Advanced shows the exact runner and Original $original with manual control $manual",
+  async ({ original, manual }) => {
+    const api = start({ ...library, usesRunner: true })
+    const runner = "~/.dlo/run %command%"
+    api.get_live_launch_options.mockResolvedValue(runner)
+    api.read_runner.mockResolvedValue({
+      home: "/home/test",
+      ready: true,
+      settings: JSON.stringify({
+        profiles: {
+          "100": {
+            originalLaunchOptions: original,
+            disableAutoManageLaunchOptions: manual,
+          },
+        },
+      }),
+    })
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Skylight",
+      }),
+    )
+    await screen.findByLabelText("Original launch options")
+    fireEvent.click(button("Advanced"))
+    const current = await screen.findByLabelText<HTMLTextAreaElement>("Current")
+    const saved = screen.getByLabelText<HTMLTextAreaElement>("Original")
+    expect(current).toBeInstanceOf(HTMLTextAreaElement)
+    expect(current.readOnly).toBe(true)
+    expect(current.value).toBe(runner)
+    expect(saved).toBeInstanceOf(HTMLTextAreaElement)
+    expect(saved.readOnly).toBe(true)
+    expect(saved.value).toBe(original)
+    if (!original) expect(saved.placeholder).toBe("(empty)")
+    const action = button(original ? "Revert" : "Reset")
+    const section = screen.getByRole("group", {
+      name: original
+        ? "Revert app launch options to original value"
+        : "Reset app launch options to empty value",
+    })
+    expect(section.getAttribute("aria-disabled")).toBe(String(!manual))
+    expect(action.disabled).toBe(!manual)
+    if (!manual) {
+      expect(getComputedStyle(section).opacity).toBe("0.5")
+      expect(getComputedStyle(action).opacity).toBe("1")
+    }
+    expect(section.contains(action)).toBe(true)
+    expect(within(section).getAllByRole("textbox")).toEqual([current, saved])
+    expect(current.disabled).toBe(false)
+    expect(saved.disabled).toBe(false)
+    expect(button("Backups actions").disabled).toBe(false)
+    const parent = screen.getByText(/Disable "Auto-manage/).closest("li")!
+    expect(action.closest("li")!.parentElement?.closest("li")).toBe(parent)
+    expect(button("Backups actions").closest("li")!.parentElement).toBe(
+      parent.parentElement,
+    )
+    expect(saved.rows).toBe(2)
+    expect(getComputedStyle(saved).overflowY).toBe("auto")
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+function trackResizes() {
+  const observers = new Map<Element, () => void>()
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.callback)
+      }
+      disconnect() {
+        for (const [target, callback] of observers)
+          if (callback === this.callback) observers.delete(target)
+      }
+    },
+  )
+  return observers
+}
+
+test("backup menus keep raw commands and confirm deletion of only the requested entry", async () => {
+  const key = "dlo.desktop.steam.1234.backups.100"
+  const rows = [
+    { id: "latest", date: "2026-03-10T12:01:00Z", command: "" },
+    {
+      id: "older",
+      date: "2026-03-09T12:01:00Z",
+      command: '  NAME="a b" %command%\n-long  ',
+    },
+  ]
+  localStorage.setItem(key, JSON.stringify(rows))
+  const api = start()
+  const observers = trackResizes()
+  // jsdom does not resolve Chakra's layered border widths for autosizing.
+  render(
+    <style>{"textarea { box-sizing: border-box; border: 1px solid }"}</style>,
+  )
+  await openEditor()
+  fireEvent.click(button("Advanced"))
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Backups actions" }),
+  )
+  fireEvent.click(await screen.findByText("Show"))
+  const modal = within(await screen.findByRole("dialog"))
+  expect(modal.queryByText("Done")).toBeNull()
+  expect(modal.queryByText("Restore")).toBeNull()
+  const [latest, older] = rows.map((row) => new Date(row.date).toLocaleString())
+  const empty = await modal.findByLabelText<HTMLTextAreaElement>(latest)
+  expect(empty.value).toBe("")
+  expect(empty.placeholder).toBe("(empty)")
+  const field = modal.getByLabelText<HTMLTextAreaElement>(older)
+  const trigger = modal.getByLabelText(`Backup actions for ${older}`)
+  expect(trigger.parentElement).toBe(field.parentElement)
+  expect(getComputedStyle(field.parentElement!).alignItems).toBe("flex-start")
+  expect(getComputedStyle(trigger).marginTop).toMatch(/^(0px)?$/)
+  expect(field.readOnly).toBe(true)
+  expect(field.value).toBe(rows[1].command)
+  expect(empty.rows).toBe(1)
+  expect(field.rows).toBe(1)
+  expect(getComputedStyle(field).overflowY).toBe("hidden")
+  // jsdom has no layout. Simulate wrapping at two different dialog widths.
+  for (const height of [320, 80]) {
+    Object.defineProperty(field, "scrollHeight", {
+      value: height,
+      configurable: true,
+    })
+    observers.get(field)!()
+    await waitFor(() => expect(field.style.height).toBe(height + 2 + "px"))
+  }
+  const request = async () => {
+    fireEvent.click(trigger)
+    const menu = within(await modal.findByRole("menu", { hidden: true }))
+    fireEvent.click(menu.getByText("Delete"))
+    return within(
+      await screen.findByRole("dialog", {
+        name: "Delete original launch options backup",
+      }),
+    )
+  }
+  const prompt = await request()
+  fireEvent.click(prompt.getByText("Cancel"))
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Delete original launch options backup"),
+    ).toBeNull(),
+  )
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(rows)
+  const confirmed = await request()
+  fireEvent.click(confirmed.getByRole("button", { name: "Delete" }))
+  await waitFor(() => expect(modal.queryByLabelText(older)).toBeNull())
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual([rows[0]])
+  fireEvent.click(modal.getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("restores the original command from a single backup after multiple keystrokes", async () => {
   const api = start()
   await openEditor()
@@ -1376,9 +1546,10 @@ test("restores the original command from a single backup after multiple keystrok
   )
   fireEvent.click(await screen.findByText("Show"))
   const modal = within(await screen.findByRole("dialog"))
-  await modal.findByText("-current")
-  expect(modal.queryByText("-start")).toBeNull()
-  fireEvent.click(modal.getByText("Restore"))
+  await modal.findByDisplayValue("-current")
+  expect(modal.queryByDisplayValue("-start")).toBeNull()
+  fireEvent.click(modal.getByLabelText(/^Backup actions for /))
+  fireEvent.click(await modal.findByText("Restore"))
   await waitFor(
     () =>
       expect(api.save_launch_options).toHaveBeenCalledWith({
@@ -1447,7 +1618,9 @@ test("previews inherited commands before editing without saving a profile or ove
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
   await selectGroup("Advanced")
-  expect(screen.getByText("Current: -current")).toBeTruthy()
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Current").value).toBe(
+    "-current",
+  )
   await selectGroup("Graphics")
   await choose(screen.getByLabelText("Mode"), "-high")
   await waitFor(() => expect(command()).toBe("HUD=1 %command% -current -high"))
@@ -1529,20 +1702,7 @@ test("scrolls the full details surface with a capped options stack and an anchor
     }),
   )
   start()
-  const observers = new Map<Element, () => void>()
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(private callback: () => void) {}
-      observe(target: Element) {
-        observers.set(target, this.callback)
-      }
-      disconnect() {
-        for (const [target, callback] of observers)
-          if (callback === this.callback) observers.delete(target)
-      }
-    },
-  )
+  const observers = trackResizes()
   await openEditor()
   const disclosure = button("Current launch command")
   const panel = disclosure.parentElement!
@@ -1666,7 +1826,7 @@ const scopeHeadings = () =>
 const section = (name: string) =>
   within(screen.getByRole("heading", { name }).closest("section")!)
 
-async function openGroupedEditor(snapshot = library) {
+async function openGroupedEditor(snapshot = library, native = false) {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
     JSON.stringify({
@@ -1677,8 +1837,20 @@ async function openGroupedEditor(snapshot = library) {
       ],
     }),
   )
-  start(snapshot)
+  const commands = start(snapshot, native)
   await openEditor()
+  return commands
+}
+
+async function editGroup(group: string) {
+  fireEvent.click(await screen.findByLabelText("Group actions for " + group))
+  fireEvent.click(await screen.findByText("Edit"))
+  return screen.findByLabelText<HTMLInputElement>("Group")
+}
+
+function savedGroups() {
+  const saved = JSON.parse(localStorage.getItem("dlo.desktop.steam.1234")!)
+  return saved.launchOptions.map((option: { group: string }) => option.group)
 }
 
 async function expandAdvanced(form: ReturnType<typeof within>) {
@@ -1759,6 +1931,8 @@ test("edits a non-selected dropdown value independently and returns to the commo
     await screen.findByRole("dialog", { name: "Edit dropdown value" }),
   )
   const command = child.getByLabelText<HTMLInputElement>("On command")
+  expect(child.queryByText("Done")).toBeNull()
+  expect(child.getByRole("button", { name: "Close" })).toBeTruthy()
   expect(command.value).toBe("-opengl")
   fireEvent.change(command, { target: { value: "-gl" } })
   await expandAdvanced(child)
@@ -1779,7 +1953,7 @@ test("edits a non-selected dropdown value independently and returns to the commo
       "Backend",
     ),
   )
-  fireEvent.click(parent.getByText("Done"))
+  fireEvent.click(parent.getByRole("button", { name: "Close" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(screen.getByLabelText("Backend").textContent).toBe("Vulkan")
   const settings = JSON.parse(localStorage.getItem("dlo.desktop.steam.1234")!)
@@ -2036,14 +2210,92 @@ test("places group actions beside named tabs and edits the clicked group during 
   expect(
     screen.getByLabelText<HTMLInputElement>("Search launch options").value,
   ).toBe("FPS")
+  expect(screen.queryByText("Save")).toBeNull()
+  expect(screen.queryByText("Cancel")).toBeNull()
+  fireEvent.change(input, { target: { value: "Graphics" } })
   fireEvent.change(input, { target: { value: "Display" } })
-  fireEvent.click(button("Save"))
-  await screen.findByText('Move all launch options from "local" to "Display"?')
-  fireEvent.click(button("Save"))
+  expect(savedGroups()).toEqual(["Graphics", "local", "local"])
+  fireEvent.click(button("Close"))
   await screen.findByLabelText("Group actions for Display")
+  expect(savedGroups()).toEqual(["Graphics", "Display", "Display"])
   expect(screen.queryByLabelText("Group actions for local")).toBeNull()
   expect(screen.getByLabelText("Group actions for Graphics")).toBeTruthy()
   expect(screen.getByText("VSync")).toBeTruthy()
+})
+
+test("group rename retains a failed draft, retries on Enter and closes unchanged without writing", async () => {
+  await openGroupedEditor()
+  const input = await editGroup("Graphics")
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new Error("storage full")
+    })
+  fireEvent.change(input, { target: { value: "Video" } })
+  fireEvent.keyDown(input, { key: "Escape" })
+  const dialog = within(screen.getByRole("dialog"))
+  expect((await dialog.findByRole("alert")).textContent).toContain(
+    "storage full",
+  )
+  expect(input.value).toBe("Video")
+  expect(savedGroups()).toEqual(["Graphics", "local", "local"])
+  fireEvent.keyDown(input, { key: "Enter" })
+  await screen.findByLabelText("Group actions for Video")
+  expect(savedGroups()).toEqual(["Video", "local", "local"])
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByText("Video").closest("button"),
+    ),
+  )
+  const reopened = await editGroup("Video")
+  expect(reopened.value).toBe("Video")
+  write.mockClear()
+  fireEvent.keyDown(reopened, { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(write).not.toHaveBeenCalled()
+})
+
+test("group rename reviews merging and ungrouping before moving any options", async () => {
+  await openGroupedEditor()
+  const input = await editGroup("local")
+  fireEvent.change(input, { target: { value: "Graphics" } })
+  fireEvent.click(button("Close"))
+  await screen.findByText('Move all launch options from "local" to "Graphics"?')
+  fireEvent.click(button("Cancel"))
+  const draft = await screen.findByLabelText<HTMLInputElement>("Group")
+  expect(draft.value).toBe("Graphics")
+  expect(savedGroups()).toEqual(["Graphics", "local", "local"])
+  fireEvent.keyDown(draft, { key: "Enter" })
+  fireEvent.click(await screen.findByText("Merge"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(savedGroups()).toEqual(["Graphics", "Graphics", "Graphics"])
+  const merged = await editGroup("Graphics")
+  fireEvent.change(merged, { target: { value: "" } })
+  fireEvent.click(button("Close"))
+  await screen.findByText('Ungroup all launch options in "Graphics"?')
+  expect(savedGroups()).toEqual(["Graphics", "Graphics", "Graphics"])
+  fireEvent.click(button("Ungroup"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(savedGroups()).toEqual(["", "", ""])
+})
+
+test("native close finishes a group rename but never approves a pending merge", async () => {
+  const commands = await openGroupedEditor(library, true)
+  const input = await editGroup("local")
+  fireEvent.change(input, { target: { value: "Graphics" } })
+  await requestClose()
+  await screen.findByText('Move all launch options from "local" to "Graphics"?')
+  await requestClose()
+  expect(commands["plugin:window|destroy"]).not.toHaveBeenCalled()
+  expect(savedGroups()).toEqual(["Graphics", "local", "local"])
+  fireEvent.click(button("Cancel"))
+  const draft = await screen.findByLabelText<HTMLInputElement>("Group")
+  fireEvent.change(draft, { target: { value: "Display" } })
+  await requestClose()
+  await waitFor(() =>
+    expect(commands["plugin:window|destroy"]).toHaveBeenCalledTimes(1),
+  )
+  expect(savedGroups()).toEqual(["Graphics", "Display", "Display"])
 })
 
 test("confirms deletion of the filtered sidebar group without selecting it", async () => {

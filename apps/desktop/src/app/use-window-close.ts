@@ -27,6 +27,11 @@ export function useWindowClose(state: LibraryState) {
           if (closing) return
           closing = true
           try {
+            const finishDraft = latest.current.beforeWindowClose.current
+            if (finishDraft && !(await finishDraft())) {
+              closing = false
+              return
+            }
             await latest.current.flush()
             await win.destroy()
           } catch (reason) {

@@ -3,12 +3,14 @@ import {
   Badge,
   Box,
   Button,
+  chakra,
   Heading,
   HStack,
   IconButton,
   Input,
   Stack,
   Text,
+  Textarea,
 } from "@chakra-ui/react"
 import { useMachine } from "@zag-js/react"
 import {
@@ -17,6 +19,7 @@ import {
   backupsMachine,
   connectBackups,
 } from "launch-options-core/machines"
+import { createLaunchOptionActions } from "launch-options-core/settings/launch-option-actions"
 import {
   Activity,
   ArrowLeft,
@@ -34,8 +37,10 @@ import {
 import {
   memo,
   type MouseEvent,
+  type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useLayoutEffect,
   useRef,
@@ -175,11 +180,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const [folderError, setFolderError] = useState<string>()
   const [edit, setEdit] = useState<{ id?: string }>()
   const editOption = useCallback((id: string) => setEdit({ id }), [])
-  const [rename, setRename] = useState<{ group: string; value: string }>()
-  const renameGroup = useCallback(
-    (name: string) => setRename({ group: name, value: name }),
-    [],
-  )
+  const [rename, setRename] = useState<string>()
   const [expanded, setExpanded] = useState(commandExpanded)
   const page = useRef<HTMLDivElement>(null)
   const commandPanel = useRef<HTMLDivElement>(null)
@@ -302,7 +303,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           api={api}
           disabled={disabled}
           onFolderError={setFolderError}
-          onRenameGroup={renameGroup}
+          onRenameGroup={setRename}
         />
         <Box
           key={activeTab}
@@ -466,65 +467,171 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         />
       )}
       {rename && (
-        <Modal
-          title="Edit group"
+        <GroupDialog
+          group={rename}
+          beforeWindowClose={state.beforeWindowClose}
+          settings={settings}
+          api={api}
+          disabled={disabled}
           close={() => setRename(undefined)}
-          actions={
-            <Button
-              disabled={disabled}
-              onClick={() => {
-                api.renameGroup(rename.group, rename.value)
-                setRename(undefined)
-              }}
-            >
-              Save
-            </Button>
+        />
+      )}
+      {prompt && prompt.type !== "renameGroup" && (
+        <Confirmation
+          api={api}
+          action={prompt.type === "deleteOption" ? "Confirm" : "Delete"}
+          title={
+            prompt.type === "deleteOption"
+              ? "Remove launch option"
+              : prompt.type === "deleteGroup"
+                ? "Delete group"
+                : "Delete original launch options backups"
           }
         >
-          <Input
-            aria-label="Group"
-            value={rename.value}
-            onChange={(event) =>
-              setRename({ ...rename, value: event.target.value })
-            }
-          />
-        </Modal>
+          {prompt.type === "deleteGroup"
+            ? "Delete all " +
+              prompt.ids.length +
+              ' launch options in "' +
+              prompt.group +
+              '"?'
+            : prompt.type === "deleteOption"
+              ? prompt.valueId
+                ? "Remove all " + prompt.ids.length + " values?"
+                : 'Remove "' + (prompt.name || "Unnamed") + '"?'
+              : "Delete all original launch options backups for this app?"}
+        </Confirmation>
       )}
-      {prompt &&
-        (prompt.type === "renameGroup" ? (
-          <Confirmation api={api} title="Edit group" action="Save">
-            {prompt.nextGroup
-              ? `Move all launch options from "${prompt.group}" to "${prompt.nextGroup}"?`
-              : `Ungroup all launch options in "${prompt.group}"?`}
-          </Confirmation>
-        ) : (
-          <Confirmation
-            api={api}
-            action={prompt.type === "deleteOption" ? "Confirm" : "Delete"}
-            title={
-              prompt.type === "deleteOption"
-                ? "Remove launch option"
-                : prompt.type === "deleteGroup"
-                  ? "Delete group"
-                  : "Delete original launch options backups"
-            }
-          >
-            {prompt.type === "deleteGroup"
-              ? "Delete all " +
-                prompt.ids.length +
-                ' launch options in "' +
-                prompt.group +
-                '"?'
-              : prompt.type === "deleteOption"
-                ? prompt.valueId
-                  ? "Remove all " + prompt.ids.length + " values?"
-                  : 'Remove "' + (prompt.name || "Unnamed") + '"?'
-                : "Delete all original launch options backups for this app?"}
-          </Confirmation>
-        ))}
     </>
   )
 }
+
+function GroupDialog({
+  group,
+  beforeWindowClose,
+  settings,
+  api,
+  disabled,
+  close,
+}: {
+  group: string
+  beforeWindowClose: LibraryState["beforeWindowClose"]
+  settings: DesktopCore["settings"]
+  api: Api
+  disabled: boolean
+  close: () => void
+}) {
+  const [value, setValue] = useState(group)
+  const [review, setReview] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string>()
+  const [targets] = useState(() =>
+    settings.store.state.launchOptions.filter(
+      (option) => option.group === group,
+    ),
+  )
+  const next = value.trim() ? value : ""
+
+  // The old menu trigger no longer exists after moving its group.
+  // Wait for the dialog focus trap to unmount before focusing the new tab.
+  const renamed = useRef(false)
+  useEffect(() => {
+    return () => {
+      if (renamed.current)
+        requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLElement>('[data-group-tab][aria-pressed="true"]')
+            ?.focus()
+        })
+    }
+  }, [])
+
+  // Each partial name would move the entire group. Commit the final name
+  // once on dismissal, with explicit review only for a merge or ungroup.
+  async function apply() {
+    if (saving) return false
+    if (value === group) {
+      close()
+      return true
+    }
+    if (disabled) {
+      setReview(false)
+      setError(
+        "Cannot rename the group right now. Retry or restore the original name.",
+      )
+      return false
+    }
+    if (!review && (!next || api.groups.includes(next))) {
+      setReview(true)
+      return false
+    }
+    setSaving(true)
+    try {
+      await settings.update((draft) => {
+        // A queued edit can be replayed against a different catalog.
+        if (!review && draft.launchOptions.some((item) => item.group === next))
+          throw new Error("The destination group now exists. Review the merge.")
+        createLaunchOptionActions((recipe) =>
+          recipe(draft),
+        ).updateLaunchOptionsGroup(group, next, targets)
+      })
+      api.selectTab(next ? api.groupTabId(next) : "local")
+      renamed.current = true
+      close()
+      return true
+    } catch (reason) {
+      setSaving(false)
+      setReview(false)
+      setError(reason instanceof Error ? reason.message : String(reason))
+      return false
+    }
+  }
+
+  useLayoutEffect(() => {
+    // A native close may finish a rename but must never confirm a merge.
+    beforeWindowClose.current = review ? async () => false : apply
+    return () => {
+      beforeWindowClose.current = undefined
+    }
+  })
+
+  if (review)
+    return (
+      <Confirmation
+        api={{ confirm: apply, cancel: () => !saving && setReview(false) }}
+        title="Edit group"
+        action={next ? "Merge" : "Ungroup"}
+      >
+        {next
+          ? `Move all launch options from "${group}" to "${next}"?`
+          : `Ungroup all launch options in "${group}"?`}
+      </Confirmation>
+    )
+  return (
+    <Modal title="Edit group" close={apply}>
+      <Input
+        aria-label="Group"
+        readOnly={saving}
+        value={value}
+        onChange={(event) => {
+          setError(undefined)
+          setValue(event.target.value)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            void apply()
+          }
+        }}
+      />
+      {error && (
+        <Text role="alert" color="fg.error">
+          {error}
+        </Text>
+      )}
+    </Modal>
+  )
+}
+
 function AppPanel({
   state,
   art,
@@ -766,6 +873,7 @@ const GroupRow = memo(function GroupRow({
           gap="3"
           color="inherit"
           variant="plain"
+          data-group-tab=""
           aria-pressed={selected}
           aria-label={
             remove && name === "Active" ? `Active group ${count}` : undefined
@@ -967,6 +1075,51 @@ function OptionRowView({
     </HStack>
   )
 }
+function CommandField({
+  label,
+  command,
+  actions,
+  autoresize = false,
+}: {
+  label: string
+  command: string
+  actions?: ReactNode
+  autoresize?: boolean
+}) {
+  const id = useId()
+  return (
+    <Stack gap="1">
+      <chakra.label htmlFor={id} fontSize="sm">
+        {label}
+      </chakra.label>
+      <HStack align="flex-start">
+        <Textarea
+          id={id}
+          value={command}
+          placeholder="(empty)"
+          readOnly
+          spellCheck={false}
+          autoresize={autoresize}
+          rows={autoresize ? 1 : 2}
+          resize="none"
+          flex="1"
+          minW="0"
+          minH="0"
+          bg="bg.control"
+          fontFamily="mono"
+          fontSize="sm"
+          lineHeight="24px"
+          py="1"
+          overflowY={autoresize ? "hidden" : "auto"}
+          overflowWrap="anywhere"
+          userSelect="text"
+        />
+        {actions}
+      </HStack>
+    </Stack>
+  )
+}
+
 function Advanced({
   session,
   api,
@@ -977,49 +1130,83 @@ function Advanced({
   disabled: boolean
 }) {
   const [backups, setBackups] = useState(false)
+  const manualTitle = useId()
+  const manualDisabled = disabled || !api.canManuallyChange
   return (
-    <Stack gap={optionGap}>
-      <Stack {...card} py="4">
-        <Toggle
-          label={'Disable "Auto-manage Launch Options" for this app'}
-          checked={api.disableAutoManage}
-          disabled={disabled}
-          change={api.setDisableAutoManage}
-        />
-      </Stack>
-      {(api.showRevert || api.showReset) && (
-        <Stack {...card} py="4" fontSize="sm" overflowWrap="anywhere">
-          <Text fontWeight="semibold">
-            {api.showRevert
-              ? "Revert app launch options to original value"
-              : "Reset app launch options to empty value"}
-          </Text>
-          <Text>Current: {api.currentCommand || "(empty)"}</Text>
-          <Text>Original: {api.originalLaunchOptions || "(empty)"}</Text>
-          <Button
-            alignSelf="end"
-            disabled={disabled || !api.canManuallyChange}
-            onClick={api.showRevert ? api.revert : api.reset}
-          >
-            {api.showRevert ? "Revert" : "Reset"}
-          </Button>
-        </Stack>
-      )}
-      <HStack {...card} justify="space-between">
-        <Text fontSize="sm" fontWeight="semibold">
-          Original launch options backups
-        </Text>
-        <Actions
-          label="Backups actions"
-          disabled={disabled}
-          items={{
-            Show: () => setBackups(true),
-            "Delete all": api.requestDeleteAllBackups,
-          }}
-        />
-      </HStack>
+    <>
+      <ul className={styles.tree}>
+        <li>
+          <Stack {...card} py="4">
+            <Toggle
+              label={'Disable "Auto-manage Launch Options" for this app'}
+              checked={api.disableAutoManage}
+              disabled={disabled}
+              change={api.setDisableAutoManage}
+            />
+          </Stack>
+          {(api.showRevert || api.showReset) && (
+            <ul className={styles.tree}>
+              <li>
+                <div className={styles.content}>
+                  <Stack
+                    {...card}
+                    role="group"
+                    aria-labelledby={manualTitle}
+                    aria-disabled={manualDisabled}
+                    py="4"
+                    fontSize="sm"
+                    overflowWrap="anywhere"
+                    _disabled={{
+                      opacity: 0.5,
+                      "& textarea::placeholder": { color: "inherit" },
+                    }}
+                  >
+                    <Text id={manualTitle} fontWeight="semibold">
+                      {api.showRevert
+                        ? "Revert app launch options to original value"
+                        : "Reset app launch options to empty value"}
+                    </Text>
+                    <CommandField
+                      label="Current"
+                      command={api.currentCommand}
+                    />
+                    <CommandField
+                      label="Original"
+                      command={api.originalLaunchOptions}
+                    />
+                    <Button
+                      alignSelf="end"
+                      disabled={manualDisabled}
+                      // The group already applies the disabled opacity.
+                      _disabled={{ opacity: 1 }}
+                      onClick={api.showRevert ? api.revert : api.reset}
+                    >
+                      {api.showRevert ? "Revert" : "Reset"}
+                    </Button>
+                  </Stack>
+                </div>
+              </li>
+            </ul>
+          )}
+        </li>
+        <li>
+          <HStack {...card} justify="space-between">
+            <Text fontSize="sm" fontWeight="semibold">
+              Original launch options backups
+            </Text>
+            <Actions
+              label="Backups actions"
+              disabled={disabled}
+              items={{
+                Show: () => setBackups(true),
+                "Delete all": api.requestDeleteAllBackups,
+              }}
+            />
+          </HStack>
+        </li>
+      </ul>
       {backups && <Backups session={session} close={() => setBackups(false)} />}
-    </Stack>
+    </>
   )
 }
 function Backups({
@@ -1041,18 +1228,29 @@ function Backups({
   const prompt = api.pendingConfirmation
   return (
     <Modal title="Original launch options backups" close={close}>
-      {api.backups.map((row) => (
-        <Stack key={row.id}>
-          <Text>{new Date(row.date).toLocaleString()}</Text>
-          <Text overflowWrap="anywhere" fontFamily="mono">
-            {row.command}
-          </Text>
-          <HStack>
-            <Button onClick={() => api.restore(row.id)}>Restore</Button>
-            <Button onClick={() => api.requestDelete(row.id)}>Delete</Button>
-          </HStack>
-        </Stack>
-      ))}
+      {api.backups.map((row) => {
+        const timestamp = new Date(row.date).toLocaleString()
+        return (
+          <CommandField
+            key={row.id}
+            autoresize
+            label={timestamp}
+            command={row.command}
+            actions={
+              <Actions
+                inDialog
+                size="sm"
+                label={`Backup actions for ${timestamp}`}
+                disabled={api.state === "restoring"}
+                items={{
+                  Restore: () => api.restore(row.id),
+                  Delete: () => api.requestDelete(row.id),
+                }}
+              />
+            }
+          />
+        )
+      })}
       {!api.backups.length && <Text>No backups</Text>}
       {prompt && (
         <Confirmation title={prompt.title} api={api}>

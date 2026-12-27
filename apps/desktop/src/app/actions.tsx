@@ -27,8 +27,8 @@ export function Actions({
         <IconButton
           variant="ghost"
           size={size}
-          // Let the larger hit area extend into the existing row padding.
-          my={size === "sm" ? "-0.5" : undefined}
+          // Only launch option rows extend the hit area into their padding.
+          my={size === "sm" && !inDialog ? "-0.5" : undefined}
           color="fg.muted"
           aria-label={label}
           disabled={disabled}
