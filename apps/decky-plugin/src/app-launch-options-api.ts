@@ -11,7 +11,7 @@ import {
   readAppLaunchOptions,
   storeAdapter,
 } from "./adapters/decky"
-import { getLaunchOptionState } from "launch-options-core/utils"
+import { getEnabledLaunchOptionIds, ownValue } from "launch-options-core/utils"
 import { createProfileActions } from "launch-options-core/settings/profile-actions"
 import { settingsService, launchOptionsSyncService } from "./stores"
 
@@ -46,7 +46,7 @@ export type AppLaunchOptionsResult =
       appid: number
       /** True when the app's launch options run through DLO's command. */
       managed: boolean
-      /** Launch options currently active for this app. */
+      /** Checked switches and selected dropdown values, including blank choices. */
       launchOptions: LaunchOption[]
     }
   | { ok: false; error: string; settingsSaved?: false }
@@ -155,10 +155,16 @@ async function handleAppRequest(
   if (current === undefined) return fail(`unknown app ${appid}`)
   let command = current
 
-  const activeOptions = () =>
-    settings.launchOptions
-      .filter((item) => getLaunchOptionState(settings, profileKey, item.id))
+  // The v1 API reports control state, even when an unchecked switch runs Off.
+  const selectedOptions = () => {
+    const checked = getEnabledLaunchOptionIds(
+      settings.launchOptions,
+      ownValue(settings.profiles, profileKey),
+    )
+    return settings.launchOptions
+      .filter((item) => checked.has(item.id))
       .map(serializeLaunchOption)
+  }
 
   if (write) {
     const selections = Object.entries(request!.state!)
@@ -248,7 +254,7 @@ async function handleAppRequest(
         settingsSaved: true,
         appid,
         managed: null,
-        launchOptions: activeOptions(),
+        launchOptions: selectedOptions(),
       }
     }
   }
@@ -260,7 +266,7 @@ async function handleAppRequest(
     ok: true,
     appid,
     managed: appLaunchOptionsIncludesSupportedDloCommand(command, info),
-    launchOptions: activeOptions(),
+    launchOptions: selectedOptions(),
   }
 }
 

@@ -34,7 +34,7 @@ function renderList(api, onEdit) {
   const jsx = (type, props) => (elements[type] = props)
   const modules = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    "@decky/ui": { Dropdown: "dropdown" },
+    "@decky/ui": { Dropdown: "dropdown", Field: "field", Toggle: "toggle" },
     "../../../components/launch-option-focus": {},
     "../../../components/launch-option-action-button": {
       LaunchOptionActionButton: "menu",
@@ -52,6 +52,48 @@ function renderList(api, onEdit) {
   })
   return elements
 }
+
+test("Decky highlights the active Off command while a blank selection stays uncolored", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "blank", name: "A", valueId: "mode", valueName: "Default", on: "  " },
+    {
+      id: "choice",
+      name: "A",
+      valueId: "mode",
+      on: " --fast ",
+      off: "--never",
+    },
+    { id: "off", name: "Z", off: " --off ", on: " " },
+  ]
+  await fixture.settings.load()
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  api().setOriginalLaunchOptions("  ")
+  await settle()
+  const [toggle, picker] = api().localItems
+  assert.equal(toggle.isActive, true)
+  assert.equal(toggle.isChecked, false)
+  assert.equal(picker.isActive, false)
+  assert.equal(api().tabCounts.local, 1)
+  const render = (row) => renderList({ ...api(), localItems: [row] })
+  const { field, toggle: control } = render(toggle)
+  assert.equal(control.value, false)
+  const off = field.description.children.children.find((part) => part?.style)
+  assert.ok(off.style.color)
+  assert.equal(off.children.join(""), "OFF: --off")
+  assert.equal(render(picker).field.description.children, "Default")
+  api().selectValueId("mode", "choice")
+  await settle()
+  const selected = api().localItems.find((row) => row.selectedId === "choice")
+  const on = render(selected).field.description.children
+  assert.equal(on.children.join(""), "ON: --fast")
+  assert.equal(on.style.color, off.style.color)
+  assert.equal(api().tabCounts.local, 2)
+})
 
 test("an empty picker keeps a working menu and accepts its first visible choice", async (t) => {
   const fixture = setup(t)

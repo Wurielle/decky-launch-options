@@ -6,12 +6,30 @@ import {
   getOrCreateProfile,
   ownValue,
 } from "../utils/settings.ts"
+import {
+  globalValueIds,
+  isGlobalLaunchOption,
+  resolveLaunchOptions,
+} from "../utils/launch-options.ts"
 import type { SetSettings } from "./types.ts"
 
 export function createProfileActions(
   getSettings: () => Settings,
   setSettings: SetSettings,
 ) {
+  function getAppActiveLaunchOptions(appid: string) {
+    const { launchOptions, profiles } = getSettings()
+    return resolveLaunchOptions(launchOptions, ownValue(profiles, appid))
+      .activeOptions
+  }
+
+  function scopedOptions(appid: string, global: boolean) {
+    const globalIds = globalValueIds(getSettings().launchOptions)
+    return getAppActiveLaunchOptions(appid).filter(
+      (item) => isGlobalLaunchOption(item, globalIds) === global,
+    )
+  }
+
   return {
     setAppLaunchOptionState: (
       appid: string,
@@ -99,32 +117,11 @@ export function createProfileActions(
         }
       })
     },
-    getAppActiveLocalLaunchOptions: (appid: string) => {
-      const settings = getSettings()
-      const appProfile = ownValue(settings.profiles, appid)
-      return settings.launchOptions.filter((item) => {
-        if (item.enableGlobally) return false
-        if (item.valueId) {
-          return getLaunchOptionState(settings, appid, item.id) && !!item.on
-        }
-        const state = ownValue(appProfile?.state, item.id)
-        const isActive = state !== undefined ? state : false
-        return isActive ? !!item.on : !!item.off
-      })
-    },
-    getAppActiveGlobalLaunchOptions: (appid: string) => {
-      const settings = getSettings()
-      const appProfile = ownValue(settings.profiles, appid)
-      return settings.launchOptions.filter((item) => {
-        if (!item.enableGlobally) return false
-        if (item.valueId) {
-          return getLaunchOptionState(settings, appid, item.id) && !!item.on
-        }
-        const state = ownValue(appProfile?.state, item.id)
-        const isActive = state !== undefined ? state : true
-        return isActive ? !!item.on : !!item.off
-      })
-    },
+    getAppActiveLaunchOptions,
+    getAppActiveLocalLaunchOptions: (appid: string) =>
+      scopedOptions(appid, false),
+    getAppActiveGlobalLaunchOptions: (appid: string) =>
+      scopedOptions(appid, true),
     getAppOriginalLaunchOptions: (appid: string) =>
       ownValue(getSettings().profiles, appid)?.originalLaunchOptions || "",
     setAppOriginalLaunchOptions: (appid: string, command: string) => {

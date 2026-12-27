@@ -4,6 +4,7 @@ import {
   defaultEnvironmentVariableMerges,
   environmentVariableMergeFactory,
   type LaunchOption,
+  type Profile,
   profileFactory,
   type Settings,
   type StoredSettings,
@@ -250,9 +251,11 @@ export function getSelectedValueIdLaunchOptionId(
   const siblings = settings.launchOptions.filter(
     (item) => item.valueId === valueId,
   )
-  if (siblings.length === 0) return null
+  return selectedChoice(siblings, ownValue(settings.profiles, appid))
+}
 
-  const appProfile = ownValue(settings.profiles, appid)
+function selectedChoice(siblings: LaunchOption[], appProfile?: Profile) {
+  if (siblings.length === 0) return null
 
   // Explicit user choice wins.
   const explicitlyEnabled = siblings.find(
@@ -295,8 +298,32 @@ export function getLaunchOptionState(
     )
   }
 
-  const appProfile = ownValue(settings.profiles, appid)
-  return (
-    ownValue(appProfile?.state, launchOptionId) ?? !!launchOption.enableGlobally
-  )
+  return toggleState(launchOption, ownValue(settings.profiles, appid))
+}
+
+function toggleState(option: LaunchOption, profile?: Profile) {
+  return ownValue(profile?.state, option.id) ?? !!option.enableGlobally
+}
+
+// Resolve a whole catalog without scanning it again for each ID and choice.
+export function getEnabledLaunchOptionIds(
+  options: LaunchOption[],
+  profile?: Profile,
+) {
+  const enabled = new Set<string>()
+  const choices = new Map<string, LaunchOption[]>()
+  for (const option of options) {
+    if (option.valueId) {
+      const siblings = choices.get(option.valueId) ?? []
+      siblings.push(option)
+      choices.set(option.valueId, siblings)
+    } else if (toggleState(option, profile)) {
+      enabled.add(option.id)
+    }
+  }
+  for (const siblings of choices.values()) {
+    const selected = selectedChoice(siblings, profile)
+    if (selected !== null) enabled.add(selected)
+  }
+  return enabled
 }

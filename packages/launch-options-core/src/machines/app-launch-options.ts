@@ -12,7 +12,11 @@ import type { SettingsService } from "../settings-service.ts"
 import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
 import { createProfileActions } from "../settings/profile-actions.ts"
 import type { SetSettings } from "../settings/types.ts"
-import { launchOptionTargets } from "../utils/settings.ts"
+import {
+  getEnabledLaunchOptionIds,
+  launchOptionTargets,
+  ownValue,
+} from "../utils/settings.ts"
 import {
   type ConfirmationEvent,
   connectConfirmation,
@@ -20,7 +24,9 @@ import {
 } from "./confirmation.ts"
 import type { LaunchOption } from "../shared.ts"
 import {
-  countActiveLaunchOptions,
+  effectiveLaunchOptionCommand,
+  globalValueIds,
+  isGlobalLaunchOption,
   toHierarchicalLaunchOptions,
   type LaunchOptionScope,
 } from "../utils/launch-options.ts"
@@ -217,42 +223,52 @@ function optionLists(inputs: Service<Schema>) {
   const options = store.state.launchOptions
   const { launchOptionSort, useHierarchy, showCommands } =
     prop("preferences").state
-  const globalIds = new Set(
-    options
-      .filter((item) => item.enableGlobally && item.valueId)
-      .map((item) => item.valueId),
+  const globalIds = globalValueIds(options)
+  const checkedIds = getEnabledLaunchOptionIds(
+    options,
+    ownValue(store.state.profiles, key),
+  )
+  const activeIds = new Set(
+    actions.getAppActiveLaunchOptions(key).map((item) => item.id),
   )
   const groups = [
     ...new Set(options.map((item) => item.group).filter(Boolean)),
   ].sort((a, b) => a.localeCompare(b))
-  const checked = (item: LaunchOption) =>
-    actions.getAppLaunchOptionState(key, item.id)
-  const count = (items: LaunchOption[]) =>
-    countActiveLaunchOptions(items, key, actions.getAppLaunchOptionState)
+  const checked = (item: LaunchOption) => checkedIds.has(item.id)
+  const active = (item: LaunchOption) => activeIds.has(item.id)
+  const count = (items: LaunchOption[]) => items.filter(active).length
 
   function rows(items: LaunchOption[]) {
     const hierarchy = toHierarchicalLaunchOptions(
       items,
       useHierarchy,
       launchOptionSort,
-      key,
-      actions.getAppLaunchOptionState,
+      active,
     )
+    const byValueId = new Map<string, LaunchOption[]>()
+    // Dropdown choices follow creation order, independent of the row sort.
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (!item.valueId) continue
+      const siblings = byValueId.get(item.valueId) ?? []
+      siblings.push(item)
+      byValueId.set(item.valueId, siblings)
+    }
     const seen = new Set<string>()
     return hierarchy.flatMap((row) => {
       const { launchOption } = row
       const { valueId } = launchOption
       if (valueId && seen.has(valueId)) return []
       seen.add(valueId)
-      // Dropdown choices follow creation order, independent of the row sort.
-      const choices = valueId
-        ? items.filter((item) => item.valueId === valueId).reverse()
-        : []
+      const choices = byValueId.get(valueId) ?? []
       const selectedOption = choices.find(checked)
+      const option = selectedOption ?? launchOption
       return [
         {
           ...row,
           isChecked: checked(launchOption),
+          isActive: active(option),
+          command: effectiveLaunchOptionCommand(option, checked(option)),
           choices,
           selectedOption,
           // A selection on another tab (or no selection) leaves this picker
@@ -269,10 +285,7 @@ function optionLists(inputs: Service<Schema>) {
       global: LaunchOption[] = []
     for (const item of options) {
       if ((item.group || "") !== group) continue
-      const isGlobal = item.valueId
-        ? globalIds.has(item.valueId)
-        : item.enableGlobally
-      if (isGlobal) global.push(item)
+      if (isGlobalLaunchOption(item, globalIds)) global.push(item)
       else local.push(item)
     }
     return { local, global }
@@ -283,7 +296,7 @@ function optionLists(inputs: Service<Schema>) {
       count(local) +
       Number(
         prop("store").capabilities.originalLaunchOptions &&
-          !!actions.getAppOriginalLaunchOptions(key),
+          !!actions.getAppOriginalLaunchOptions(key).trim(),
       ),
     global: count(global),
   }

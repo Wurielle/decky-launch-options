@@ -12,28 +12,40 @@ type Row = AppApi["localItems"][number]
 
 const activeColor = "oklch(80.9% 0.105 251.813)"
 
-function commandDescription({ launchOption, isChecked, selectedOption }: Row) {
+function commandDescription({
+  launchOption,
+  isChecked,
+  selectedOption,
+  isActive,
+  command,
+}: Row) {
   if (launchOption.valueId) {
-    return selectedOption?.on ? (
-      <span style={{ color: activeColor }}>ON: {selectedOption.on}</span>
+    return isActive ? (
+      <span style={{ color: activeColor }}>ON: {command}</span>
     ) : (
       selectedOption?.valueName || selectedOption?.name || "None"
     )
   }
+  const on = launchOption.on.trim()
+  const off = launchOption.off.trim()
   return (
     <>
-      {launchOption.on && (
-        <span style={{ color: isChecked ? activeColor : undefined }}>
-          ON: {launchOption.on}
+      {on && (
+        <span
+          style={{ color: isActive && isChecked ? activeColor : undefined }}
+        >
+          ON: {on}
         </span>
       )}
-      {launchOption.on && launchOption.off && " | "}
-      {launchOption.off && (
-        <span style={{ color: !isChecked ? activeColor : undefined }}>
-          OFF: {launchOption.off}
+      {on && off && " | "}
+      {off && (
+        <span
+          style={{ color: isActive && !isChecked ? activeColor : undefined }}
+        >
+          OFF: {off}
         </span>
       )}
-      {!launchOption.on && !launchOption.off && "None"}
+      {!on && !off && "None"}
     </>
   )
 }

@@ -540,6 +540,20 @@ test("set leaves Steam alone when auto-management is off for Steam apps", async 
   assert.equal(fixture.live, "-novid")
 })
 
+test("the public API reports checked selections even when a different option supplies an Off command", async () => {
+  withApiOptions()
+  fixture.settings.launchOptions.push({ id: "unchecked", off: "--off" })
+  const result = await request(getEvent, { appid: 620 })
+  assert.deepEqual(ids(result), ["hud", "low"])
+  const { settingsService } = fixture.services
+  assert.deepEqual(
+    settingsService.actions
+      .getAppActiveLaunchOptions("620")
+      .map((item) => item.id),
+    ["hud", "unchecked"],
+  )
+})
+
 test("get reports active options and wrapping without writing", async () => {
   withApiOptions()
   fixture.live = `FOO=1 ${info.COMMAND}`
