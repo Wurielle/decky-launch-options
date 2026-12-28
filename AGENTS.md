@@ -9,13 +9,23 @@ Always use the `orchestration` skill.
 - Dispatched workers complete and verify their own assignments and report back
   without delegating recursively.
 
+## Decky and desktop parity
+
+The Decky plugin and desktop app provide the same functionality in different
+environments. Unless the user explicitly requests a difference, keep features,
+behavior, defaults, workflows and user-facing text in sync. When you add or
+change something in either app, make the corresponding change in the other.
+
+Use identical wording for equivalent actions and states, including labels,
+terminology, descriptions, hints, validation messages, confirmations, errors,
+empty states and other messages. Adapt presentation, controls and integrations
+to each platform while preserving this parity.
+
 ## Desktop behavior and design
 
-- Follow the Decky plugin’s flows, exact copy, errors, confirmations and
-  defaults unless the user specifies a desktop difference. Use `with-store`
-  as the reference for Recipe store and Presets. Reuse shared logic in
-  `packages/launch-options-core` and the desktop details page’s Chakra
-  components and theme. Do not invent UX.
+- Use `with-store` as the reference for Recipe store and Presets. Reuse shared
+  logic in `packages/launch-options-core` and the desktop details page’s
+  Chakra components and theme. Do not invent UX.
 - Keep the Desktop views in OpenPencil in sync with UI changes. Include
   affected states and update message documentation with exact copy, triggers
   and actions. Verify the saved design against the rendered app. If blocked,
