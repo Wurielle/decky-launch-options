@@ -75,9 +75,9 @@ export function preview(read) {
     edited,
     ready = false
   let user, installed, runner
-  function history(appId) {
-    if (!histories.has(appId)) histories.set(appId, new History())
-    return histories.get(appId)
+  function history(key) {
+    if (!histories.has(key)) histories.set(key, new History())
+    return histories.get(key)
   }
 
   async function settings() {
@@ -100,9 +100,14 @@ export function preview(read) {
       }
       user = library.activeUser
       runner = library.usesRunner
-      installed = new Set(library.games.map((game) => game.appId))
-      for (const game of library.games)
-        game.launchOptions = commands.get(game.appId) ?? game.launchOptions
+      installed = new Map()
+      for (const game of library.games) {
+        // A replaced shortcut may reuse an app ID. Bind preview commands and
+        // history to the same identity as the native reader.
+        installed.set(game.appId, game)
+        const key = game.shortcutId ?? game.appId
+        game.launchOptions = commands.get(key) ?? game.launchOptions
+      }
       library.canWrite = Boolean(user)
       library.ipcStatus = user
         ? "Preview only. Edits stay in this browser session."
@@ -132,17 +137,25 @@ export function preview(read) {
       return null
     }
     const change = command === "save_runner_settings" ? request.change : request
-    const { appId, activeUser } = change
-    if (!user || activeUser !== user || !installed.has(appId))
+    const { appId, activeUser, shortcutId } = change
+    const game = installed?.get(appId)
+    if (!user || activeUser !== user || !game || game.shortcutId !== shortcutId)
       throw new Error("Refresh the library before editing.")
+    if (
+      game.readOnlyReason &&
+      command !== "get_live_launch_options" &&
+      !(command === "runner_history" && request.operation?.action === "list")
+    )
+      throw new Error(game.readOnlyReason)
+    const key = shortcutId ?? appId
+    const target = { appId, activeUser, ...(shortcutId && { shortcutId }) }
     if (command === "runner_history" && runner) {
       const rows = await read({
         command,
-        appId,
-        activeUser,
+        ...target,
         operation: { action: "list" },
       })
-      return history(appId).update(rows, request.operation)
+      return history(key).update(rows, request.operation)
     }
     if (
       ![
@@ -154,15 +167,14 @@ export function preview(read) {
       throw new Error("Unsupported browser request")
     const live = await read({
       command: "get_live_launch_options",
-      appId,
-      activeUser,
+      ...target,
     })
-    const current = commands.get(appId) ?? live
+    const current = commands.get(key) ?? live
     if (command === "get_live_launch_options") return current
+    const snapshot = runner && (await settings())
     if (
       change.expectedValue !== current ||
-      (runner &&
-        (await settings()).settings !== (change.expectedSettings ?? null))
+      (runner && snapshot.settings !== (change.expectedSettings ?? null))
     )
       throw new Error("Library changed. Refresh before editing.")
 
@@ -175,7 +187,7 @@ export function preview(read) {
       )
         throw new Error("Invalid preview settings")
       for (const original of change.originals)
-        history(appId).update([], { action: "save", command: original })
+        history(key).update([], { action: "save", command: original })
       edited = change.settings
       ready ||= change.managed === true
       return null
@@ -187,8 +199,17 @@ export function preview(read) {
       value.includes("\0")
     )
       throw new Error("Invalid preview command")
-    if (value === live) commands.delete(appId)
-    else commands.set(appId, value)
+    // Applying a managed command requires a prepared runner, just as on disk.
+    if (
+      runner &&
+      value === "~/.dlo/run %command%" &&
+      (!snapshot.ready || !snapshot.settings)
+    )
+      throw new Error(
+        "Existing ~/.dlo launcher is unrecognized or incomplete. Repair it before managing launch options. No launcher was replaced.",
+      )
+    if (value === live) commands.delete(key)
+    else commands.set(key, value)
     return {
       appId,
       savedValue: value,

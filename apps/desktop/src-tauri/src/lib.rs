@@ -1,10 +1,12 @@
 mod artwork;
+mod desktop_files;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_ipc;
 mod offline;
 mod platform;
 #[cfg(target_os = "linux")]
 mod runner;
+mod shortcuts;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod steam_ipc;
 mod steam_library;
@@ -30,22 +32,37 @@ async fn get_library(cache: tauri::State<'_, artwork::Cache>) -> Result<LibraryS
 }
 
 #[tauri::command]
-async fn run_app(app_id: u32) -> Result<(), String> {
+async fn run_app(
+    app_id: u32,
+    active_user: Option<u32>,
+    shortcut_id: Option<String>,
+) -> Result<(), String> {
     with_steam(move |steam| {
-        steam.validate_app(app_id)?;
+        let app_id = steam.launch_id(app_id, active_user, shortcut_id.as_deref())?;
         platform::open_steam(&format!("steam://rungameid/{app_id}"))
     })
     .await
 }
 
 #[tauri::command]
-async fn open_app_folder(app_id: u32) -> Result<(), String> {
-    with_steam(move |steam| platform::open_folder(&steam.app_folder(app_id)?)).await
+async fn open_app_folder(
+    app_id: u32,
+    active_user: Option<u32>,
+    shortcut_id: Option<String>,
+) -> Result<(), String> {
+    with_steam(move |steam| {
+        platform::open_folder(&steam.target_folder(app_id, active_user, shortcut_id.as_deref())?)
+    })
+    .await
 }
 
 #[tauri::command]
-async fn get_live_launch_options(app_id: u32, active_user: u32) -> Result<String, String> {
-    with_steam(move |steam| steam.options(app_id, active_user)).await
+async fn get_live_launch_options(
+    app_id: u32,
+    active_user: u32,
+    shortcut_id: Option<String>,
+) -> Result<String, String> {
+    with_steam(move |steam| steam.target_options(app_id, active_user, shortcut_id.as_deref())).await
 }
 
 #[cfg(target_os = "linux")]
@@ -74,11 +91,15 @@ async fn runner_history(
     app_id: u32,
     active_user: u32,
     operation: runner::History,
+    shortcut_id: Option<String>,
 ) -> Result<Vec<runner::Backup>, String> {
     with_steam(move |steam| {
-        if !matches!(operation, runner::History::List) {
-            steam.options(app_id, active_user)?;
-        }
+        steam.validate_history(
+            app_id,
+            active_user,
+            shortcut_id.as_deref(),
+            !matches!(operation, runner::History::List),
+        )?;
         runner::Library::current()?.history(app_id, operation)
     })
     .await
@@ -91,13 +112,20 @@ async fn save_launch_options(
     launch_options: String,
     expected_value: String,
     expected_settings: Option<String>,
+    shortcut_id: Option<String>,
 ) -> Result<SaveResult, String> {
     with_steam(move |steam| {
         #[cfg(target_os = "linux")]
         runner::Library::current()?.before_apply(expected_settings.as_deref(), &launch_options)?;
         #[cfg(not(target_os = "linux"))]
         let _ = expected_settings;
-        steam.save(app_id, active_user, &launch_options, &expected_value)
+        steam.save_target(
+            app_id,
+            active_user,
+            &launch_options,
+            &expected_value,
+            shortcut_id.as_deref(),
+        )
     })
     .await
 }
@@ -111,6 +139,7 @@ async fn read_store_json(url: String) -> Result<store::Response, String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(artwork::Cache::default())
+        .manage(desktop_files::LogSelection::default())
         .register_asynchronous_uri_scheme_protocol("artwork", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -119,6 +148,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_library,
+            desktop_files::pick_file,
+            desktop_files::get_debug_log,
+            desktop_files::pick_log_file,
+            desktop_files::read_log_file,
             read_store_json,
             run_app,
             open_app_folder,

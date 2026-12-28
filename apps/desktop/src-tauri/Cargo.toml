@@ -19,6 +19,7 @@ tempfile = "3"
 serde_json = "1"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tauri = { version = "2", features = [] }
+sha2 = "0.11"
 
 [profile.release]
 codegen-units = 1
@@ -27,12 +28,14 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+
 [target.'cfg(target_os = "linux")'.dependencies]
-sha2 = "0.11"
+gtk = "0.19"
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]

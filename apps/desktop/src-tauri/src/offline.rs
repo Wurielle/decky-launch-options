@@ -82,23 +82,7 @@ impl LocalConfig {
     }
 
     pub fn check_writable(&self) -> Result<(), String> {
-        let metadata = self.path.symlink_metadata().map_err(io_error)?;
-        if !metadata.is_file()
-            || metadata.permissions().readonly()
-            || self
-                .path
-                .parent()
-                .unwrap()
-                .metadata()
-                .map_err(io_error)?
-                .permissions()
-                .readonly()
-        {
-            return Err(
-                "localconfig.vdf must be a writable regular file in a writable directory.".into(),
-            );
-        }
-        Ok(())
+        check_writable(&self.path)
     }
 
     pub fn options(&self, app: u32) -> Result<&str, String> {
@@ -117,57 +101,100 @@ impl LocalConfig {
             return Err("Cannot verify the edited launch options.".into());
         }
 
-        // Lock a stable sibling: replacing the config changes its inode.
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.path.with_extension("vdf.launch-options.lock"))
-            .map_err(io_error)?;
-        lock.try_lock()
-            .map_err(|_| "Another save is in progress. Refresh and retry.")?;
-        let dir = self.path.parent().unwrap();
-        let pending = stage(dir, &edited).map_err(io_error)?;
-        #[cfg(unix)]
-        {
-            pending
-                .as_file()
-                .set_permissions(self.path.metadata().map_err(io_error)?.permissions())
-                .map_err(io_error)?;
-            pending.as_file().sync_all().map_err(io_error)?;
-        }
-
-        self.check_unchanged()?;
-        let backup = self.path.with_extension("vdf.bak");
-        let original = stage(dir, &self.content).map_err(io_error)?;
-        replace(original, &backup).map_err(|e| format!("Cannot back up localconfig.vdf: {e}"))?;
-        check_session()?;
-        self.check_unchanged()?;
-        replace(pending, &self.path).map_err(io_error)?;
-        if fs::read_to_string(&self.path).map_err(io_error)? != edited {
-            return Err(
-                "The client configuration changed during save. Refresh to check the result.".into(),
-            );
-        }
+        replace_config(
+            &self.path,
+            self.content.as_bytes(),
+            edited.as_bytes(),
+            check_session,
+        )?;
         Ok(value.to_owned())
     }
+}
 
-    fn check_unchanged(&self) -> Result<(), String> {
-        self.check_writable()?;
-        if fs::read_to_string(&self.path).map_err(io_error)? != self.content {
+pub(crate) fn check_writable(path: &Path) -> Result<(), String> {
+    let io_error = |e| config_error(path, e);
+    let metadata = path.symlink_metadata().map_err(io_error)?;
+    if !metadata.is_file()
+        || metadata.permissions().readonly()
+        || path
+            .parent()
+            .unwrap()
+            .metadata()
+            .map_err(io_error)?
+            .permissions()
+            .readonly()
+    {
+        return Err(format!(
+            "{} must be a writable regular file in a writable directory.",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+    }
+    Ok(())
+}
+
+// Both text localconfig.vdf and binary shortcuts.vdf are owned by Steam.
+// Keep the original bytes until an atomic replacement and full readback.
+pub(crate) fn replace_config(
+    path: &Path,
+    original_bytes: &[u8],
+    edited: &[u8],
+    check_session: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let io_error = |e| config_error(path, e);
+    let check_unchanged = || -> Result<(), String> {
+        check_writable(path)?;
+        if fs::read(path).map_err(io_error)? != original_bytes {
             return Err("The client configuration changed. Refresh before saving.".into());
         }
         Ok(())
+    };
+    check_unchanged()?;
+    // Lock a stable sibling: replacing the config changes its inode.
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("vdf.launch-options.lock"))
+        .map_err(io_error)?;
+    lock.try_lock()
+        .map_err(|_| "Another save is in progress. Refresh and retry.")?;
+    let dir = path.parent().unwrap();
+    let pending = stage(dir, edited).map_err(io_error)?;
+    #[cfg(unix)]
+    {
+        pending
+            .as_file()
+            .set_permissions(path.metadata().map_err(io_error)?.permissions())
+            .map_err(io_error)?;
+        pending.as_file().sync_all().map_err(io_error)?;
     }
+
+    check_unchanged()?;
+    let backup = path.with_extension("vdf.bak");
+    let original = stage(dir, original_bytes).map_err(io_error)?;
+    replace(original, &backup).map_err(|e| format!("Cannot back up {name}: {e}"))?;
+    check_session()?;
+    check_unchanged()?;
+    replace(pending, path).map_err(io_error)?;
+    if fs::read(path).map_err(io_error)? != edited {
+        return Err(
+            "The client configuration changed during save. Refresh to check the result.".into(),
+        );
+    }
+    Ok(())
 }
 
-fn io_error(e: io::Error) -> String {
-    format!("Cannot update localconfig.vdf: {e}")
+fn config_error(path: &Path, e: io::Error) -> String {
+    format!(
+        "Cannot update {}: {e}",
+        path.file_name().unwrap().to_string_lossy()
+    )
 }
 
-fn stage(dir: &Path, content: &str) -> io::Result<NamedTempFile> {
+fn stage(dir: &Path, content: &[u8]) -> io::Result<NamedTempFile> {
     let mut file = NamedTempFile::new_in(dir)?;
-    file.write_all(content.as_bytes())?;
+    file.write_all(content)?;
     file.as_file().sync_all()?;
     Ok(file)
 }

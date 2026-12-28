@@ -15,7 +15,13 @@ fn live_linux_read() {
     );
     assert_ne!(snapshot.active_user, 0);
     if let Some(game) = snapshot.games.first() {
-        let current = steam.options(game.app_id, snapshot.active_user).unwrap();
+        let current = steam
+            .target_options(
+                game.app_id,
+                snapshot.active_user,
+                game.shortcut_id.as_deref(),
+            )
+            .unwrap();
         assert!(
             current == game.launch_options,
             "Read changed after snapshot"
@@ -519,6 +525,7 @@ fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset(
     let library = crate::runner::Library(dir.path().join(".dlo"));
     let mut change = crate::runner::Change {
         app_id: 7,
+        shortcut_id: None,
         active_user: 43,
         expected_value: "old".into(),
         expected_settings: None,
@@ -564,4 +571,295 @@ fn catalog_save_needs_no_installed_app_and_never_touches_steam_or_launcher() {
     );
     assert_eq!(fs::read_dir(&library.0).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(dir.path().join(CONFIG)).unwrap(), SOURCE);
+}
+
+const SHORTCUTS: &str = "userdata/42/config/shortcuts.vdf";
+const ID: u32 = 0xc000002a;
+
+fn binary_shortcuts(dir: &Path, options: Option<&str>) -> Vec<u8> {
+    let mut raw = b"\0shortcuts\0\x000\0\x02appid\0".to_vec();
+    raw.extend(ID.to_le_bytes());
+    raw.extend(b"\x01appname\0Game\0\x01Exe\0\"app name\"\0\x01StartDir\0");
+    raw.extend(format!("\"{}\"\0", dir.display()).as_bytes());
+    raw.extend(b"\x02LastPlayTime\0\x34\x12\0\0");
+    // Opaque non-UTF8 metadata and unknown nested fields must survive untouched.
+    raw.extend(b"\x01icon\0\xfe\xff\0\x00tags\0\x010\0RPG\0\x00nested\0\x07id\0abcdefgh\x08\x08");
+    if let Some(value) = options {
+        raw.extend(b"\x01LaunchOptions\0");
+        raw.extend(value.as_bytes());
+        raw.push(0);
+    }
+    raw.extend(b"\x08\x003\0\x02AppID\0\x00\x00\x00\xff\x01AppName\0Game\0\x01exe\0other\0\x01launchOPTIONS\0-old\0\x08\x08\x08");
+    raw
+}
+
+fn seed_shortcuts(steam: &Steam) -> (PathBuf, String) {
+    let path = steam.root.join(SHORTCUTS);
+    fs::write(&path, binary_shortcuts(&steam.root, Some("-old"))).unwrap();
+    let snap = steam.snapshot().unwrap();
+    let game = snap.games.iter().find(|g| g.app_id == ID).unwrap();
+    assert_eq!(game.last_played, 0x1234);
+    assert_eq!(game.name, "Game");
+    assert_eq!(game.launch_options, "-old");
+    assert!(game.read_only_reason.is_none());
+    assert_eq!(snap.games.len(), 3);
+    (path, game.shortcut_id.clone().unwrap())
+}
+
+#[test]
+fn shortcuts_roundtrip_preserves_every_other_byte_including_sibling_and_tags() {
+    let (_dir, steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    let id = Some(token.as_str());
+    assert_eq!(
+        steam.launch_id(ID, Some(42), id).unwrap(),
+        0xc000002a02000000
+    );
+    assert_eq!(
+        steam.target_folder(ID, Some(42), id).unwrap(),
+        steam.root.canonicalize().unwrap()
+    );
+    assert_eq!(steam.target_options(ID, 42, id).unwrap(), "-old");
+    assert!(!path.with_extension("vdf.bak").exists());
+    for (before, after) in [
+        (Some("-old"), "先 \"a b\"\n+test"),
+        (None, "-new"),
+        (Some("有"), ""),
+    ] {
+        let bytes = binary_shortcuts(&steam.root, before);
+        fs::write(&path, &bytes).unwrap();
+        let result = steam
+            .save_target(ID, 42, after, before.unwrap_or(""), id)
+            .unwrap();
+        assert_eq!(result.saved_value, after);
+        assert_eq!(steam.target_options(ID, 42, id).unwrap(), after);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            binary_shortcuts(&steam.root, Some(after))
+        );
+        assert_eq!(fs::read(path.with_extension("vdf.bak")).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+    assert!(!steam.root.join(CONFIG).with_extension("vdf.bak").exists());
+}
+
+#[test]
+fn shortcut_guards_account_identity_and_expected_value_even_for_same_value_saves() {
+    let (_dir, steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    let id = Some(token.as_str());
+    assert!(steam.save_target(ID, 42, "new", "-old", None).is_err());
+    assert!(
+        steam
+            .save_target(ID, 42, "new", "-old", Some("stale"))
+            .is_err()
+    );
+    assert!(steam.save_target(7, 42, "new", "old", id).is_err());
+    assert!(steam.save_target(ID, 43, "-old", "-old", id).is_err());
+    assert!(steam.save_target(ID, 42, "bad\0value", "-old", id).is_err());
+    assert_eq!(
+        steam.save_target(ID, 42, "new", "-stale", id).unwrap_err(),
+        STALE
+    );
+    assert!(steam.target_options(ID, 0, id).is_err());
+    let mut replaced = fs::read(&path).unwrap();
+    let exe = replaced.windows(8).position(|w| w == b"app name").unwrap();
+    replaced[exe] = b'X';
+    fs::write(&path, &replaced).unwrap();
+    assert!(steam.save_target(ID, 42, "new", "-old", id).is_err());
+    assert!(steam.launch_id(ID, Some(42), id).is_err());
+    assert!(steam.target_folder(ID, Some(42), id).is_err());
+    assert_eq!(fs::read(&path).unwrap(), replaced);
+    assert!(!path.with_extension("vdf.bak").exists());
+}
+
+#[test]
+fn malformed_binary_never_hides_regular_apps_or_gets_rewritten() {
+    let (_dir, steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    let good = fs::read(&path).unwrap();
+    let mut duplicate_id = good.clone();
+    let sibling = good.windows(4).position(|w| w == [0, 0, 0, 255]).unwrap();
+    duplicate_id[sibling..sibling + 4].copy_from_slice(&ID.to_le_bytes());
+    let mut duplicate_field = good.clone();
+    let end = good.len() - 3;
+    duplicate_field.splice(end..end, b"\x01LaunchOptions\0conflict\0".iter().copied());
+    let mut unknown = good.clone();
+    unknown[14] = 0xef;
+    for bytes in [
+        vec![],
+        good[..good.len() - 1].to_vec(),
+        duplicate_id,
+        duplicate_field,
+        unknown,
+        [good.as_slice(), b"extra"].concat(),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        let snap = steam.snapshot().unwrap();
+        assert!(snap.shortcut_warning.is_some());
+        assert_eq!(snap.games.len(), 1);
+        assert!(snap.can_write);
+        assert!(
+            steam
+                .save_target(ID, 42, "new", "-old", Some(&token))
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn shortcuts_reject_live_and_mid_save_client_start_or_concurrent_edits() {
+    let (_dir, mut steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    let id = Some(token.as_str());
+    let original = fs::read(&path).unwrap();
+    steam.inspect = || Ok(State::Running);
+    let snapshot = steam.snapshot().unwrap();
+    let shortcut = snapshot
+        .games
+        .iter()
+        .find(|game| game.app_id == ID)
+        .unwrap();
+    assert_eq!(shortcut.read_only_reason.as_deref(), Some(shortcuts::LIVE));
+    assert_eq!(steam.target_options(ID, 42, id).unwrap(), "-old");
+    assert_eq!(
+        steam.save_target(ID, 42, "new", "-old", id).unwrap_err(),
+        shortcuts::LIVE
+    );
+    #[cfg(target_os = "linux")]
+    assert!(steam.validate_history(ID, 42, id, true).is_err());
+    let started = Cell::new(false);
+    let changing = Steam {
+        root: steam.root.clone(),
+        inspect: || {
+            Ok(if started.replace(true) {
+                State::Running
+            } else {
+                State::Closed
+            })
+        },
+    };
+    assert!(changing.save_target(ID, 42, "new", "-old", id).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let file = shortcuts::File::read(&steam.root, 42).unwrap().unwrap();
+    let entry = file.find(&steam.root, 42, ID, &token).unwrap();
+    let external = binary_shortcuts(&steam.root, Some("external"));
+    assert!(
+        file.save(entry, "new", || {
+            fs::write(&path, &external).unwrap();
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), external);
+}
+
+#[cfg(unix)]
+#[test]
+fn shortcuts_refuse_read_only_files_and_symbolic_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_dir, steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(
+        steam
+            .save_target(ID, 42, "new", "-old", Some(&token))
+            .is_err()
+    );
+    let original = path.with_extension("real");
+    fs::rename(&path, &original).unwrap();
+    symlink(&original, &path).unwrap();
+    assert!(steam.snapshot().unwrap().shortcut_warning.is_some());
+    assert!(
+        steam
+            .save_target(ID, 42, "new", "-old", Some(&token))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(original).unwrap(),
+        binary_shortcuts(&steam.root, Some("-old"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
+    use std::process::Command;
+    let (dir, steam) = fixture();
+    let (path, token) = seed_shortcuts(&steam);
+    let library = crate::runner::Library(dir.path().join(".dlo"));
+    let original = "run --branch=stable org.test.App @@u \"a b\" @@";
+    fs::write(&path, binary_shortcuts(&steam.root, Some(original))).unwrap();
+    let next = serde_json::json!({
+        "profiles": {ID.to_string(): {
+            "originalLaunchOptions":original,
+            "state":{"flag":true},
+            "overrideCommandEnabled":true,
+            "overrideCommand":"/usr/bin/echo 'custom base'",
+            "disableAutoManageLaunchOptions":true
+        }},
+        "launchOptions":[{"id":"flag","on":"-flag","off":""}]
+    });
+    let mut change = crate::runner::Change {
+        app_id: ID,
+        active_user: 42,
+        shortcut_id: None,
+        expected_value: original.into(),
+        expected_settings: None,
+        settings: next.to_string(),
+        managed: true,
+        originals: vec![original.into()],
+    };
+    assert!(steam.save_runner_settings(&library, &change).is_err());
+    change.shortcut_id = Some(token.clone());
+    let live = Steam {
+        root: steam.root.clone(),
+        inspect: || Ok(State::Running),
+    };
+    assert!(live.save_runner_settings(&library, &change).is_err());
+    assert!(!library.0.exists());
+    steam.save_runner_settings(&library, &change).unwrap();
+    assert_eq!(
+        steam.target_options(ID, 42, Some(&token)).unwrap(),
+        original
+    );
+    assert_eq!(
+        library
+            .history(ID, crate::runner::History::List)
+            .unwrap()
+            .len(),
+        1
+    );
+    let command = "~/.dlo/run %command%";
+    library
+        .before_apply(Some(&change.settings), command)
+        .unwrap();
+    steam
+        .save_target(ID, 42, command, original, Some(&token))
+        .unwrap();
+    assert_eq!(steam.target_options(ID, 42, Some(&token)).unwrap(), command);
+    let output = Command::new(library.0.join("run"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir.path())
+        .env("SteamAppId", ID.to_string())
+        .args(["/usr/bin/echo", "unused"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "custom base run --branch=stable org.test.App @@u a b @@ -flag\n"
+    );
+    let log = fs::read_to_string(library.0.join("debug.log")).unwrap();
+    assert!(log.contains(&format!("AppID: {ID}")));
+    assert!(log.contains("01: custom base") && log.contains("06: a b"));
+    steam
+        .save_target(ID, 42, original, command, Some(&token))
+        .unwrap();
+    assert_eq!(
+        fs::read(path).unwrap(),
+        binary_shortcuts(&steam.root, Some(original))
+    );
 }

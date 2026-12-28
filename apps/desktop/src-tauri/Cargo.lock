@@ -1544,6 +1544,8 @@ name = "launch-options"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "gtk",
+ "libc",
  "libloading",
  "reqwest",
  "serde",

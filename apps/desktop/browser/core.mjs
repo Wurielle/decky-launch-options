@@ -16,7 +16,52 @@ export const isTauri = () => false
 let covers = new Map()
 export const convertFileSrc = (id) => covers.get(id) ?? "data:,"
 
+// Keep file choices inside this tab. The browser does not disclose a full
+// executable path and the preview never runs it. Only the name is modeled.
+let windows = false
+let log
+function pick(accept = "") {
+  return new Promise((resolve) => {
+    const input = document.createElement("input")
+    input.type = "file"
+    input.accept = accept
+    input.oncancel = () => resolve(null)
+    input.onchange = () => resolve(input.files?.[0] ?? null)
+    if (input.showPicker) input.showPicker()
+    else input.click()
+  })
+}
+
 export async function invoke(command, args) {
+  if (command === "pick_file") {
+    const file = await pick()
+    if (!file) return null
+    return (windows ? "C:\\Preview\\" : "/preview/") + file.name
+  }
+  if (command === "get_debug_log")
+    return banner?.hasAttribute("data-fixtures")
+      ? "Sample run log · Orbit Workshop\nLaunch options: -windowed"
+      : null
+  if (command === "pick_log_file") {
+    log = null
+    const file = await pick(".log")
+    if (!file) return null
+    if (!/\.log$/i.test(file.name))
+      throw new Error("Choose a .log file inside ~/.dlor/logs.")
+    log = file
+    return log.name
+  }
+  if (command === "read_log_file") {
+    const file = log
+    if (!file || args?.path !== file.name)
+      throw new Error("This log no longer exists or is not a regular file.")
+    const limit = 1024 * 1024
+    return {
+      path: file.name,
+      content: await file.slice(-limit).text(),
+      truncated: file.size > limit,
+    }
+  }
   if (command === "run_app" || command === "open_app_folder")
     throw new Error(
       "Launching games and opening folders are disabled in browser tests.",
@@ -39,6 +84,7 @@ export async function invoke(command, args) {
   if ("Err" in result) throw new Error(result.Err)
   if (command === "get_library") {
     const { games } = result.Ok
+    windows = !result.Ok.usesRunner
     covers = new Map(games.map((game) => [String(game.appId), game.cover]))
   }
   return result.Ok

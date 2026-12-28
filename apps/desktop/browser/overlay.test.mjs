@@ -173,3 +173,119 @@ test("extensionless Store metadata retains native validation in preview", async 
   valid = false
   expect(await invoke(request)).toEqual({ status: 200 })
 })
+
+test("manual Apply binds commands and backups to the same shortcut, in memory only", async () => {
+  const app = { appId: 0x8000002a, activeUser: 42, shortcutId: "first" }
+  let identity = app.shortcutId
+  const invoke = preview(async (input) => {
+    if (input.command === "get_library")
+      return {
+        activeUser: 42,
+        usesRunner: true,
+        games: [
+          {
+            appId: app.appId,
+            shortcutId: identity,
+            launchOptions: "-windowed",
+          },
+        ],
+      }
+    if (input.command === "read_runner") return { settings: null, ready: false }
+    expect(input.shortcutId).toBe(identity)
+    if (input.command === "get_live_launch_options") return "-windowed"
+    if (input.command === "runner_history") {
+      expect(input.operation).toEqual({ action: "list" })
+      return []
+    }
+    throw new Error("Unexpected native command")
+  })
+  const refresh = async () =>
+    (await invoke({ command: "get_library" })).games[0]
+  const read = { command: "get_live_launch_options", ...app }
+  const history = {
+    command: "runner_history",
+    ...app,
+    operation: { action: "list" },
+  }
+  const expectedValue = (await refresh()).launchOptions
+  for (const shortcutId of [undefined, "stale"])
+    await expect(invoke({ ...read, shortcutId })).rejects.toThrow("Refresh")
+  const settings = '{"profiles":{},"launchOptions":[]}'
+  const launchOptions = "~/.dlo/run %command%"
+  const apply = {
+    command: "save_launch_options",
+    ...app,
+    launchOptions,
+    expectedValue,
+    expectedSettings: settings,
+  }
+  await expect(invoke({ ...apply, expectedSettings: null })).rejects.toThrow(
+    "launcher",
+  )
+  await invoke({
+    command: "save_runner_settings",
+    change: {
+      ...app,
+      expectedValue,
+      expectedSettings: null,
+      settings,
+      managed: true,
+      originals: [expectedValue],
+    },
+  })
+  expect(await invoke(read)).toBe(expectedValue)
+  expect((await invoke(history))[0].command).toBe(expectedValue)
+  await invoke(apply)
+  await expect(invoke(apply)).rejects.toThrow("Library changed")
+  expect((await refresh()).launchOptions).toBe(launchOptions)
+  identity = "replacement"
+  expect((await refresh()).launchOptions).toBe(expectedValue)
+  await expect(invoke(read)).rejects.toThrow("Refresh")
+  expect(await invoke({ ...history, shortcutId: identity })).toEqual([])
+})
+
+test("read-only shortcuts and local picker actions never reach native writers", async () => {
+  const app = { appId: 0x8000002a, activeUser: 42, shortcutId: "sample" }
+  const invoke = preview(async ({ command }) => {
+    if (command === "get_library")
+      return {
+        activeUser: 42,
+        usesRunner: true,
+        games: [
+          { ...app, launchOptions: "-windowed", readOnlyReason: "Read only" },
+        ],
+      }
+    if (command === "get_live_launch_options") return "-windowed"
+    if (command === "runner_history") return []
+    throw new Error("Unexpected native command")
+  })
+  for (const command of [
+    "pick_file",
+    "get_debug_log",
+    "pick_log_file",
+    "read_log_file",
+  ])
+    await expect(invoke({ command })).rejects.toThrow("Refresh")
+  await invoke({ command: "get_library" })
+  expect(await invoke({ ...app, command: "get_live_launch_options" })).toBe(
+    "-windowed",
+  )
+  const history = { ...app, command: "runner_history" }
+  expect(await invoke({ ...history, operation: { action: "list" } })).toEqual(
+    [],
+  )
+  await expect(
+    invoke({ ...history, operation: { action: "deleteAll" } }),
+  ).rejects.toThrow("Read only")
+  await expect(
+    invoke({
+      ...app,
+      command: "save_launch_options",
+      expectedValue: "-windowed",
+      launchOptions: "",
+    }),
+  ).rejects.toThrow("Read only")
+  await expect(
+    invoke({ command: "save_runner_settings", change: app }),
+  ).rejects.toThrow("Read only")
+})

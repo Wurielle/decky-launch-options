@@ -41,6 +41,7 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     pub app_id: u32,
+    pub shortcut_id: Option<String>,
     pub active_user: u32,
     pub expected_value: String,
     pub expected_settings: Option<String>,
@@ -541,6 +542,7 @@ mod tests {
     fn change() -> Change {
         Change {
             app_id: 7,
+        shortcut_id: None,
             active_user: 42,
             expected_value: "-old".into(),
             expected_settings: None,

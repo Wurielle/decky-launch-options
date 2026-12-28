@@ -19,6 +19,18 @@ export function seed(home) {
   mkdirSync(apps)
   writeFileSync(join(home, ".browser-fixture"), "")
   const fields = []
+  // Binary KeyValues, with a high-bit unsigned app ID distinct from store apps.
+  const shortcutId = Buffer.alloc(4)
+  shortcutId.writeUInt32LE(0x8000002a)
+  writeFileSync(
+    join(config, "shortcuts.vdf"),
+    Buffer.concat([
+      Buffer.from("\x00shortcuts\0\x000\0\x02appid\0"),
+      shortcutId,
+      Buffer.from("\x01AppName\0Orbit Workshop\0\x01Exe\0Orbit Workshop.exe\0"),
+      Buffer.from("\x01LaunchOptions\0-windowed\0\x08\x08\x08"),
+    ]),
+  )
   for (const [id, name, options, hours] of games) {
     const played = hours ? Math.floor(Date.now() / 1000) - hours * 3600 : 0
     writeFileSync(

@@ -22,6 +22,10 @@ test.each([false, true])(
     const fetch = vi.fn()
     vi.stubGlobal("fetch", fetch)
     const { invoke, convertFileSrc } = await import("./core.mjs")
+    const log = await invoke("get_debug_log")
+    if (fixtures) expect(log).toContain("Sample run log")
+    else expect(log).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
     const warning = fixtures
       ? sample
       : "Browser preview · Edits stay in memory only"
@@ -36,3 +40,48 @@ test.each([false, true])(
     }
   },
 )
+
+test("preview file pickers stay local and read only the chosen log tail", async () => {
+  vi.stubGlobal("EventSource", class {})
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  const { invoke } = await import("./core.mjs")
+  const original = HTMLInputElement.prototype.showPicker
+  const choose = (file) => {
+    HTMLInputElement.prototype.showPicker = function () {
+      Object.defineProperty(this, "files", { value: [file] })
+      this.dispatchEvent(new Event(file ? "change" : "cancel"))
+    }
+  }
+  try {
+    choose(null)
+    expect(await invoke("pick_file")).toBeNull()
+    expect(await invoke("pick_log_file")).toBeNull()
+    choose({ name: "Game Launcher.exe" })
+    expect(await invoke("pick_file")).toBe("/preview/Game Launcher.exe")
+    await expect(invoke("pick_log_file")).rejects.toThrow("Choose a .log file")
+    const slice = vi.fn(() => ({ text: async () => "sample" }))
+    choose({ name: "sample.LOG", size: 1024 * 1024 + 1, slice })
+    const path = await invoke("pick_log_file")
+    await expect(
+      invoke("read_log_file", { path: "../other.log" }),
+    ).rejects.toThrow()
+    expect(slice).not.toHaveBeenCalled()
+    expect(await invoke("read_log_file", { path })).toEqual({
+      path: "sample.LOG",
+      content: "sample",
+      truncated: true,
+    })
+    expect(slice).toHaveBeenCalledWith(-1024 * 1024)
+    expect(await invoke("get_debug_log")).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+    fetch.mockResolvedValueOnce(Response.json({ Ok: { games: [] } }))
+    await invoke("get_library")
+    choose({ name: "Game Launcher.exe" })
+    expect(await invoke("pick_file")).toBe("C:\\Preview\\Game Launcher.exe")
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    if (original) HTMLInputElement.prototype.showPicker = original
+    else delete HTMLInputElement.prototype.showPicker
+  }
+})

@@ -3,7 +3,7 @@ use crate::steam_ipc::with_steam_ipc;
 use crate::{
     offline::{self, LocalConfig},
     platform::{self, State},
-    vdf,
+    shortcuts, vdf,
 };
 
 use serde::Serialize;
@@ -22,6 +22,10 @@ pub struct InstalledGame {
     pub last_played: u64,
     pub launch_options: String,
     pub is_redist: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcut_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only_reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -33,6 +37,8 @@ pub struct LibrarySnapshot {
     pub ipc_status: String,
     pub games: Vec<InstalledGame>,
     pub can_write: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcut_warning: Option<String>,
     #[cfg(target_os = "linux")]
     pub uses_runner: bool,
 }
@@ -75,7 +81,7 @@ fn library_folders(root: &Path) -> Vec<PathBuf> {
 }
 
 fn manifest(lib: &Path, app_id: u32) -> Option<InstalledGame> {
-    if app_id == 0 {
+    if app_id == 0 || app_id >= 0x80000000 {
         return None;
     }
     let path = lib
@@ -106,6 +112,8 @@ fn manifest(lib: &Path, app_id: u32) -> Option<InstalledGame> {
             .and_then(|s| s.parse().ok())
             .unwrap_or_default(),
         launch_options: String::new(),
+        shortcut_id: None,
+        read_only_reason: None,
     })
 }
 
@@ -130,9 +138,7 @@ fn games(root: &Path) -> Result<Vec<InstalledGame>, String> {
             }
         }
     }
-    let mut games: Vec<_> = installed.into_values().collect();
-    games.sort_by_cached_key(|g| (g.is_redist, g.name.to_lowercase()));
-    Ok(games)
+    Ok(installed.into_values().collect())
 }
 
 const CHANGED: &str = "The active account changed. Refresh the library and try again.";
@@ -161,6 +167,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             ipc_connected: false,
             ipc_status: String::new(),
             can_write: false,
+            shortcut_warning: None,
             #[cfg(target_os = "linux")]
             uses_runner: true,
             games: games(&self.root)?,
@@ -168,6 +175,41 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         if let Err(message) = self.populate(&mut snapshot) {
             snapshot.ipc_status = format!("Read only. {message}");
         }
+        // The native IPC adapter only addresses the ordinary app config.
+        // Never send shortcut IDs to it, including on a connected snapshot.
+        let user = snapshot.active_user;
+        if user != 0 {
+            match shortcuts::File::read(&self.root, user) {
+                Ok(Some(file)) => {
+                    let reason = if snapshot.ipc_connected
+                        || !matches!((self.inspect)(), Ok(State::Closed))
+                    {
+                        Some(shortcuts::LIVE.to_owned())
+                    } else {
+                        file.check_writable().err()
+                    };
+                    for entry in file.entries {
+                        snapshot.games.push(InstalledGame {
+                            app_id: entry.app_id,
+                            shortcut_id: Some(entry.identity(&self.root, user)),
+                            read_only_reason: reason.clone(),
+                            name: entry.name,
+                            last_played: entry.last_played,
+                            launch_options: entry.options,
+                            install_dir: String::new(),
+                            library_path: String::new(),
+                            size_on_disk: 0,
+                            is_redist: false,
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => snapshot.shortcut_warning = Some(error),
+            }
+        }
+        snapshot
+            .games
+            .sort_by_cached_key(|g| (g.is_redist, g.name.to_lowercase()));
         Ok(snapshot)
     }
 
@@ -278,6 +320,94 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         Ok(())
     }
 
+    fn shortcut_account(&self, user: u32, write: bool) -> Result<(), String> {
+        if user == 0 {
+            return Err(CHANGED.into());
+        }
+        match (self.inspect)()? {
+            State::Closed => self.validate_user(user),
+            _ if write => Err(shortcuts::LIVE.into()),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            State::Linux(session) => session.read(&self.root, &[], Some(user)).map(|_| ()),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            State::Live { user: active, .. } => {
+                if user == active {
+                    Ok(())
+                } else {
+                    Err(CHANGED.into())
+                }
+            }
+            State::Running => self.validate_user(user),
+        }
+    }
+
+    fn shortcuts(&self, user: u32, write: bool) -> Result<shortcuts::File, String> {
+        self.shortcut_account(user, write)?;
+        let file = shortcuts::File::read(&self.root, user)?
+            .ok_or("Shortcut not found. Refresh the library.")?;
+        if write {
+            file.check_writable()?;
+        }
+        Ok(file)
+    }
+
+    pub fn target_options(&self, app: u32, user: u32, id: Option<&str>) -> Result<String, String> {
+        match id {
+            Some(id) => Ok(self
+                .shortcuts(user, false)?
+                .find(&self.root, user, app, id)?
+                .options
+                .clone()),
+            None => self.options(app, user),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn validate_history(
+        &self,
+        app: u32,
+        user: u32,
+        id: Option<&str>,
+        write: bool,
+    ) -> Result<(), String> {
+        if let Some(id) = id {
+            self.shortcuts(user, write)?
+                .find(&self.root, user, app, id)?;
+        } else {
+            self.options(app, user)?;
+        }
+        Ok(())
+    }
+
+    pub fn launch_id(&self, app: u32, user: Option<u32>, id: Option<&str>) -> Result<u64, String> {
+        if let Some(id) = id {
+            let user = user.ok_or(CHANGED)?;
+            self.shortcuts(user, false)?
+                .find(&self.root, user, app, id)?;
+            // Steam shortcut GameID: mod ID in the high word, type 2 in bits 24..31.
+            Ok((u64::from(app) << 32) | 0x02000000)
+        } else {
+            self.validate_app(app)?;
+            Ok(app.into())
+        }
+    }
+
+    pub fn target_folder(
+        &self,
+        app: u32,
+        user: Option<u32>,
+        id: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        if let Some(id) = id {
+            let user = user.ok_or(CHANGED)?;
+            self.shortcuts(user, false)?
+                .find(&self.root, user, app, id)?
+                .folder()
+        } else {
+            self.app_folder(app)
+        }
+    }
+
     pub fn options(&self, app: u32, user: u32) -> Result<String, String> {
         self.validate_app(app)?;
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -331,21 +461,34 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         }
         // Same-value saves validate the account and field in the real Steam
         // session without issuing a setter, including for already managed apps.
-        self.save(
+        self.save_target(
             change.app_id,
             change.active_user,
             &change.expected_value,
             &change.expected_value,
+            change.shortcut_id.as_deref(),
         )?;
         library.save(change, &self.root, &state)
     }
 
+    #[cfg(test)]
     pub fn save(
         &self,
         app: u32,
         user: u32,
         value: &str,
         expected: &str,
+    ) -> Result<SaveResult, String> {
+        self.save_target(app, user, value, expected, None)
+    }
+
+    pub fn save_target(
+        &self,
+        app: u32,
+        user: u32,
+        value: &str,
+        expected: &str,
+        shortcut_id: Option<&str>,
     ) -> Result<SaveResult, String> {
         static SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = SAVES
@@ -354,50 +497,62 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         if value.contains('\0') {
             return Err("Launch options contain a NUL character.".into());
         }
-        self.validate_app(app)?;
-        let (saved_value, target) = match (self.inspect)()? {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            State::Linux(session) => (
-                session.save(&self.root, app, user, expected, value)?,
-                "in the store client",
-            ),
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            State::Live { pid, user: active } => {
-                if active != user {
-                    return Err(CHANGED.into());
+        let (saved_value, target) = if let Some(id) = shortcut_id {
+            let file = self.shortcuts(user, true)?;
+            let entry = file.find(&self.root, user, app, id)?;
+            if entry.options != expected {
+                return Err(STALE.into());
+            }
+            if value != expected {
+                file.save(entry, value, || self.shortcut_account(user, true))?;
+            }
+            (value.to_owned(), "for the next client session")
+        } else {
+            self.validate_app(app)?;
+            match (self.inspect)()? {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                State::Linux(session) => (
+                    session.save(&self.root, app, user, expected, value)?,
+                    "in the store client",
+                ),
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                State::Live { pid, user: active } => {
+                    if active != user {
+                        return Err(CHANGED.into());
+                    }
+                    let saved = with_steam_ipc(pid, user, |client| {
+                        let current = client.get_launch_options(app)?;
+                        if current != expected {
+                            return Err(STALE.into());
+                        }
+                        if current == value {
+                            return Ok(current);
+                        }
+                        client.set_launch_options(app, value)
+                    })?;
+                    (saved, "in the store client")
                 }
-                let saved = with_steam_ipc(pid, user, |client| {
-                    let current = client.get_launch_options(app)?;
-                    if current != expected {
+                State::Running => return Err(EXIT_STEAM.into()),
+                State::Closed => {
+                    self.validate_user(user)?;
+                    let config = LocalConfig::read(&self.root, user)?;
+                    if config.options(app)? != expected {
                         return Err(STALE.into());
                     }
-                    if current == value {
-                        return Ok(current);
-                    }
-                    client.set_launch_options(app, value)
-                })?;
-                (saved, "in the store client")
-            }
-            State::Running => return Err(EXIT_STEAM.into()),
-            State::Closed => {
-                self.validate_user(user)?;
-                let config = LocalConfig::read(&self.root, user)?;
-                if config.options(app)? != expected {
-                    return Err(STALE.into());
+                    let saved = if value == expected {
+                        value.to_owned()
+                    } else {
+                        config.save(app, value, || {
+                            self.validate_app(app)?;
+                            self.validate_user(user)?;
+                            if !matches!((self.inspect)()?, State::Closed) {
+                                return Err(EXIT_STEAM.into());
+                            }
+                            Ok(())
+                        })?
+                    };
+                    (saved, "for the next client session")
                 }
-                let saved = if value == expected {
-                    value.to_owned()
-                } else {
-                    config.save(app, value, || {
-                        self.validate_app(app)?;
-                        self.validate_user(user)?;
-                        if !matches!((self.inspect)()?, State::Closed) {
-                            return Err(EXIT_STEAM.into());
-                        }
-                        Ok(())
-                    })?
-                };
-                (saved, "for the next client session")
             }
         };
         let action = if saved_value.is_empty() {

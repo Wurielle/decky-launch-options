@@ -15,6 +15,8 @@ mod offline;
 #[cfg(target_os = "linux")]
 #[path = "../src-tauri/src/runner.rs"]
 mod runner;
+#[path = "../src-tauri/src/shortcuts.rs"]
+mod shortcuts;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "../src-tauri/src/steam_ipc.rs"]
 mod steam_ipc;
@@ -87,10 +89,12 @@ enum Request {
     GetLiveLaunchOptions {
         app_id: u32,
         active_user: u32,
+        shortcut_id: Option<String>,
     },
     SaveLaunchOptions {
         app_id: u32,
         active_user: u32,
+        shortcut_id: Option<String>,
         launch_options: String,
         expected_value: String,
         expected_settings: Option<String>,
@@ -109,6 +113,7 @@ enum Request {
     RunnerHistory {
         app_id: u32,
         active_user: u32,
+        shortcut_id: Option<String>,
         operation: runner::History,
     },
 }
@@ -133,10 +138,12 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         GetLiveLaunchOptions {
             app_id,
             active_user,
-        } => json!(steam.options(app_id, active_user)?),
+            shortcut_id,
+        } => json!(steam.target_options(app_id, active_user, shortcut_id.as_deref())?),
         SaveLaunchOptions {
             app_id,
             active_user,
+            shortcut_id,
             launch_options,
             expected_value,
             expected_settings,
@@ -149,7 +156,13 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
                 .before_apply(expected_settings.as_deref(), &launch_options)?;
             #[cfg(not(target_os = "linux"))]
             let _ = expected_settings;
-            json!(steam.save(app_id, active_user, &launch_options, &expected_value)?)
+            json!(steam.save_target(
+                app_id,
+                active_user,
+                &launch_options,
+                &expected_value,
+                shortcut_id.as_deref(),
+            )?)
         }
         #[cfg(target_os = "linux")]
         ReadRunner => json!(runner::Library::current()?.snapshot()?),
@@ -173,12 +186,18 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         RunnerHistory {
             app_id,
             active_user,
+            shortcut_id,
             operation,
         } => {
             if !platform::fixtures() && !matches!(operation, runner::History::List) {
                 return Err("History writes disabled".into());
             }
-            steam.options(app_id, active_user)?;
+            steam.validate_history(
+                app_id,
+                active_user,
+                shortcut_id.as_deref(),
+                !matches!(operation, runner::History::List),
+            )?;
             json!(runner::Library::current()?.history(app_id, operation)?)
         }
     })
