@@ -228,7 +228,7 @@ test("offers only Last played and Name in the library grid and Steam list", asyn
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
   fireEvent.click(screen.getByRole("button", { name: /^Steam / }))
   fireEvent.click(button("List view"))
-  expect(screen.getByRole("heading", { name: "Apps" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Steam" })).toBeTruthy()
   await sortBy("Last played")
   expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
 })
@@ -429,7 +429,7 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
   }
 })
 
-test("limits store branding to the library filter and keeps user names and commands intact", async () => {
+test("shows the selected store as the heading in both layouts and keeps user content intact", async () => {
   const name = "Steam-powered train"
   const command = "SteamDeck=1 %command% -steam"
   const api = start({ ...library, games: [{ ...game, name, lastPlayed: 0 }] })
@@ -437,15 +437,20 @@ test("limits store branding to the library filter and keeps user names and comma
   await screen.findByText(name)
   const filter = button("Steam 1")
   const main = within(screen.getByRole("main"))
+  const heading = () => main.getByRole("heading", { level: 1 }).textContent
   for (const view of ["Grid view", "List view"]) {
     fireEvent.click(button(view))
+    expect(heading()).toBe("All apps")
     expect(main.getByText("Never played")).toBeTruthy()
     expect(main.getAllByText(/steam/i)).toHaveLength(1)
     expect(main.getByText(name)).toBeTruthy()
+    fireEvent.click(filter)
+    expect(filter.getAttribute("aria-current")).toBe("page")
+    expect(heading()).toBe("Steam")
+    fireEvent.click(button("All apps"))
+    expect(heading()).toBe("All apps")
   }
   fireEvent.click(filter)
-  expect(filter.getAttribute("aria-current")).toBe("page")
-  expect(main.getByRole("heading", { name: "Apps" })).toBeTruthy()
   fireEvent.click(button(`Edit launch options for ${name}`))
   await waitForOptions(command)
   expect(main.getByText("App ID 100")).toBeTruthy()
@@ -566,6 +571,13 @@ test("groups both libraries above the independent definition managers", async ()
   const [libraryNav, optionNav] = screen.getAllByRole("navigation")
   expect(libraryNav.getAttribute("aria-label")).toBe("Library")
   expect(optionNav.getAttribute("aria-label")).toBe("Launch options")
+  expect(getComputedStyle(libraryNav.closest("aside")!).gap).toBe(
+    "var(--chakra-spacing-6)",
+  )
+  for (const nav of [libraryNav, optionNav]) {
+    expect(getComputedStyle(nav).gap).toBe("var(--chakra-spacing-2)")
+    expect(getComputedStyle(nav).marginTop).toMatch(/^(0px)?$/)
+  }
   const steam = button("Steam 2")
   const shortcut = button("Launch options")
   expect(within(libraryNav).getAllByRole("button")).toEqual([
@@ -577,14 +589,14 @@ test("groups both libraries above the independent definition managers", async ()
     button("Env. variable merges"),
   ])
   fireEvent.click(steam)
-  expect(screen.getByRole("heading", { name: "Apps" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Steam" })).toBeTruthy()
   fireEvent.click(shortcut)
   await screen.findByText("New launch option")
   expect(shortcut.getAttribute("aria-current")).toBe("page")
   expect(steam.hasAttribute("aria-current")).toBe(false)
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   fireEvent.click(steam)
-  await screen.findByRole("heading", { name: "Apps" })
+  await screen.findByRole("heading", { name: "Steam" })
   fireEvent.click(button("All apps"))
   await screen.findByRole("heading", { name: "All apps" })
   expect(button("All apps").getAttribute("aria-current")).toBe("page")

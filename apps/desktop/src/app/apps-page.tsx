@@ -47,6 +47,7 @@ import { Backdrop } from "./backdrop"
 import { artworkUrl, runApp, type InstalledGame } from "./steam"
 import type { LibraryState, Manager } from "./use-library"
 
+const steamLabel = "Steam"
 const dots =
   "radial-gradient(circle at .5px .5px, #ffffff29 .55px, transparent .6px) 0 0 / 2px 2px"
 const sectionLabel = {
@@ -329,7 +330,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         px="3"
         pt="7"
         pb="4"
-        gap="4"
+        gap="6"
         overflowY="auto"
         background="var(--dlo-sidebar)"
       >
@@ -361,7 +362,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
             Launch Options
           </Text>
         </HStack>
-        <Stack as="nav" aria-label="Library" gap="1">
+        <Stack as="nav" aria-label="Library" gap="2">
           <Text {...sectionLabel}>LIBRARY</Text>
           <Button
             {...navButton}
@@ -384,13 +385,13 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 : setSteamOnly(true)
             }
           >
-            <SiSteam /> Steam{" "}
-            <Text as="span" ms="auto" fontSize="xs">
+            <SiSteam /> {steamLabel}{" "}
+            <Badge ms="auto" bg="bg.indicator" color="fg">
               {apps.length}
-            </Text>
+            </Badge>
           </Button>
         </Stack>
-        <Stack as="nav" aria-label="Launch options" gap="1" mt="4">
+        <Stack as="nav" aria-label="Launch options" gap="2">
           <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
           <Button
             {...navButton}
@@ -494,7 +495,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 fontWeight="semibold"
                 letterSpacing="-0.75px"
               >
-                {steamOnly ? "Apps" : "All apps"}
+                {steamOnly ? steamLabel : "All apps"}
               </Heading>
               <Badge bg="bg.indicator" color="fg" size="lg">
                 {visible.length}
