@@ -117,6 +117,20 @@ export function recipeForReview(
   return url && recipe.id ? prepareRecipeImport(recipe, { url, store }) : recipe
 }
 
+class StoreUrlError extends Error {}
+
+function parseStoreUrl(url: string) {
+  let source: URL
+  try {
+    source = new URL(url.trim())
+  } catch (error) {
+    throw new StoreUrlError(describeError(error))
+  }
+  if (source.protocol !== "http:" && source.protocol !== "https:")
+    throw new StoreUrlError("Enter an HTTP or HTTPS URL to a store JSON file.")
+  return source
+}
+
 export function createRecipeStores(
   fetcher: PresetFetcher,
   storage: () => StoreStorage,
@@ -125,9 +139,7 @@ export function createRecipeStores(
 
   async function download(url: string, signal: AbortSignal) {
     signal.throwIfAborted()
-    const source = new URL(url.trim())
-    if (source.protocol !== "http:" && source.protocol !== "https:")
-      throw new Error("Enter an HTTP or HTTPS URL to a store JSON file.")
+    const source = parseStoreUrl(url)
     const response = await fetcher(source.href)
     signal.throwIfAborted()
     if (!response.ok)
@@ -227,12 +239,13 @@ export function hasDefaultStore(stores: SavedStore[]) {
 }
 
 export type StoreFormOperation = "paste" | "add"
+export type StoreFormError = { message: string; invalidUrl: boolean }
 
 export function createStoreForm(callbacks: {
   add: (url: string, signal: AbortSignal) => Promise<void>
   onAdded: () => void
   onUrl: (url: string) => void
-  onError: (message: string) => void
+  onError: (error?: StoreFormError) => void
   onBusy: (operation: StoreFormOperation | null) => void
 }) {
   let lifecycle = new AbortController()
@@ -245,11 +258,15 @@ export function createStoreForm(callbacks: {
     if (pending || signal.aborted) return
     pending = true
     callbacks.onBusy(operation)
-    callbacks.onError("")
+    callbacks.onError()
     try {
       await action(signal)
     } catch (error) {
-      if (!signal.aborted) callbacks.onError(describeError(error))
+      if (!signal.aborted)
+        callbacks.onError({
+          message: describeError(error),
+          invalidUrl: error instanceof StoreUrlError,
+        })
     } finally {
       if (!signal.aborted) {
         pending = false

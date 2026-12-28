@@ -1,5 +1,4 @@
 import {
-  Alert,
   Box,
   Button,
   Flex,
@@ -21,9 +20,9 @@ import {
   type SavedStore,
 } from "launch-options-core/recipe-store/store"
 import { ArrowUp, ArrowDown, Plus, RefreshCw, Store } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { Actions } from "../actions"
-import { StateMessage } from "../state-message"
+import { ErrorBanner, StateMessage } from "../state-message"
 import type { Catalog } from "../desktop-core"
 import { Modal } from "../option-dialog"
 import { fetchNoCors, readClipboardText } from "../store-platform"
@@ -34,6 +33,7 @@ import {
   hasDefaultStore,
   recipeForReview,
   storeTab,
+  type StoreFormError,
   type StoreFormOperation,
 } from "./catalog"
 import { recipeStores } from "./provider"
@@ -53,7 +53,9 @@ function AddStore({
   hasDefault: boolean
 }) {
   const [url, setUrl] = useState("")
-  const [error, setError] = useState("")
+  const [error, setError] = useState<StoreFormError>()
+  const urlId = useId()
+  const errorId = useId()
   const [operation, setOperation] = useState<StoreFormOperation | null>(null)
   const [form] = useState(() =>
     createStoreForm({
@@ -67,14 +69,30 @@ function AddStore({
   useEffect(form.attach, [form])
   return (
     <Modal title="Add recipe store" close={close}>
-      <Stack as="label" fontSize="sm" gap="1">
-        Store URL
+      <Stack fontSize="sm" gap="1">
+        <label htmlFor={urlId}>Store URL</label>
         <Input
+          id={urlId}
+          aria-invalid={error?.invalidUrl || undefined}
+          aria-describedby={error?.invalidUrl ? errorId : undefined}
           bg="bg.control"
           value={url}
           disabled={!!operation}
-          onChange={(event) => setUrl(event.target.value)}
+          onChange={(event) => {
+            if (error?.invalidUrl) setError(undefined)
+            setUrl(event.target.value)
+          }}
         />
+        {error?.invalidUrl && (
+          <Text
+            id={errorId}
+            role="alert"
+            color="fg.error"
+            overflowWrap="anywhere"
+          >
+            {error.message}
+          </Text>
+        )}
       </Stack>
       <Button
         variant="outline"
@@ -94,9 +112,9 @@ function AddStore({
           Add default store
         </Button>
       )}
-      {error && (
+      {error && !error.invalidUrl && (
         <StateMessage role="alert" color="fg.error">
-          {error}
+          {error.message}
         </StateMessage>
       )}
       <Button
@@ -320,12 +338,11 @@ export function RecipeStore({ state }: { state: LibraryState }) {
         Recipe store
       </Heading>
       {state.notice && (
-        <Alert.Root status="error" role="alert">
-          <Alert.Description flex="1">{state.notice}</Alert.Description>
+        <ErrorBanner message={state.notice}>
           <Button variant="outline" onClick={state.reload}>
             Reload
           </Button>
-        </Alert.Root>
+        </ErrorBanner>
       )}
       {!state.editable &&
         !state.notice &&

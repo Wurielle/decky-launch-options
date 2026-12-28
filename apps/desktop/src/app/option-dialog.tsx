@@ -409,18 +409,7 @@ function OptionForm({
             </>
           )}
           <Box fontSize="sm">
-            <HStack>
-              <label htmlFor={prefix + "priority"}>Priority</label>
-              {invalidPriority && (
-                <Text
-                  role="alert"
-                  id={prefix + "priority-error"}
-                  color="fg.error"
-                >
-                  Enter a valid number or clear the field.
-                </Text>
-              )}
-            </HStack>
+            <label htmlFor={prefix + "priority"}>Priority</label>
             {!close && (
               <Text color="fg.muted">
                 Higher values run first; negative values run closer to %command%
@@ -507,6 +496,17 @@ function OptionForm({
                 ))}
               </Stack>
             </Box>
+            {invalidPriority && (
+              <Text
+                role="alert"
+                id={prefix + "priority-error"}
+                color="fg.error"
+                mt="1"
+                overflowWrap="anywhere"
+              >
+                Enter a valid number or clear the field.
+              </Text>
+            )}
           </Box>
         </>
       )}

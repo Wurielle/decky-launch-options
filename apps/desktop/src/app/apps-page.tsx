@@ -1,5 +1,4 @@
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -36,7 +35,7 @@ import {
   libraryPreferences,
   type DesktopCore,
 } from "./desktop-core"
-import { StateMessage } from "./state-message"
+import { ErrorBanner, StateMessage } from "./state-message"
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
@@ -587,8 +586,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
               </Flex>
             </HStack>
             {error && (
-              <Alert.Root status="error" role="alert">
-                <Alert.Description flex="1">{error}</Alert.Description>
+              <ErrorBanner message={error}>
                 <IconButton
                   aria-label="Dismiss error"
                   size="xs"
@@ -597,7 +595,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 >
                   <X />
                 </IconButton>
-              </Alert.Root>
+              </ErrorBanner>
             )}
             {visible.length ? (
               <Grid
@@ -640,7 +638,9 @@ export function AppsPage({ state }: { state: LibraryState }) {
             ) : (
               <Center flex="1" color="fg.muted">
                 {libraryError ? (
-                  <Button onClick={refresh}>Try again</Button>
+                  <Button ms="auto" onClick={refresh}>
+                    Try again
+                  </Button>
                 ) : (
                   <StateMessage>
                     {query.trim()

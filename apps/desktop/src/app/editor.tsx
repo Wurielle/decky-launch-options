@@ -49,7 +49,7 @@ import {
   useState,
 } from "react"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
-import { StateMessage } from "./state-message"
+import { ErrorBanner, StateMessage } from "./state-message"
 import { AppPresets } from "./store/presets"
 import { DesktopSelect } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
@@ -314,26 +314,20 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         >
           <Stack gap="6" maxW="720px" pb="var(--clearance, 0px)">
             {folderError && (
-              <Alert.Root status="error" role="alert">
-                <Alert.Description overflowWrap="anywhere">
-                  {folderError}
-                </Alert.Description>
+              <ErrorBanner message={folderError}>
                 <Button size="xs" onClick={() => setFolderError(undefined)}>
                   Dismiss
                 </Button>
-              </Alert.Root>
+              </ErrorBanner>
             )}
             {error && (
-              <Alert.Root status="error" role="alert">
-                <Alert.Description overflowWrap="anywhere">
-                  {error}
-                </Alert.Description>
+              <ErrorBanner message={error}>
                 {state.notice && (
                   <Button size="xs" onClick={state.reload}>
                     Reload
                   </Button>
                 )}
-              </Alert.Root>
+              </ErrorBanner>
             )}
             {!state.editable && (
               <Alert.Root status="warning">
@@ -524,6 +518,7 @@ function GroupDialog({
   const [review, setReview] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
+  const errorId = useId()
   const [targets] = useState(() =>
     settings.store.state.launchOptions.filter(
       (option) => option.group === group,
@@ -610,6 +605,7 @@ function GroupDialog({
     <Modal title="Edit group" close={apply}>
       <Input
         aria-label="Group"
+        aria-describedby={error ? errorId : undefined}
         readOnly={saving}
         value={value}
         onChange={(event) => {
@@ -624,7 +620,7 @@ function GroupDialog({
         }}
       />
       {error && (
-        <StateMessage role="alert" color="fg.error">
+        <StateMessage id={errorId} role="alert" color="fg.error">
           {error}
         </StateMessage>
       )}

@@ -507,6 +507,15 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(screen.getByText("Runtime")).toBeTruthy()
 })
 
+function expectBannerAction(name: string) {
+  const action = button(name)
+  const banner = action.closest('[role="alert"]')!
+  expect(banner.lastElementChild).toBe(action)
+  const text = getComputedStyle(action.previousElementSibling!)
+  expect(text.flexGrow).toBe("1")
+  expect(text.overflowWrap).toBe("anywhere")
+}
+
 test("runs only the chosen app and reports a failed Steam handoff", async () => {
   const api = start()
   await screen.findByText("Skylight")
@@ -514,6 +523,7 @@ test("runs only the chosen app and reports a failed Steam handoff", async () => 
   fireEvent.click(button("Run Lighthouse"))
   expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: 201 })
   await screen.findByText(/Could not run Lighthouse.*No handler/)
+  expectBannerAction("Dismiss error")
   fireEvent.click(button("Dismiss error"))
   expect(screen.queryByRole("alert")).toBeNull()
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
@@ -829,6 +839,7 @@ test("a failed manager save keeps the draft for retry without changing Steam", a
   fillCatalog("Environment variable name", "TEST")
   fireEvent.click(button("Add environment variable merge"))
   await screen.findByText(/Settings changed externally/)
+  expectBannerAction("Reload")
   expect(catalogInput("Environment variable name").value).toBe("TEST")
   expect(screen.queryByRole("button", { name: "TEST" })).toBeNull()
   fireEvent.click(button("Add environment variable merge"))
@@ -1623,6 +1634,7 @@ test("reloads after a Steam conflict without overwriting an outside edit", async
     { timeout: 2500 },
   )
   api.get_live_launch_options.mockResolvedValue("-outside")
+  expectBannerAction("Reload")
   fireEvent.click(button("Reload"))
   await waitForOptions("-outside")
   expect(api.save_launch_options).toHaveBeenCalledTimes(1)
@@ -2484,13 +2496,18 @@ test("filters and chooses a group, then preserves the saved group and signed pri
     .spyOn(priority.validity, "badInput", "get")
     .mockReturnValue(true)
   fireEvent.input(priority)
-  expect(form.getByRole("alert")).toBeTruthy()
+  const priorityError = form.getByRole("alert")
+  expect(priority.parentElement!.nextElementSibling).toBe(priorityError)
+  expect(priority.getAttribute("aria-describedby")).toBe(priorityError.id)
+  expect(priority.getAttribute("aria-invalid")).toBe("true")
   expect(submit.disabled).toBe(true)
   expect(decrease.disabled).toBe(true)
   expect(increase.disabled).toBe(true)
   bad.mockRestore()
   fireEvent.input(priority, { target: { value: "-2.5" } })
   await waitFor(() => expect(submit.disabled).toBe(false))
+  expect(form.queryByRole("alert")).toBeNull()
+  expect(priority.hasAttribute("aria-describedby")).toBe(false)
   fireEvent.click(submit)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   await selectGroup("Graphics")
@@ -2574,9 +2591,10 @@ test("group rename retains a failed draft, retries on Enter and closes unchanged
   fireEvent.change(input, { target: { value: "Video" } })
   fireEvent.keyDown(input, { key: "Escape" })
   const dialog = within(screen.getByRole("dialog"))
-  expect((await dialog.findByRole("alert")).textContent).toContain(
-    "storage full",
-  )
+  const error = await dialog.findByRole("alert")
+  expect(error.textContent).toContain("storage full")
+  expect(input.nextElementSibling).toBe(error)
+  expect(input.getAttribute("aria-describedby")).toBe(error.id)
   expect(input.value).toBe("Video")
   expect(savedGroups()).toEqual(["Graphics", "local", "local"])
   fireEvent.keyDown(input, { key: "Enter" })
@@ -2839,6 +2857,7 @@ test("recipe store can search and refetch public recipes after the initial libra
     .mockResolvedValueOnce({ status: 503 })
     .mockResolvedValue({ status: 200, body: [sampleRecipe] })
   await screen.findByText(/Could not refresh the library.*Settings unavailable/)
+  expect(getComputedStyle(button("Try again")).marginInlineStart).toBe("auto")
   fireEvent.click(button("Recipe store"))
   const failure = await screen.findByText(
     "Could not download recipes (HTTP 503).",
@@ -2871,6 +2890,7 @@ test("recipe browsing survives a settings error and imports remain guarded until
   api.read_runner.mockRejectedValueOnce("Settings changed.")
   fireEvent.click(button("Recipe store"))
   await screen.findByText(/Settings changed/)
+  expectBannerAction("Reload")
   await screen.findByText("Renderer pack")
   expect(button("Renderer pack").disabled).toBe(true)
   fireEvent.click(button("Reload"))
@@ -2982,6 +3002,7 @@ test("Presets precedes Advanced and centers standalone states at the details sec
   const error = await screen.findByRole("alert")
   const sectionGap = getComputedStyle(error.parentElement!).gap
   expect(sectionGap).toBe("var(--chakra-spacing-6)")
+  expectBannerAction("Dismiss")
   fireEvent.click(button("Dismiss"))
   await selectGroup("Presets")
   const empty = await screen.findByText("No presets found for this app.")
@@ -3080,13 +3101,26 @@ test("extensionless store URLs validate metadata, disambiguate branches and pres
   fireEvent.click(button("Recipe store"))
   fireEvent.click(await screen.findByText("Stores"))
   fireEvent.click(button("Add recipe store"))
+  fillCatalog("Store URL", "file:///test")
+  fireEvent.click(button("Add store"))
+  const input = catalogInput("Store URL")
+  const error = await screen.findByText(
+    "Enter an HTTP or HTTPS URL to a store JSON file.",
+  )
+  expect(input.nextElementSibling).toBe(error)
+  expect(input.getAttribute("aria-describedby")).toBe(error.id)
+  expect(input.getAttribute("aria-invalid")).toBe("true")
   fillCatalog("Store URL", url)
+  expect(error.isConnected).toBe(false)
   api.read_store_json.mockResolvedValueOnce({
     status: 200,
     body: { name: "Invalid" },
   })
   fireEvent.click(button("Add store"))
-  await screen.findByText("Invalid store schema.")
+  const responseError = await screen.findByText("Invalid store schema.")
+  expect(getComputedStyle(responseError).textAlign).toBe("center")
+  expect(input.hasAttribute("aria-describedby")).toBe(false)
+  expect(input.hasAttribute("aria-invalid")).toBe(false)
   fireEvent.click(button("Add store"))
   const stable = await screen.findByText(
     "Decky Launch Options Recipes (stable)",

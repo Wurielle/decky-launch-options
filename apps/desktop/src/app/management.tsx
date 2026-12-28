@@ -1,5 +1,4 @@
 import {
-  Alert,
   Box,
   Button,
   Flex,
@@ -21,7 +20,7 @@ import { managerItemKey } from "launch-options-core/shared"
 import { GitBranch, Plus, Terminal } from "lucide-react"
 import { useLayoutEffect, useRef } from "react"
 import type { Catalog } from "./desktop-core"
-import { StateMessage } from "./state-message"
+import { ErrorBanner, StateMessage } from "./state-message"
 import { Confirmation, InlineOptionForm } from "./option-dialog"
 import type { LibraryState, Manager } from "./use-library"
 
@@ -214,14 +213,11 @@ export function Management({
           : "Environment variable merges"}
       </Heading>
       {state.notice && (
-        <Alert.Root status="error" role="alert">
-          <Alert.Description flex="1" overflowWrap="anywhere">
-            {state.notice}
-          </Alert.Description>
+        <ErrorBanner message={state.notice}>
           <Button variant="outline" onClick={state.reload}>
             Reload
           </Button>
-        </Alert.Root>
+        </ErrorBanner>
       )}
       {state.catalog && (
         <>
