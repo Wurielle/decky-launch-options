@@ -184,6 +184,10 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         "--command-height",
         `${panel.getBoundingClientRect().height}px`,
       )
+      panel.style.setProperty(
+        "--page-gutter",
+        `${scroller.offsetWidth - scroller.clientWidth}px`,
+      )
       if (atEnd)
         scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
       else if (scroller.contains(document.activeElement))
@@ -191,10 +195,18 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     }
     scroller.addEventListener("scroll", trackEnd)
     measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(scroller, { box: "border-box" })
+    // Either measurement can resize the other box. Apply both outside the
+    // observer callback so a scrollbar appearing mid-update cannot loop it.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(measure)
+    })
+    // A classic scrollbar changes the content width without resizing the box.
+    observer.observe(scroller)
     observer.observe(panel, { box: "border-box" })
     return () => {
+      cancelAnimationFrame(frame)
       scroller.removeEventListener("scroll", trackEnd)
       observer.disconnect()
     }

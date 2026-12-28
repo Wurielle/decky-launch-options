@@ -2040,6 +2040,19 @@ test("scrolls the full details surface with a capped options stack and an anchor
   expect(surface.inset).toMatch(/^0(px)?$/)
   expect(surface.overflowY).toBe("auto")
   expect(getComputedStyle(stack).maxWidth).toBe("720px")
+  const notifyResize = async (target: Element) => {
+    observers.get(target)!()
+    await new Promise(requestAnimationFrame)
+  }
+  Object.defineProperty(page, "offsetWidth", { value: 966 })
+  for (const gutter of [0, 15, 0]) {
+    Object.defineProperty(page, "clientWidth", {
+      value: 966 - gutter,
+      configurable: true,
+    })
+    await notifyResize(page)
+    expect(panel.style.getPropertyValue("--page-gutter")).toBe(gutter + "px")
+  }
   const search = screen.getByLabelText("Search launch options")
   expect(stack.contains(search)).toBe(true)
   expect(stack.contains(screen.getByLabelText("Overlay"))).toBe(true)
@@ -2049,12 +2062,12 @@ test("scrolls the full details surface with a capped options stack and an anchor
   fireEvent.keyDown(window, { key: "f", ctrlKey: true })
   expect(search.scrollIntoView).toHaveBeenCalledWith({ block: "start" })
   const size = vi.spyOn(panel, "getBoundingClientRect")
-  function resize(height: number) {
+  async function resize(height: number) {
     size.mockReturnValue(new DOMRect(0, 0, 660, height))
-    observers.get(panel)!()
+    await notifyResize(panel)
     expect(page.style.getPropertyValue("--command-height")).toBe(height + "px")
   }
-  resize(42)
+  await resize(42)
   Object.defineProperties(page, {
     clientHeight: { value: 500 },
     scrollHeight: { value: 800, configurable: true },
@@ -2066,12 +2079,12 @@ test("scrolls the full details surface with a capped options stack and an anchor
     screen.getByRole<HTMLInputElement>("radio", { name })
   expect(mode("Pretty").checked).toBe(true)
   Object.defineProperty(page, "scrollHeight", { value: 973 })
-  resize(214.8)
+  await resize(214.8)
   expect(page.scrollTop).toBe(473)
   fireEvent.click(mode("Inline"))
   await waitFor(() => expect(mode("Inline").checked).toBe(true))
   Object.defineProperty(page, "scrollHeight", { value: 896 })
-  resize(138)
+  await resize(138)
   expect(page.scrollTop).toBe(396)
   await selectGroup("Advanced")
   expect(observers.has(panel)).toBe(false)

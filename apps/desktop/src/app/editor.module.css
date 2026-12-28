@@ -39,7 +39,7 @@
   position: absolute;
   bottom: var(--page-y);
   inset-inline-start: var(--start);
-  width: min(100cqi, 720px);
+  width: min(100cqi - var(--page-gutter, 0px), 720px);
   z-index: 1;
   display: flex;
   flex-direction: column;
