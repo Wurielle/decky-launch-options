@@ -150,3 +150,30 @@ test("preview follows the runner's last trimmed merge rule and permits an empty 
   settings.environmentVariableMerges = []
   expect(steamCommand(settings, "1")).toBe("LIB=first %command%")
 })
+
+test("uses a nonblank enabled override in place of %command%, preserving wrappers and shortcut arguments", () => {
+  const profile = profileFactory({
+    originalLaunchOptions: "SETUP=1 mangohud %command% -old",
+    overrideCommandEnabled: true,
+    overrideCommand: "  '/games/Game Beta' --test  ",
+  })
+  const data = normalizeSettings({ profiles: { 1: { ...profile } } })
+  expect(steamCommand(data, "1")).toBe(
+    "SETUP=1 mangohud '/games/Game Beta' --test -old",
+  )
+  data.profiles[1].overrideCommandEnabled = false
+  expect(steamCommand(data, "1")).toBe(profile.originalLaunchOptions)
+  data.profiles[1].overrideCommandEnabled = true
+  data.profiles[1].overrideCommand = "  "
+  expect(steamCommand(data, "1")).toBe(profile.originalLaunchOptions)
+  data.profiles[3123456789] = profileFactory({
+    ...profile,
+    originalLaunchOptions: "run org.example.Game -- @@u @@",
+  })
+  data.launchOptions.push(
+    launchOptionFactory({ on: "env %command% -hud", enableGlobally: true }),
+  )
+  expect(steamCommand(data, "3123456789")).toBe(
+    "env '/games/Game Beta' --test run org.example.Game -hud -- @@u @@",
+  )
+})

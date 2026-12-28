@@ -1,18 +1,10 @@
-import {
-  Alert,
-  Box,
-  Flex,
-  IconButton,
-  Portal,
-  SegmentGroup,
-  Textarea,
-} from "@chakra-ui/react"
+import { Box, Flex, IconButton, SegmentGroup, Textarea } from "@chakra-ui/react"
 import { parseCommandDisplay } from "launch-options-core/utils"
 import { Copy } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import styles from "./current-command-content.module.css"
 import { DesktopTooltip } from "./desktop-tooltip"
-import { desktopFont } from "./theme"
+import { Toast } from "./toast"
 
 const preference = "dlo.desktop.currentCommandMode"
 
@@ -95,29 +87,15 @@ function InlineCommand({ command }: { command: string }) {
         </IconButton>
       </DesktopTooltip>
       {feedback && (
-        <Portal key={feedback.id}>
-          <Alert.Root
-            role={feedback.status === "success" ? "status" : "alert"}
-            status={feedback.status}
-            position="fixed"
-            top="8"
-            left="50%"
-            transform="translateX(-50%)"
-            w="max-content"
-            maxW="calc(100vw - 2rem)"
-            zIndex="toast"
-            shadow="lg"
-            fontFamily={desktopFont}
-            pointerEvents="none"
-          >
-            <Alert.Indicator />
-            <Alert.Description>
-              {feedback.status === "success"
-                ? "Copied to clipboard"
-                : "Copy failed. Use Ctrl+C."}
-            </Alert.Description>
-          </Alert.Root>
-        </Portal>
+        <Toast
+          key={feedback.id}
+          tone={feedback.status}
+          title={
+            feedback.status === "success"
+              ? "Copied to clipboard"
+              : "Copy failed. Use Ctrl+C."
+          }
+        />
       )}
     </Flex>
   )

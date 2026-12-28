@@ -58,6 +58,7 @@ export default function App() {
       <StoreProvider>
         <AppsPage state={state} />
       </StoreProvider>
+      {state.toast}
     </Flex>
   )
 }

@@ -153,7 +153,7 @@ test("only resets an exact managed Steam value after opting out and with no Orig
   await core.flush()
   expect(save.mock.lastCall![0].managed).toBe(false)
   expect(apply).not.toHaveBeenCalled()
-  expect(core.previewCommand()).toBe(command)
+  expect(core.previewCommand()).toBe("LOG=1 %command%")
   await core.sync.resetToEmpty(snapshot())
   await core.flush()
   expect(apply).toHaveBeenCalledWith(
@@ -262,4 +262,50 @@ test("refuses Steam writes when the native settings, runtime or account checks f
   expect(notify).toHaveBeenCalledWith(
     expect.objectContaining({ tone: "error" }),
   )
+})
+
+test("manual Apply prepares an unmanaged Linux app without enabling automatic management", async () => {
+  const { core, snapshot, save, apply, file } = await setup("-old")
+  core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
+  await core.flush()
+  expect(apply).not.toHaveBeenCalled()
+  const reviewed = snapshot()
+  await core.sync.applyManagedCommand(reviewed)
+  expect(save.mock.lastCall![0]).toMatchObject({
+    managed: true,
+    expectedValue: "-old",
+  })
+  expect(file().profiles["7"]).toMatchObject({
+    originalLaunchOptions: "-old",
+    disableAutoManageLaunchOptions: true,
+  })
+  expect(apply).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ launchOptions: command, expectedValue: "-old" }),
+  )
+  await expect(core.sync.applyManagedCommand(reviewed)).rejects.toThrow(
+    "changed",
+  )
+  expect(apply).toHaveBeenCalledOnce()
+  await core.sync.revertToOriginal(snapshot())
+  await core.flush()
+  expect(snapshot().currentCommand).toBe("-old")
+  await core.sync.applyManagedCommand(snapshot())
+  expect(file().profiles["7"].originalLaunchOptions).toBe("-old")
+})
+
+test("manual Apply never replaces the live command after a failed Linux preparation", async () => {
+  const { core, apply, snapshot } = await setup(
+    "-original",
+    catalog,
+    "Launcher unavailable",
+  )
+  core.preferences.setState((draft) => {
+    draft.autoManageByScope.steam = false
+  })
+  await core.flush()
+  await expect(core.sync.applyManagedCommand(snapshot())).rejects.toThrow(
+    "Launcher unavailable",
+  )
+  expect(apply).not.toHaveBeenCalled()
+  expect(snapshot().currentCommand).toBe("-original")
 })

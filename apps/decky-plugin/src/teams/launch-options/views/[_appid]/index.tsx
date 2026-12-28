@@ -285,7 +285,7 @@ function AdvancedTab({ api }: { api: AppApi }) {
           checked={api.overrideCommandEnabled}
           disabled={busy}
           onChange={api.setOverrideCommandEnabled}
-          description="Replace Steam's command for this app"
+          description="Replace the default command for this app"
           label="Enable %command% override"
           bottomSeparator="none"
         />

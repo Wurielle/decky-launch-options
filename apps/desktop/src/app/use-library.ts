@@ -7,11 +7,13 @@ import {
   type DesktopCore,
 } from "./desktop-core"
 import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
+import { useToast } from "./toast"
 import type { Notification } from "launch-options-core/adapters"
 
 export type Manager = "launchOptions" | "environmentVariableMerges"
 export type Destination = number | Manager | "recipeStore" | "recipeStores"
 export function useLibrary() {
+  const { toast, notify } = useToast()
   const [library, setLibrary] = useState<LibrarySnapshot>()
   const [showRedists, setShowRedists] = useState(false)
   const [selectedId, setSelectedId] = useState<Destination>()
@@ -34,6 +36,7 @@ export function useLibrary() {
     currentSession &&
     library?.canWrite &&
     library.activeUser &&
+    !game?.readOnlyReason &&
     !libraryError &&
     operation === "idle"
   )
@@ -91,22 +94,24 @@ export function useLibrary() {
     }
     setOperation("read")
     const { activeUser, canWrite } = snapshot
-    const writable = canWrite && !!activeUser
+    const app = snapshot.games.find((app) => app.appId === target)
+    const writable = canWrite && !!activeUser && !app?.readOnlyReason
     const events = {
       updateRunner: (runner: RunnerSnapshot) =>
         setLibrary((prev) => prev && { ...prev, runner }),
       synced: () => setNotice(undefined),
-      notify: ({ tone, title, body }: Notification) => {
-        if (tone === "error")
-          setNotice([title, body].filter(Boolean).join(". "))
+      notify: (message: Notification) => {
+        if (message.tone === "error" && message.title !== "Copy failed")
+          setNotice([message.title, message.body].filter(Boolean).join(". "))
+        else notify(message)
       },
     }
     try {
       let current = ""
       if (typeof target === "number")
         current = activeUser
-          ? await readOptions(target, activeUser)
-          : snapshot.games.find((app) => app.appId === target)!.launchOptions
+          ? await readOptions(target, activeUser, app?.shortcutId)
+          : app!.launchOptions
       if (id !== request.current) return
       const runner = snapshot.usesRunner ? await readRunner() : undefined
       if (id !== request.current) return
@@ -121,6 +126,7 @@ export function useLibrary() {
           writable,
           { ...events, updated: (value) => update(target, value) },
           runner,
+          app?.shortcutId,
         )
       } else {
         core = await openCatalog(activeUser, writable, events, runner)
@@ -185,6 +191,8 @@ export function useLibrary() {
     return () => window.removeEventListener("focus", onFocus)
   }, [selectedId, operation])
   return {
+    notify,
+    toast,
     library,
     manager,
     catalog,

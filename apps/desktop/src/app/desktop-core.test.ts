@@ -1,3 +1,4 @@
+import type { StoreAppSnapshot } from "launch-options-core/adapters"
 import { afterEach, expect, test, vi } from "vitest"
 import { openCore, type DesktopCore } from "./desktop-core"
 import * as steam from "./steam"
@@ -149,4 +150,152 @@ test("keeps discrete changes local while automatic management is disabled", asyn
   await core.flush()
   expect(save).not.toHaveBeenCalled()
   expect(core.previewCommand()).toBe("-original")
+})
+
+test("shortcut management is independent, persists opt-in and writes a direct override only on Apply", async () => {
+  const save = vi
+    .spyOn(steam, "saveOptions")
+    .mockImplementation(async (appId, _, savedValue) => ({
+      appId,
+      savedValue,
+      message: "",
+    }))
+  const events = { updated: vi.fn(), synced: vi.fn(), notify: vi.fn() }
+  const id = "3123456789"
+  const core = await openCore(
+    42,
+    Number(id),
+    "-old",
+    true,
+    events,
+    undefined,
+    "identity",
+  )
+  session = core
+  let live!: StoreAppSnapshot
+  core.store.subscribeApp(id, (snapshot) => {
+    live = snapshot
+  })
+  expect(live.autoManageScopeId).toBe("steam-non-steam")
+  expect(core.preferences.state.autoManageByScope).toMatchObject({
+    steam: true,
+    "steam-non-steam": false,
+  })
+  const file = core.platform.formatExecutablePath("C:\\Games Beta\\Game.exe")
+  expect(file).toBe('"C:\\Games Beta\\Game.exe"')
+  core.settings.actions.setAppOverrideCommand(id, file)
+  core.settings.actions.setAppOverrideCommandEnabled(id, true)
+  core.preferences.setState((draft) => {
+    draft.autoManageByScope.steam = false
+  })
+  await core.flush()
+  expect(save).not.toHaveBeenCalled()
+  const reviewed = live
+  await core.sync.applyManagedCommand(reviewed)
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    Number(id),
+    42,
+    file + " -old",
+    "-old",
+    undefined,
+    "identity",
+  )
+  expect(core.previewCommand()).toBe(file + " -old")
+  expect(core.preferences.state.autoManageByScope["steam-non-steam"]).toBe(
+    false,
+  )
+  await expect(core.sync.applyManagedCommand(reviewed)).rejects.toThrow(
+    "Launch options changed",
+  )
+  expect(save).toHaveBeenCalledOnce()
+  core.dispose()
+  session = await openCore(
+    42,
+    Number(id),
+    file + " -old",
+    true,
+    events,
+    undefined,
+    "identity",
+  )
+  expect(session.settings.actions.getAppOverrideCommand(id)).toBe(file)
+  expect(session.settings.actions.getAppOriginalLaunchOptions(id)).toBe("-old")
+  session.preferences.setState((draft) => {
+    draft.autoManageByScope["steam-non-steam"] = true
+  })
+  session.settings.actions.setAppOverrideCommandEnabled(id, false)
+  await session.flush()
+  expect(save).toHaveBeenLastCalledWith(
+    Number(id),
+    42,
+    "-old",
+    file + " -old",
+    undefined,
+    "identity",
+  )
+  expect(
+    JSON.parse(localStorage.getItem("dlo.desktop.preferences")!)
+      .autoManageByScope,
+  ).toEqual({ steam: false, "steam-non-steam": true })
+})
+
+test("direct Apply after Revert restores the original arguments once", async () => {
+  const { core, actions, save } = await setup()
+  let live!: StoreAppSnapshot
+  core.store.subscribeApp("123", (snapshot) => {
+    live = snapshot
+  })
+  actions.setAppDisableAutoManageLaunchOptions("123", true)
+  actions.setAppLaunchOptionState("123", "log", true)
+  await core.flush()
+  await core.sync.applyManagedCommand(live)
+  await core.sync.revertToOriginal(live)
+  await core.flush()
+  expect(live.currentCommand).toBe("-original")
+  expect(actions.getAppOriginalLaunchOptions("123")).toBe("")
+  await core.sync.applyManagedCommand(live)
+  expect(save).toHaveBeenLastCalledWith(123, 42, "-original -log", "-original")
+  expect(actions.getAppOriginalLaunchOptions("123")).toBe("-original")
+})
+
+test("reapplying direct edits never folds the last composed command into an empty Original", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.42",
+    JSON.stringify({
+      launchOptions: [
+        { id: "old", name: "Old", on: "-old", enableGlobally: true },
+        { id: "new", name: "New", on: "-new" },
+      ],
+      profiles: {
+        123: {
+          state: {},
+          originalLaunchOptions: "",
+          disableAutoManageLaunchOptions: true,
+        },
+      },
+    }),
+  )
+  localStorage.setItem("dlo.desktop.steam.42.applied.123", "-old")
+  const save = vi
+    .spyOn(steam, "saveOptions")
+    .mockImplementation(async (appId, _, savedValue) => ({
+      appId,
+      savedValue,
+      message: "",
+    }))
+  const core = await openCore(42, 123, "-old", true, {
+    updated: vi.fn(),
+    synced: vi.fn(),
+    notify: vi.fn(),
+  })
+  session = core
+  let live!: StoreAppSnapshot
+  core.store.subscribeApp("123", (snapshot) => {
+    live = snapshot
+  })
+  core.settings.actions.setAppLaunchOptionState("123", "new", true)
+  await core.flush()
+  await core.sync.applyManagedCommand(live)
+  expect(save).toHaveBeenCalledExactlyOnceWith(123, 42, "-old -new", "-old")
+  expect(core.settings.actions.getAppOriginalLaunchOptions("123")).toBe("")
 })

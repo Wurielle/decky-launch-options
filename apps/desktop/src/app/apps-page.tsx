@@ -1,4 +1,5 @@
 import {
+  Alert,
   Badge,
   Box,
   Button,
@@ -18,6 +19,7 @@ import {
 } from "@chakra-ui/react"
 import {
   ArrowDownWideNarrow,
+  Copy,
   GitBranch,
   LayoutGrid,
   List,
@@ -31,6 +33,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { SiSteam } from "react-icons/si"
 import {
   autoManageLabel,
+  shortcutManageLabel,
   optionCounts,
   libraryPreferences,
   type DesktopCore,
@@ -40,6 +43,8 @@ import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
+import { DeveloperOptions } from "./developer-options"
+import { copyRunnerCommand } from "./desktop-platform"
 import { SearchField } from "./search-field"
 import { RecipeStore } from "./store/recipe-store"
 import { Management } from "./management"
@@ -80,11 +85,13 @@ const navButton = {
 
 function LibrarySettings({
   theme,
+  usesRunner,
   session,
   showRedists,
   onChange,
 }: {
   theme: ReturnType<typeof useDesktopTheme>
+  usesRunner: boolean
   session?: DesktopCore
   showRedists: boolean
   onChange: (show: boolean) => void
@@ -162,6 +169,7 @@ function LibrarySettings({
                 {(
                   [
                     ["steam", autoManageLabel],
+                    ["steam-non-steam", shortcutManageLabel],
                     ["useHierarchy", "Enable hierarchy display"],
                     ["showCommands", "Show commands"],
                   ] as const
@@ -170,15 +178,15 @@ function LibrarySettings({
                     key={key}
                     justifyContent="space-between"
                     checked={
-                      key === "steam"
-                        ? prefs.autoManageByScope.steam
+                      key === "steam" || key === "steam-non-steam"
+                        ? prefs.autoManageByScope[key]
                         : prefs[key]
                     }
                     onCheckedChange={({ checked }) =>
                       save(() =>
                         preferences.setState((state) => {
-                          if (key === "steam")
-                            state.autoManageByScope.steam = checked
+                          if (key === "steam" || key === "steam-non-steam")
+                            state.autoManageByScope[key] = checked
                           else state[key] = checked
                         }),
                       )
@@ -202,6 +210,7 @@ function LibrarySettings({
                     <Switch.Thumb />
                   </Switch.Control>
                 </Switch.Root>
+                <DeveloperOptions usesRunner={usesRunner} />
               </Stack>
             </Dialog.Body>
             <Dialog.CloseTrigger asChild>
@@ -254,16 +263,17 @@ export function AppsPage({ state }: { state: LibraryState }) {
         : optionCounts(library.activeUser, apps, library.runner),
     [library, apps, game, manager],
   )
+  const steamApps = useMemo(() => apps.filter((app) => !app.shortcutId), [apps])
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase()
-    const filtered = apps.filter(
+    const filtered = (steamOnly ? steamApps : apps).filter(
       (app) =>
         app.name.toLowerCase().includes(term) ||
         String(app.appId).includes(term),
     )
     if (sort === "name") filtered.sort((a, b) => a.name.localeCompare(b.name))
     return filtered
-  }, [apps, query, sort])
+  }, [apps, steamOnly, steamApps, query, sort])
   useEffect(() => {
     if (game || manager || loading) return
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
@@ -312,7 +322,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
     setError(undefined)
     try {
       if (game) await state.flush()
-      await runApp(app.appId)
+      await runApp(app, library!.activeUser)
     } catch (reason) {
       setError(`Could not run ${app.name}. ${reason}`)
     } finally {
@@ -389,7 +399,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
           >
             <SiSteam /> {steamLabel}{" "}
             <Badge ms="auto" bg="bg.indicator" color="fg">
-              {apps.length}
+              {steamApps.length}
             </Badge>
           </Button>
         </Stack>
@@ -430,11 +440,20 @@ export function AppsPage({ state }: { state: LibraryState }) {
           >
             <GitBranch /> Env. variable merges
           </Button>
+          {library?.usesRunner && (
+            <Button
+              {...navButton}
+              onClick={() => void copyRunnerCommand().then(state.notify)}
+            >
+              <Copy /> Copy DLO command
+            </Button>
+          )}
         </Stack>
         <Stack mt="auto">
           <LibrarySettings
             key={game?.appId ?? "home"}
             theme={theme}
+            usesRunner={!!library?.usesRunner}
             session={state.session}
             showRedists={showRedists}
             onChange={setShowRedists}
@@ -585,6 +604,11 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 ))}
               </Flex>
             </HStack>
+            {library?.shortcutWarning && !steamOnly && (
+              <Alert.Root status="warning" role="alert">
+                <Alert.Description>{library.shortcutWarning}</Alert.Description>
+              </Alert.Root>
+            )}
             {error && (
               <ErrorBanner message={error}>
                 <IconButton

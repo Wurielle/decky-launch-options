@@ -10,6 +10,8 @@ export interface InstalledGame {
   lastPlayed: number
   launchOptions: string
   isRedist: boolean
+  shortcutId?: string
+  readOnlyReason?: string
 }
 
 export interface LibrarySnapshot {
@@ -21,6 +23,7 @@ export interface LibrarySnapshot {
   ipcStatus: string
   canWrite: boolean
   games: InstalledGame[]
+  shortcutWarning?: string
 }
 
 interface SaveResult {
@@ -38,13 +41,26 @@ export async function getLibrary() {
 export const artworkUrl = (appId: number) =>
   convertFileSrc(String(appId), "artwork")
 
-export const runApp = (appId: number) => invoke<void>("run_app", { appId })
+function target({ appId, shortcutId }: InstalledGame, activeUser: number) {
+  return shortcutId ? { appId, activeUser, shortcutId } : { appId }
+}
 
-export const openAppFolder = (appId: number) =>
-  invoke<void>("open_app_folder", { appId })
+export const runApp = (app: InstalledGame, activeUser: number) =>
+  invoke<void>("run_app", target(app, activeUser))
 
-export const readOptions = (appId: number, activeUser: number) =>
-  invoke<string>("get_live_launch_options", { appId, activeUser })
+export const openAppFolder = (app: InstalledGame, activeUser: number) =>
+  invoke<void>("open_app_folder", target(app, activeUser))
+
+export const readOptions = (
+  appId: number,
+  activeUser: number,
+  shortcutId?: string,
+) =>
+  invoke<string>("get_live_launch_options", {
+    appId,
+    activeUser,
+    ...(shortcutId && { shortcutId }),
+  })
 
 export const saveOptions = (
   appId: number,
@@ -52,6 +68,7 @@ export const saveOptions = (
   launchOptions: string,
   expectedValue: string,
   expectedSettings?: string | null,
+  shortcutId?: string,
 ) =>
   invoke<SaveResult>("save_launch_options", {
     appId,
@@ -59,4 +76,5 @@ export const saveOptions = (
     launchOptions,
     expectedValue,
     expectedSettings,
+    ...(shortcutId && { shortcutId }),
   })

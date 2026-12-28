@@ -8,6 +8,8 @@ import { profileFactory, type Settings } from "launch-options-core/shared"
 import { normalizeSettings } from "launch-options-core/utils"
 import { steamCommand } from "./options"
 
+export const runnerCommand = "~/.dlo/run %command%"
+
 export interface RunnerSnapshot {
   home: string
   settings: string | null
@@ -23,11 +25,13 @@ export function runnerHistory(
     | { action: "list" | "deleteAll" }
     | { action: "save"; command: string }
     | { action: "delete"; id: string },
+  shortcutId?: string,
 ) {
   return invoke<OriginalLaunchOptionsBackup[]>("runner_history", {
     activeUser,
     appId,
     operation,
+    ...(shortcutId && { shortcutId }),
   })
 }
 
@@ -54,7 +58,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
   const info = {
     SHORT_SH_COMMAND_PATH: short,
     FULL_SH_COMMAND_PATH: snapshot.home + "/.dlo/run",
-    COMMAND: short + " %command%",
+    COMMAND: runnerCommand,
   }
   const status = (command: string) => classifyCommand(command, info)
   const migrated = key + ".migrated"
@@ -77,7 +81,12 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
       "The shared ~/.dlo/settings.json is missing. Restore it before editing.",
     )
 
-  function profile(id: string, current: string, appliedKey: string) {
+  function profile(
+    id: string,
+    current: string,
+    appliedKey: string,
+    scopeEnabled: boolean,
+  ) {
     const saved = settings.profiles[id]
     // Never capture the launcher itself, including a supported wrapper or
     // an uncertain shell expansion. A missing Steam field is not a request
@@ -86,7 +95,8 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
       !current ||
       status(current) !== "unmanaged" ||
       (saved &&
-        (saved.disableAutoManageLaunchOptions ||
+        (!scopeEnabled ||
+          saved.disableAutoManageLaunchOptions ||
           localStorage.getItem(appliedKey) === current ||
           (legacy && steamCommand(settings, id) === current)))
     )
@@ -117,6 +127,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     expectedValue: string,
     next: Settings,
     managed: boolean,
+    shortcutId?: string,
   ) {
     const id = String(appId)
     if (managed && status(expectedValue) === "unknown")
@@ -140,6 +151,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
         expectedSettings: state.settings,
         settings: serialized,
         managed,
+        ...(shortcutId && { shortcutId }),
         originals: state === snapshot ? originals : [],
       },
     })

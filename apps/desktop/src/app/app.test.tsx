@@ -74,6 +74,11 @@ function start(snapshot = library, native = false) {
     get_library: vi.fn().mockResolvedValue(snapshot),
     read_runner: vi.fn(),
     read_store_json: vi.fn(),
+    pick_file: vi.fn(),
+    pick_log_file: vi.fn(),
+    read_log_file: vi.fn(),
+    get_debug_log: vi.fn(),
+    runner_history: vi.fn().mockResolvedValue([]),
     save_runner_settings: vi.fn(),
     save_runner_catalog: vi.fn(),
     get_live_launch_options: vi.fn().mockResolvedValue("-current"),
@@ -120,6 +125,7 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.restoreAllMocks()
+  Reflect.deleteProperty(navigator, "clipboard")
   vi.unstubAllGlobals()
   clearMocks()
 })
@@ -488,7 +494,12 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
   const settings = within(await screen.findByRole("dialog"))
-  expect(settings.queryByText(/steam/i)).toBeNull()
+  expect(settings.getAllByText(/steam/i)).toHaveLength(1)
+  expect(
+    settings.getByLabelText<HTMLInputElement>(
+      "Auto-manage Non-Steam App Launch Options",
+    ).checked,
+  ).toBe(false)
   expect(settings.getByLabelText("Auto-manage launch options")).toBeTruthy()
   expect(settings.queryByText(library.ipcStatus)).toBeNull()
   expect(settings.queryByText(library.steamPath)).toBeNull()
@@ -1574,6 +1585,7 @@ test("creates grouped options through the shared editor and confirms removal", a
   await modal.findByText("Group")
   await type("Group", "Startup")
   fireEvent.click(modal.getByRole("button", { name: "Add launch option" }))
+  await screen.findByText("Launch option added")
   fireEvent.click(await screen.findByText("Startup"))
   await screen.findByText("Skip intro")
   expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -1599,7 +1611,7 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   expect(button("Revert").disabled).toBe(false)
   fireEvent.click(screen.getByText("Local"))
   const notice = await screen.findByText(
-    '"Auto-manage launch options" is disabled for this app.',
+    "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
   )
   const toolbar = button("Add launch option").parentElement!
   expect(getComputedStyle(toolbar.parentElement!).gap).toBe(
@@ -1617,7 +1629,7 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   fireEvent.click(button("Edit launch options for Skylight"))
   await waitForOptions("-inactive")
   await screen.findByText(
-    '"Auto-manage launch options" is disabled for this app.',
+    "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
   )
 })
 
@@ -1889,6 +1901,7 @@ test("restores the original command from a single backup after multiple keystrok
   expect(modal.queryByDisplayValue("-start")).toBeNull()
   fireEvent.click(modal.getByLabelText(/^Backup actions for /))
   fireEvent.click(await modal.findByText("Restore"))
+  await screen.findByText("Backup restored")
   await waitFor(
     () =>
       expect(api.save_launch_options).toHaveBeenCalledWith({
@@ -3188,3 +3201,246 @@ test("only explicit Off highlights a preset switch command and selection reset r
   await screen.findByText("OFF: -off")
   await waitFor(() => expect(off()).toBe(""))
 }, 20000)
+
+const shortcut = {
+  ...game,
+  name: "Orbit",
+  appId: 3123456789,
+  shortcutId: "opaque",
+  launchOptions: "run org.example.Orbit -- @@u @@",
+}
+
+test("filters shortcuts, applies the literal runner once and reopens the saved executable override", async () => {
+  const api = start({ ...library, usesRunner: true, games: [game, shortcut] })
+  let current = shortcut.launchOptions
+  let serialized: string | null = null
+  api.read_runner.mockImplementation(async () => ({
+    home: "/home/test",
+    settings: serialized,
+    ready: false,
+  }))
+  api.get_live_launch_options.mockImplementation(async () => current)
+  api.save_runner_settings.mockImplementation(async ({ change }) => {
+    serialized = change.settings
+  })
+  api.save_launch_options.mockImplementation(
+    async ({ appId, launchOptions }) => ({
+      appId,
+      savedValue: (current = launchOptions),
+    }),
+  )
+  await screen.findByText("Orbit")
+  for (const view of ["Grid view", "List view"]) {
+    fireEvent.click(button(view))
+    fireEvent.click(button("Steam 1"))
+    expect(screen.queryByText("Orbit")).toBeNull()
+    fireEvent.click(button("All apps"))
+    expect(screen.getByText("Orbit")).toBeTruthy()
+  }
+  fireEvent.click(button("Edit launch options for Orbit"))
+  await screen.findByText("Inactive")
+  const target = {
+    appId: shortcut.appId,
+    activeUser: 1234,
+    shortcutId: shortcut.shortcutId,
+  }
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith(target)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Open app folder"))
+  expect(api.open_app_folder).toHaveBeenCalledWith(target)
+  await selectGroup("Advanced")
+  fireEvent.click(screen.getByText("Enable %command% override"))
+  const field =
+    await screen.findByLabelText<HTMLInputElement>("Override command")
+  fireEvent.change(field, { target: { value: "manual" } })
+  await waitFor(() => expect(field.value).toBe("manual"))
+  api.pick_file
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce("/opt/Game Beta/Orbit")
+  fireEvent.click(button("Browse"))
+  await waitFor(() => expect(api.pick_file).toHaveBeenCalledOnce())
+  await waitFor(() => expect(button("Browse").disabled).toBe(false))
+  expect(field.value).toBe("manual")
+  fireEvent.click(button("Browse"))
+  await waitFor(() => expect(field.value).toBe("'/opt/Game Beta/Orbit'"))
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Apply"))
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...target,
+    expectedValue: shortcut.launchOptions,
+    expectedSettings: serialized,
+    launchOptions: "~/.dlo/run %command%",
+  })
+  expect(api.runner_history).toHaveBeenCalledWith({
+    ...target,
+    operation: { action: "save", command: shortcut.launchOptions },
+  })
+  expect(api.save_runner_settings.mock.lastCall![0].change).toMatchObject({
+    ...target,
+    managed: true,
+  })
+  expect(JSON.parse(serialized!).profiles[shortcut.appId]).toMatchObject({
+    originalLaunchOptions: shortcut.launchOptions,
+    overrideCommandEnabled: true,
+    overrideCommand: field.value,
+  })
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(shortcut.launchOptions)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  openInlineCommand()
+  expect(inlinePreview().value).toBe(
+    "'/opt/Game Beta/Orbit' " + shortcut.launchOptions,
+  )
+  await selectGroup("Advanced")
+  fireEvent.click(screen.getByText("Enable %command% override"))
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Override command")).toBeNull(),
+  )
+  fireEvent.click(button("Settings"))
+  expect(
+    (
+      await screen.findByLabelText<HTMLInputElement>(
+        "Auto-manage Non-Steam App Launch Options",
+      )
+    ).checked,
+  ).toBe(false)
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+}, 15000)
+
+test("keeps live shortcuts read-only and the ordinary library usable", async () => {
+  const readOnlyReason =
+    "Exit the store client fully and refresh to edit shortcuts."
+  const api = start({
+    ...library,
+    games: [game, { ...shortcut, readOnlyReason }],
+    shortcutWarning: "Some shortcuts could not be loaded.",
+  })
+  await screen.findByText("Some shortcuts could not be loaded.")
+  fireEvent.click(button("Edit launch options for Orbit"))
+  await screen.findByText(readOnlyReason)
+  expect(editor().readOnly).toBe(true)
+  expect(button("Add launch option").disabled).toBe(true)
+  fireEvent.click(button("Back to apps"))
+  await openEditor()
+  expect(editor().readOnly).toBe(false)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("copies the Linux DLO command and raw backup, showing loading and restore states", async () => {
+  const api = start({ ...library, usesRunner: true })
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  })
+  const command = "  HUD=1 %command%\r\n-x  "
+  const entry = { id: "test.txt", command, date: "2026-03-10T12:01:00Z" }
+  api.read_runner.mockResolvedValue({
+    home: "/home/test",
+    settings: null,
+    ready: false,
+  })
+  let resolveList!: (rows: (typeof entry)[]) => void
+  api.runner_history.mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolveList = resolve
+    }),
+  )
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Copy DLO command" }),
+  )
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("~/.dlo/run %command%")
+  await openEditor()
+  await selectGroup("Advanced")
+  fireEvent.click(button("Backups actions"))
+  fireEvent.click(await screen.findByText("Show"))
+  await screen.findByText("Loading backups...")
+  await act(async () => resolveList([entry]))
+  const modal = within(await screen.findByRole("dialog"))
+  const trigger = await modal.findByLabelText(/^Backup actions for /)
+  fireEvent.click(trigger)
+  fireEvent.click(await modal.findByText("Copy to clipboard"))
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(command))
+  await screen.findByText("Copied to clipboard")
+  writeText.mockRejectedValueOnce(new Error("Denied"))
+  fireEvent.click(trigger)
+  fireEvent.click(await modal.findByText("Copy to clipboard"))
+  const failure = await screen.findByText("Clipboard unavailable.")
+  expect(failure.closest('[role="alert"]')).toBeTruthy()
+  expect(failure.closest('[aria-hidden="true"]')).toBeNull()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  let finish!: () => void
+  api.save_runner_settings.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve
+    }),
+  )
+  fireEvent.click(trigger)
+  fireEvent.click(await modal.findByText("Restore"))
+  await modal.findByText("Restoring backup...")
+  await act(async () => finish())
+  await screen.findByText("Backup restored")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+}, 10000)
+
+test("opens developer logs on demand, handles cancellation, truncation and read failures", async () => {
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockResolvedValue({
+    home: "/home/test",
+    settings: null,
+    ready: false,
+  })
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Settings"))
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Developer options" }),
+  )
+  expect(api.get_debug_log).not.toHaveBeenCalled()
+  api.get_debug_log
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce("example run")
+  const close = async (name: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name })).toBeNull(),
+    )
+  }
+  fireEvent.click(button("Open run log"))
+  await screen.findByText("No run log found. Launch a game to generate one.")
+  await close("Open run log")
+  fireEvent.click(button("Open run log"))
+  await screen.findByText("example run")
+  await close("Open run log")
+  api.pick_log_file.mockResolvedValueOnce(null).mockResolvedValue("orbit.log")
+  api.read_log_file
+    .mockResolvedValueOnce({
+      path: "orbit.log",
+      content: "test tail",
+      truncated: true,
+    })
+    .mockRejectedValueOnce("Missing")
+  const label = "Browse recipe logs"
+  fireEvent.click(button(label))
+  await waitFor(() => expect(button(label).disabled).toBe(false))
+  expect(api.read_log_file).not.toHaveBeenCalled()
+  fireEvent.click(button(label))
+  await screen.findByText("test tail")
+  expect(api.read_log_file).toHaveBeenCalledWith({ path: "orbit.log" })
+  expect(
+    screen.getByText(
+      "Showing the latest 1 MiB of this log. Older content is omitted.",
+    ),
+  ).toBeTruthy()
+  await close(label)
+  fireEvent.click(button(label))
+  await screen.findByText("Could not open log: Missing")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 15000)

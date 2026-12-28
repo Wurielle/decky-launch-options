@@ -332,7 +332,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             {!state.editable && (
               <Alert.Root status="warning">
                 <Alert.Description>
-                  {state.library?.ipcStatus}
+                  {state.game?.readOnlyReason ?? state.library?.ipcStatus}
                 </Alert.Description>
               </Alert.Root>
             )}
@@ -368,9 +368,13 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 </HStack>
                 {api.showInactiveAutoManageWarning && (
                   <Alert.Root status="warning">
-                    <Alert.Description>
-                      &quot;{api.scopeLabel}&quot; is disabled for this app.
-                    </Alert.Description>
+                    <Alert.Content>
+                      <Alert.Title>Inactive</Alert.Title>
+                      <Alert.Description>
+                        {api.scopeLabel} is off and the DLO command is not
+                        present in the app&apos;s launch options.
+                      </Alert.Description>
+                    </Alert.Content>
                   </Alert.Root>
                 )}
                 <Stack gap={optionGap}>
@@ -679,7 +683,7 @@ function AppPanel({
     onFolderError()
     setOpeningFolder(true)
     try {
-      await openAppFolder(game.appId)
+      await openAppFolder(game, state.library!.activeUser)
     } catch (reason) {
       onFolderError(`Could not open the folder for ${game.name}. ${reason}`)
     } finally {
@@ -1134,7 +1138,11 @@ function Advanced({
   disabled: boolean
 }) {
   const [backups, setBackups] = useState(false)
+  const applyTitle = useId()
   const manualTitle = useId()
+  const overrideId = useId()
+  const hintId = useId()
+  const showApply = api.showApply && api.canManuallyChange
   const manualDisabled = disabled || !api.canManuallyChange
   return (
     <>
@@ -1148,51 +1156,136 @@ function Advanced({
               change={api.setDisableAutoManage}
             />
           </Stack>
-          {(api.showRevert || api.showReset) && (
+          {(showApply || api.showRevert || api.showReset) && (
             <ul className={styles.tree}>
-              <li>
-                <div className={styles.content}>
-                  <Stack
-                    {...card}
-                    role="group"
-                    aria-labelledby={manualTitle}
-                    aria-disabled={manualDisabled}
-                    py="4"
-                    fontSize="sm"
-                    overflowWrap="anywhere"
-                    _disabled={{
-                      opacity: 0.5,
-                      "& textarea::placeholder": { color: "inherit" },
-                    }}
-                  >
-                    <Text id={manualTitle} fontWeight="semibold">
-                      {api.showRevert
-                        ? "Revert app launch options to original value"
-                        : "Reset app launch options to empty value"}
-                    </Text>
-                    <CommandField
-                      label="Current"
-                      command={api.currentCommand}
-                    />
-                    <CommandField
-                      label="Original"
-                      command={api.originalLaunchOptions}
-                    />
-                    <Button
-                      alignSelf="end"
-                      disabled={manualDisabled}
-                      // The group already applies the disabled opacity.
-                      _disabled={{ opacity: 1 }}
-                      onClick={api.showRevert ? api.revert : api.reset}
+              {showApply && (
+                <li>
+                  <div className={styles.content}>
+                    <Stack
+                      {...card}
+                      role="group"
+                      aria-labelledby={applyTitle}
+                      py="4"
+                      fontSize="sm"
                     >
-                      {api.showRevert ? "Revert" : "Reset"}
-                    </Button>
-                  </Stack>
-                </div>
-              </li>
+                      <Text id={applyTitle} fontWeight="semibold">
+                        Apply DLO command for this app
+                      </Text>
+                      <CommandField
+                        label="Current"
+                        command={api.currentCommand}
+                      />
+                      <Button
+                        alignSelf="end"
+                        disabled={disabled}
+                        onClick={api.apply}
+                      >
+                        Apply
+                      </Button>
+                    </Stack>
+                  </div>
+                </li>
+              )}
+              {(api.showRevert || api.showReset) && (
+                <li>
+                  <div className={styles.content}>
+                    <Stack
+                      {...card}
+                      role="group"
+                      aria-labelledby={manualTitle}
+                      aria-disabled={manualDisabled}
+                      py="4"
+                      fontSize="sm"
+                      overflowWrap="anywhere"
+                      _disabled={{
+                        opacity: 0.5,
+                        "& textarea::placeholder": { color: "inherit" },
+                      }}
+                    >
+                      <Text id={manualTitle} fontWeight="semibold">
+                        {api.showRevert
+                          ? "Revert app launch options to original value"
+                          : "Reset app launch options to empty value"}
+                      </Text>
+                      <CommandField
+                        label="Current"
+                        command={api.currentCommand}
+                      />
+                      <CommandField
+                        label="Original"
+                        command={api.originalLaunchOptions}
+                      />
+                      <Button
+                        alignSelf="end"
+                        disabled={manualDisabled}
+                        // The group already applies the disabled opacity.
+                        _disabled={{ opacity: 1 }}
+                        onClick={api.showRevert ? api.revert : api.reset}
+                      >
+                        {api.showRevert ? "Revert" : "Reset"}
+                      </Button>
+                    </Stack>
+                  </div>
+                </li>
+              )}
             </ul>
           )}
         </li>
+        {api.capabilities.overrideCommand && (
+          <li>
+            <Stack {...card} py="4" gap="1">
+              <Toggle
+                label="Enable %command% override"
+                checked={api.overrideCommandEnabled}
+                disabled={disabled}
+                change={api.setOverrideCommandEnabled}
+              />
+              <Text fontSize="sm" color="fg.muted">
+                Replace the default command for this app
+              </Text>
+            </Stack>
+            {api.overrideCommandEnabled && (
+              <ul className={styles.tree}>
+                <li>
+                  <div className={styles.content}>
+                    <Stack {...card} py="4" gap="1" fontSize="sm">
+                      <chakra.label htmlFor={overrideId} fontWeight="semibold">
+                        Override command
+                      </chakra.label>
+                      <HStack>
+                        <Input
+                          {...field}
+                          id={overrideId}
+                          aria-describedby={hintId}
+                          spellCheck={false}
+                          minW="0"
+                          flex="1"
+                          fontFamily="mono"
+                          disabled={disabled}
+                          value={api.overrideCommand}
+                          placeholder="/path/to/another/app.extension"
+                          onChange={(event) =>
+                            api.setOverrideCommand(event.target.value)
+                          }
+                        />
+                        <Button
+                          variant="outline"
+                          disabled={disabled || !api.canBrowseOverride}
+                          onClick={api.browseOverride}
+                        >
+                          Browse
+                        </Button>
+                      </HStack>
+                      <Text id={hintId} color="fg.muted">
+                        A value is required to enable override
+                      </Text>
+                    </Stack>
+                  </div>
+                </li>
+              </ul>
+            )}
+          </li>
+        )}
         <li>
           <HStack {...card} justify="space-between">
             <Text fontSize="sm" fontWeight="semibold">
@@ -1247,30 +1340,41 @@ function Backups({
   const prompt = api.pendingConfirmation
   return (
     <Modal title="Original launch options backups" close={close}>
-      {api.backups.map((row) => {
-        const timestamp = new Date(row.date).toLocaleString()
-        return (
-          <CommandField
-            key={row.id}
-            autoresize
-            label={timestamp}
-            command={row.command}
-            actions={
-              <Actions
-                inDialog
-                size="sm"
-                label={`Backup actions for ${timestamp}`}
-                disabled={api.state === "restoring"}
-                items={{
-                  Restore: () => api.restore(row.id),
-                  Delete: () => api.requestDelete(row.id),
-                }}
-              />
-            }
-          />
-        )
-      })}
-      {!api.backups.length && <StateMessage>No backups</StateMessage>}
+      {api.state === "loading" || api.state === "restoring" ? (
+        <StateMessage role="status">
+          {api.state === "loading"
+            ? "Loading backups..."
+            : "Restoring backup..."}
+        </StateMessage>
+      ) : !api.backups.length ? (
+        <StateMessage>
+          No original launch options backups found for this app.
+        </StateMessage>
+      ) : (
+        api.backups.map((row) => {
+          const timestamp = new Date(row.date).toLocaleString()
+          return (
+            <CommandField
+              key={row.id}
+              autoresize
+              label={timestamp}
+              command={row.command}
+              actions={
+                <Actions
+                  inDialog
+                  size="sm"
+                  label={`Backup actions for ${timestamp}`}
+                  items={{
+                    Restore: () => api.restore(row.id),
+                    "Copy to clipboard": () => api.copy(row.id),
+                    Delete: () => api.requestDelete(row.id),
+                  }}
+                />
+              }
+            />
+          )
+        })
+      )}
       {prompt && (
         <Confirmation title={prompt.title} api={api}>
           {prompt.description}

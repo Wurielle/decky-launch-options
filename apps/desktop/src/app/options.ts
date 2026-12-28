@@ -6,11 +6,13 @@ import {
 
 // Steam accepts one command string. Keep quoting, escaped characters and
 // Windows paths intact when splitting the wrappers from the app arguments.
-function parse(value: string) {
+function parse(value: string, shortcutArgs = false) {
   const tokens: string[] =
     value.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|["'\\])+/g) ?? []
-  const marker = tokens.indexOf("%command%")
-  let boundary = marker
+  // run.py keeps the entire shortcut Original as arguments, including
+  // positional values and Flatpak file-forwarding markers.
+  const marker = shortcutArgs ? -1 : tokens.indexOf("%command%")
+  let boundary = shortcutArgs ? 0 : marker
   if (boundary < 0) boundary = tokens.findIndex((token) => /^[-+]/.test(token))
   if (boundary < 0) boundary = tokens.length
 
@@ -45,11 +47,13 @@ export function steamCommand(settings: Settings, appId: string) {
     ...parse(effectiveLaunchOptionCommand(option, checkedIds.has(option.id))),
     priority: option.priority,
   }))
-  if (!enabled.length) return original
+  const override =
+    profile?.overrideCommandEnabled && profile.overrideCommand?.trim()
+  if (!enabled.length && !override) return original
 
   // Match run.py. Higher-priority variables win, while higher-priority
   // wrappers go first. Both sorts retain definition order for ties.
-  const base = parse(original)
+  const base = parse(original, Number(appId) >= 0x80000000)
   // run.py indexes trimmed names in definition order, so the last rule wins.
   const delimiters = new Map(
     settings.environmentVariableMerges.map(({ name, delimiter }) => [
@@ -94,7 +98,7 @@ export function steamCommand(settings: Settings, appId: string) {
     ...parts.flatMap((part) => part.pre),
     ...env,
     ...parts.flatMap((part) => part.prefix),
-    ...(launch ? ["%command%"] : []),
+    ...(override ? [override] : launch ? ["%command%"] : []),
     ...args,
     ...(separated ? ["--"] : []),
     ...tail,
