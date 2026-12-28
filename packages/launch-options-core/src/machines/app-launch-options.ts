@@ -85,6 +85,7 @@ type Schema = {
   event:
     | { type: "SETTINGS_READY" }
     | { type: "SNAPSHOT"; snapshot: StoreAppSnapshot }
+    | { type: "RESET_SELECTION" }
     | { type: "SELECT_TAB"; tab: string }
     | {
         type: "TOGGLE_OPTION"
@@ -197,7 +198,7 @@ function controls(inputs: Inputs) {
   }
 }
 
-const builtInTabs = new Set(["local", "global", "__advanced"])
+const builtInTabs = new Set(["local", "global", "__advanced", "__presets"])
 
 // Keep ordinary group IDs stable. Escape the prefix itself so even a group
 // named "group:local" is distinct from a group named "local".
@@ -268,7 +269,9 @@ function optionLists(inputs: Service<Schema>) {
           ...row,
           isChecked: checked(launchOption),
           isActive: active(option),
-          command: effectiveLaunchOptionCommand(option, checked(option)),
+          command: active(option)
+            ? effectiveLaunchOptionCommand(option, checked(option))
+            : "",
           choices,
           selectedOption,
           // A selection on another tab (or no selection) leaves this picker
@@ -400,6 +403,9 @@ function edit(params: Params<Schema>) {
   const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
+    case "RESET_SELECTION":
+      actions.resetAppLaunchOptionSelection(key)
+      break
     case "TOGGLE_OPTION": {
       const rendered =
         event.rendered ?? options.find((item) => item.id === event.id)
@@ -636,6 +642,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
     ready: {
       on: {
         SELECT_TAB: { guard: "available", actions: ["selectTab"] },
+        RESET_SELECTION: { guard: "available", actions: ["edit"] },
         TOGGLE_OPTION: { guard: "available", actions: ["edit"] },
         SELECT_VALUE_ID: { guard: "available", actions: ["edit"] },
         DUPLICATE_OPTION: { guard: "available", actions: ["edit"] },
@@ -783,6 +790,7 @@ export function connect(service: Service<Schema>) {
     ...view,
     ...optionLists(service),
     selectTab: (tab: string) => send({ type: "SELECT_TAB", tab }),
+    resetSelection: () => send({ type: "RESET_SELECTION" }),
     setOriginalLaunchOptions: (value: string) =>
       send({ type: "SET_ORIGINAL", value }),
     setDisableAutoManage: (value: boolean) =>

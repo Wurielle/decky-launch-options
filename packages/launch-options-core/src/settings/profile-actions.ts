@@ -31,6 +31,12 @@ export function createProfileActions(
   }
 
   return {
+    resetAppLaunchOptionSelection: (appid: string) => {
+      setSettings((draft) => {
+        const profile = ownValue(draft.profiles, appid)
+        if (profile) profile.state = {}
+      })
+    },
     setAppLaunchOptionState: (
       appid: string,
       launchOptionId: string,

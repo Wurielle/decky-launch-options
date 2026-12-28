@@ -11,6 +11,7 @@ import {
   environmentVariableMergeFactory,
   launchOptionFactory,
   type LaunchOption,
+  type EnvironmentVariableMerge,
   type Recipe,
 } from "../shared.ts"
 
@@ -32,10 +33,19 @@ function preview(input: RecipeInput) {
   }
 }
 
+export type RecipeImportSave = (
+  options: LaunchOption[],
+  merges: EnvironmentVariableMerge[],
+) => Promise<void>
+
 interface RecipeImportSchema {
   props: {
     settings: SettingsService
     initialRecipe?: RecipeInput
+    save?: RecipeImportSave
+    /** The host shows ordinary failures inline and owns the success feedback. */
+    inlineResult?: boolean
+    isActive?: () => boolean
     onSubmit?: () => void
     onCancel?: () => void
     onNotify?: (notification: Notification) => void
@@ -50,6 +60,7 @@ interface RecipeImportSchema {
     preview: ReturnType<typeof preview>
     existing: LaunchOption[]
     loading: boolean
+    error: string
     confirmationId: number
   }
   event:
@@ -69,9 +80,13 @@ interface RecipeImportSchema {
   effect: "watchLoading"
 }
 
-function canImport({ context }: Pick<Service<RecipeImportSchema>, "context">) {
+function canImport({
+  context,
+  prop,
+}: Pick<Service<RecipeImportSchema>, "context" | "prop">) {
   const { launchOptions, environmentVariableMerges } = context.get("preview")
   return (
+    prop("isActive")?.() !== false &&
     !context.get("loading") &&
     !!(launchOptions.length || environmentVariableMerges.length)
   )
@@ -89,6 +104,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       existing: bindable(() => ({
         defaultValue: prop("settings").store.state.launchOptions,
       })),
+      error: bindable(() => ({ defaultValue: "" })),
       loading: bindable(() => ({
         defaultValue: !prop("settings").persisted(),
       })),
@@ -200,6 +216,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         context.set("confirmationId", (id) => id + 1)
       },
       prepare({ context, event }) {
+        context.set("error", "")
         if (event.type === "OPEN") context.set("preview", preview(event.recipe))
       },
       close({ context, event, prop }) {
@@ -208,18 +225,20 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         if (event.type === "IMPORTED") prop("onSubmit")?.()
         else prop("onCancel")?.()
       },
-      importRecipe({ prop, context, send, event }) {
+      async importRecipe({ prop, context, send, event }) {
+        context.set("error", "")
         if (event.type !== "SUBMIT" && event.type !== "CONFIRM") return
         const { reviewed, confirmationId } = event
         const settings = prop("settings")
         const { launchOptions, environmentVariableMerges } =
           context.get("preview")
+        const active = () =>
+          settings.isActive?.() !== false && prop("isActive")?.() !== false
         const complete = (warning?: string) => {
-          if (settings.isActive?.() !== false)
-            send({ type: "IMPORTED", confirmationId, warning })
+          if (active()) send({ type: "IMPORTED", confirmationId, warning })
         }
         const handleError = async (error: unknown) => {
-          if (settings.isActive?.() === false) return
+          if (!active()) return
           if (settings.committedSettings(error)) {
             complete(error instanceof Error ? error.message : String(error))
             return
@@ -231,12 +250,24 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
               complete(settings.lateWarning(error))
               return
             }
-            if (settings.isActive?.() === false) return
+            if (!active()) return
             error = new Error(
               "The recipe was not saved. Review the current settings before retrying.",
             )
           }
-          send({ type: "FAILED", confirmationId, error })
+          if (active()) send({ type: "FAILED", confirmationId, error })
+        }
+        // Preset recovery persists through the same settings queue, with its
+        // own rules for protected globals and initially inactive controls.
+        const save = prop("save")
+        if (save) {
+          try {
+            await save(launchOptions, environmentVariableMerges)
+            complete()
+          } catch (error) {
+            await handleError(error)
+          }
+          return
         }
         // Await this write even if a store listener queues another edit.
         const actions = createLaunchOptionActions(async (recipe) => {
@@ -268,7 +299,14 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           environmentVariableMerges,
         )
       },
-      notify({ prop, event }) {
+      notify({ prop, event, context }) {
+        if (event.type === "FAILED")
+          context.set(
+            "error",
+            event.error instanceof Error
+              ? event.error.message
+              : String(event.error),
+          )
         if (event.type === "PENDING") {
           prop("onNotify")?.({
             tone: "info",
@@ -285,6 +323,8 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           })
           return
         }
+        // A pending write or durability warning has no ordinary inline result.
+        if (prop("inlineResult")) return
         prop("onNotify")?.(
           event.type === "FAILED"
             ? {
@@ -345,6 +385,7 @@ export function connect(service: Service<RecipeImportSchema>) {
     importItems,
     warning,
     loading: context.get("loading"),
+    error: context.get("error"),
     canSubmit: state.matches("reviewing") && canImport(service),
     pendingConfirmation: state.matches("confirmingSkipReview")
       ? {

@@ -1,4 +1,4 @@
-import { getEnabledLaunchOptionIds } from "./settings.ts"
+import { getEnabledLaunchOptionIds, ownValue } from "./settings.ts"
 import type { LaunchOption, Profile } from "../shared.ts"
 import type { LaunchOptionSort } from "../adapters/index.ts"
 
@@ -53,9 +53,17 @@ export function resolveLaunchOptions(
   profile?: Profile,
 ) {
   const checkedIds = getEnabledLaunchOptionIds(options, profile)
-  const activeOptions = options.filter((item) =>
-    isLaunchOptionActive(item, checkedIds.has(item.id)),
-  )
+  const activeOptions = options.filter((item) => {
+    const checked = checkedIds.has(item.id)
+    // An untouched preset switch must not contribute even its Off command.
+    if (
+      item.requireExplicitSelection &&
+      !checked &&
+      ownValue(profile?.state, item.id) === undefined
+    )
+      return false
+    return isLaunchOptionActive(item, checked)
+  })
   return { checkedIds, activeOptions }
 }
 

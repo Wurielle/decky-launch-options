@@ -183,10 +183,14 @@ export function clearProfileState(
   }
 }
 
+export function canBeFallback(item: LaunchOption) {
+  return !!item.valueId && !item.requireExplicitSelection
+}
+
 export function normalizeFallbackValues(draft: WritableDraft<Settings>) {
   const groups = new Map<string, LaunchOption[]>()
   draft.launchOptions.forEach((item) => {
-    if (!item.valueId) {
+    if (!canBeFallback(item)) {
       item.fallbackValue = false
       return
     }
@@ -273,9 +277,11 @@ function selectedChoice(siblings: LaunchOption[], appProfile?: Profile) {
   const globallyEnabled = siblings.find((item) => item.enableGlobally)
   if (globallyEnabled) return globallyEnabled.id
 
-  // Last resort: the fallbackValue option, or the first sibling.
-  const fallback = siblings.find((item) => item.fallbackValue)
-  return fallback?.id || siblings[0].id
+  // Preset imports must stay inert until explicitly selected; ordinary controls
+  // retain their existing fallback/first-sibling behavior.
+  const implicit = siblings.filter(canBeFallback)
+  const fallback = implicit.find((item) => item.fallbackValue)
+  return fallback?.id || implicit[0]?.id || null
 }
 
 export function getLaunchOptionState(

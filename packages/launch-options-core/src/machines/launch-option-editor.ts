@@ -21,9 +21,16 @@ import {
   launchOptionFactory,
   type Settings,
 } from "../shared.ts"
-import { getCopyLabel, launchOptionTargets } from "../utils/settings.ts"
+import {
+  canBeFallback,
+  getCopyLabel,
+  launchOptionTargets,
+} from "../utils/settings.ts"
 
-type Field = Exclude<keyof LaunchOption, "id">
+type Field = Exclude<
+  keyof LaunchOption,
+  "id" | "source" | "requireExplicitSelection"
+>
 type Confirmation =
   | {
       type: "globalEnable"
@@ -285,7 +292,7 @@ function change(
     typeof data[field] !== typeof value
   )
     return
-  if (field === "fallbackValue" && !data.valueId) return
+  if (field === "fallbackValue" && !canBeFallback(data)) return
   if (context.get("draft")) {
     if (field === "valueId" || (field === "enableGlobally" && !value))
       editor.refs.set("globalReview", null)
@@ -522,7 +529,9 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
                 siblings = restored.reverse()
             }
             const next =
-              siblings.find((item) => item.fallbackValue) ?? siblings[0]
+              siblings.find(
+                (item) => canBeFallback(item) && item.fallbackValue,
+              ) ?? siblings[0]
             if (next) context.set("activeId", next.id)
           }
         }
@@ -732,6 +741,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           if (target)
             actions(editor).swapLaunchOptions(value.id, target.id, targets)
         } else if (event.type === "SET_FALLBACK") {
+          if (!canBeFallback(value)) return
           // A same-tick reorder doesn't change which value was selected.
           if (!isEqual(new Set(targets), new Set(event.reviewed))) return
           actions(editor).updateLaunchOption(
@@ -760,6 +770,7 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           const copy = launchOptionFactory({
             ...value,
             id: undefined,
+            source: undefined,
             enableGlobally: false,
             fallbackValue: false,
             valueName: getCopyLabel(
@@ -833,6 +844,11 @@ export function connect(service: Service<EditorSchema>) {
     syncedLaunchOptionIds: [...context.get("syncedLaunchOptionIds")],
     deleteGroup: !!data?.valueId && context.get("deleteGroup"),
     hidePerValue,
+    fallbackControl: (item: LaunchOption) => ({
+      checked: canBeFallback(item) && item.fallbackValue,
+      disabled: !canBeFallback(item) || context.get("submitting"),
+      requiresSelection: !!item.requireExplicitSelection,
+    }),
     enableGlobally: hidePerValue
       ? siblings.some((item) => item.enableGlobally)
       : !!data?.enableGlobally,
