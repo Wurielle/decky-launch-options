@@ -198,7 +198,14 @@ function controls(inputs: Inputs) {
   }
 }
 
-const builtInTabs = new Set(["local", "global", "__advanced", "__presets"])
+export const activeViewId = "__active"
+const builtInTabs = new Set([
+  activeViewId,
+  "local",
+  "global",
+  "__advanced",
+  "__presets",
+])
 
 // Keep ordinary group IDs stable. Escape the prefix itself so even a group
 // named "group:local" is distinct from a group named "local".
@@ -310,6 +317,25 @@ function optionLists(inputs: Service<Schema>) {
       return [group, { local: rows(local), global: rows(global) }] as const
     }),
   )
+  // Source tabs partition the active commands, including Original in Local.
+  tabCounts[activeViewId] = Object.values(tabCounts).reduce((a, b) => a + b, 0)
+  const ungrouped = { local: rows(local), global: rows(global) }
+  function activeItems(scope: LaunchOptionScope) {
+    // Keep each group's sort and dropdown choices. Promote descendants when
+    // an inactive parent disappears, without joining unrelated hierarchies.
+    return ["", ...groups].flatMap((group) => {
+      const items = group ? groupedItems[group] : ungrouped
+      const parents: number[] = []
+      return items[scope].flatMap((row) => {
+        while (parents.length && parents[parents.length - 1] >= row.indentLevel)
+          parents.pop()
+        if (!row.isActive) return []
+        const indentLevel = parents.length
+        parents.push(row.indentLevel)
+        return [{ ...row, indentLevel }]
+      })
+    })
+  }
   const groupSectionOrder: LaunchOptionScope[] = launchOptionSort.startsWith(
     "global",
   )
@@ -318,8 +344,9 @@ function optionLists(inputs: Service<Schema>) {
   return {
     groups,
     groupTabId,
-    localItems: rows(local),
-    globalItems: rows(global),
+    localItems: ungrouped.local,
+    globalItems: ungrouped.global,
+    activeItems,
     groupedItems,
     tabCounts,
     groupSectionOrder,

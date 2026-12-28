@@ -248,9 +248,22 @@ test("app rows use hierarchy and sort preferences, count active commands and sel
     { id: "silent", group: "Audio" },
   ])
   assert.deepEqual(api().groups, ["Audio", "Video"])
-  assert.deepEqual(api().tabCounts, { local: 1, global: 1, Audio: 0, Video: 2 })
+  assert.deepEqual(api().tabCounts, {
+    local: 1,
+    global: 1,
+    Audio: 0,
+    Video: 2,
+    __active: 4,
+  })
   assert.equal(api().localItems[1].indentLevel, 1)
   assert.equal(api().localItems[1].displayName, "child")
+  assert.equal(api().activeItems("local")[0].indentLevel, 0)
+  assert.deepEqual(
+    api()
+      .activeItems("global")
+      .map((row) => row.selectedId),
+    ["shared", "b"],
+  )
   assert.equal(api().globalItems[0].isChecked, true)
   assert.equal(api().groupedItems.Video.global.length, 1)
   assert.deepEqual(
@@ -267,9 +280,31 @@ test("app rows use hierarchy and sort preferences, count active commands and sel
   api().selectValueId("mode", "d")
   api().setOriginalLaunchOptions("--old")
   await settle()
-  assert.deepEqual(api().tabCounts, { local: 3, global: 0, Audio: 0, Video: 2 })
+  assert.deepEqual(api().tabCounts, {
+    local: 3,
+    global: 0,
+    Audio: 0,
+    Video: 2,
+    __active: 5,
+  })
   assert.equal(api().groupedItems.Video.local[0].selectedId, "d")
   assert.equal(api().groupedItems.Video.global[0].selectedId, "a")
+  assert.deepEqual(
+    api()
+      .activeItems("local")
+      .map((row) => [row.selectedId, row.indentLevel]),
+    [
+      ["parent", 0],
+      ["child", 1],
+      ["d", 0],
+    ],
+  )
+  const [picker] = api().activeItems("global")
+  assert.equal(picker.actionTargetId, "a")
+  assert.deepEqual(
+    picker.choices.map((item) => item.id),
+    ["b", "a"],
+  )
   assert.equal(settings.actions.getAppLaunchOptionState("other", "a"), true)
   assert.equal(settings.actions.getAppLaunchOptionState("other", "d"), false)
   preferences.setState((state) => {
@@ -495,6 +530,8 @@ test("imported groups have distinct tab IDs and numeric badges even for reserved
   const names = [
     "local",
     "global",
+    "Active",
+    "__active",
     "__advanced",
     "__proto__",
     "group:local",
@@ -513,7 +550,8 @@ test("imported groups have distinct tab IDs and numeric badges even for reserved
   await settings.flush()
   const { groups, groupTabId, tabCounts, groupedItems } = api()
   assert.equal(groups.length, names.length)
-  const ids = new Set(["local", "global", "__advanced"])
+  const ids = new Set(["local", "global", "__active", "__advanced"])
+  assert.equal(tabCounts.__active, names.length)
   assert.equal(tabCounts.local, 0)
   assert.equal(tabCounts.global, 0)
   for (const name of names) {

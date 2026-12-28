@@ -53,12 +53,14 @@ function commandDescription({
 export function LaunchOptionList({
   api,
   items,
+  showGroup,
   focusTargetId,
   onFocusTarget,
   onEdit,
 }: {
   api: AppApi
   items: Row[]
+  showGroup?: boolean
   focusTargetId?: string
   onFocusTarget: (id: string) => void
   onEdit: (id: string) => void
@@ -71,7 +73,20 @@ export function LaunchOptionList({
       <Field
         key={focusId}
         indentLevel={row.indentLevel}
-        label={row.displayName}
+        label={
+          showGroup ? (
+            <>
+              {row.indentLevel ? row.displayName : launchOption.name}
+              {launchOption.group && (
+                <span style={{ marginLeft: 8, fontSize: 12, opacity: 0.7 }}>
+                  {launchOption.group}
+                </span>
+              )}
+            </>
+          ) : (
+            row.displayName
+          )
+        }
         description={
           api.showCommands ? (
             <span style={{ color: "oklch(55.4% 0.046 257.417)" }}>

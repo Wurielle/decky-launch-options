@@ -23,6 +23,7 @@ import {
 import { UpdateLaunchOptionForm } from "../../../../components/update-launch-option-form"
 import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launch-option-group-form"
 import {
+  activeViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
 } from "launch-options-core/machines"
@@ -116,6 +117,17 @@ function OptionsTab({
       )),
   }
 
+  const activeOnly = id === activeViewId
+  const original = api.capabilities.originalLaunchOptions && (
+    <Field childrenLayout="below" label="Original launch options">
+      <TextField
+        value={api.originalLaunchOptions}
+        disabled={api.readOnly}
+        onChange={(event) => api.setOriginalLaunchOptions(event.target.value)}
+      />
+    </Field>
+  )
+
   return (
     <LaunchOptionFocusList
       key={focusTarget?.version ?? 0}
@@ -161,27 +173,29 @@ function OptionsTab({
             : undefined
         }
       />
-      {id === "local" && api.capabilities.originalLaunchOptions && (
-        <Field childrenLayout="below" label="Original launch options">
-          <TextField
-            value={api.originalLaunchOptions}
-            disabled={api.readOnly}
-            onChange={(event) =>
-              api.setOriginalLaunchOptions(event.target.value)
-            }
-          />
-        </Field>
-      )}
-      {group ? (
+      {id === "local" && original}
+      {activeOnly || group ? (
         api.groupSectionOrder.map((scope) => {
-          const items = api.groupedItems[group][scope]
-          if (!items.length) return null
+          const items = group
+            ? api.groupedItems[group][scope]
+            : api.activeItems(scope)
+          const activeOriginal =
+            activeOnly &&
+            scope === "local" &&
+            !!api.originalLaunchOptions.trim() &&
+            original
+          if (!items.length && !activeOriginal) return null
           return (
             <div key={scope}>
               <div style={{ marginTop: "16px" }}>
                 <strong>{scope === "local" ? "Local" : "Global"}</strong>
               </div>
-              <LaunchOptionList {...listProps} items={items} />
+              {activeOriginal}
+              <LaunchOptionList
+                {...listProps}
+                items={items}
+                showGroup={activeOnly}
+              />
             </div>
           )
         })
@@ -406,6 +420,7 @@ function AppLaunchOptions({ appId }: { appId: string }) {
               title: "Advanced",
               content: readyToShow && <AdvancedTab api={api} />,
             },
+            optionsTab(activeViewId, "Active"),
             optionsTab("local", "Local"),
             optionsTab("global", "Global"),
             ...api.groups.map((group) =>

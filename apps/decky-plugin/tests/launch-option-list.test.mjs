@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
+import * as machines from "launch-options-core/machines"
 import * as editor from "launch-options-core/machines/launch-option-editor"
 import {
   appLaunchOptionsMachine,
@@ -29,7 +30,7 @@ function component(path, modules) {
   return exports
 }
 
-function renderList(api, onEdit) {
+function renderList(api, onEdit, props) {
   const elements = {}
   const jsx = (type, props) => (elements[type] = props)
   const modules = {
@@ -49,9 +50,93 @@ function renderList(api, onEdit) {
     items: api.localItems,
     onFocusTarget() {},
     onEdit,
+    ...props,
   })
   return elements
 }
+
+test("Decky opens Local with a live Active tab on its left and omits empty scopes", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "parent", name: "Video", group: "Graphics", on: "--video" },
+    { id: "fps", name: "Video FPS", group: "Graphics", off: "--no-fps" },
+    { id: "debug", name: "Debug", enableGlobally: true, on: "--debug" },
+  ]
+  await fixture.settings.load()
+  const { actor, api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  const jsx = (type, props) => ({ type, props })
+  const { AppLaunchOptionsPage } = component(
+    "teams/launch-options/views/[_appid]/index",
+    {
+      "react/jsx-runtime": { jsx, jsxs: jsx },
+      react: { useState: (initial) => [initial], useEffect() {} },
+      "@decky/ui": { useParams: () => ({ appid: appId }) },
+      "@zag-js/react": { useMachine: () => actor.service },
+      "launch-options-core/machines": machines,
+      "../../../../components/plugin-provider": {
+        usePlugin: () => fixture,
+        useConfirmation() {},
+      },
+      "../../../../components/launch-option-focus": {},
+      "../../components/add-launch-option-row": { AddLaunchOptionRow: "add" },
+      "../../components/launch-option-list": { LaunchOptionList: "list" },
+    },
+  )
+  function page() {
+    const root = AppLaunchOptionsPage()
+    return root.type(root.props).props.children.props.children.props
+  }
+  const { tabs, activeTab, onShowTab, autoFocusContents } = page()
+  assert.equal(activeTab, "local")
+  assert.equal(autoFocusContents, true)
+  assert.deepEqual(
+    tabs.map((tab) => tab.title),
+    ["Advanced", "Active", "Local", "Global", "Graphics"],
+  )
+  const active = tabs[1]
+  assert.equal(active.renderTabAddon().props.children, 2)
+  onShowTab(active.id)
+  await settle()
+  assert.deepEqual(fixture.events, [])
+  function sections() {
+    const current = page()
+    assert.equal(current.activeTab, active.id)
+    const { content } = current.tabs[1]
+    const children = content.type(content.props).props.children
+    assert.equal(children[1].type, "add")
+    assert.equal(children[1].props.actions, undefined)
+    return children
+      .flat()
+      .filter((item) => item?.type === "div")
+      .map((item) => item.props.children)
+  }
+  const [global, local] = sections()
+  assert.equal(global[0].props.children.props.children, "Global")
+  assert.equal(local[0].props.children.props.children, "Local")
+  const { field } = renderList(api(), undefined, local[2].props)
+  assert.equal(field.indentLevel, 0)
+  assert.equal(field.label.children[0], "Video FPS")
+  assert.equal(field.label.children[1].children, "Graphics")
+  api().toggleOption("debug", false)
+  api().toggleOption("fps", true)
+  api().setOriginalLaunchOptions("--old")
+  await settle()
+  assert.equal(page().tabs[1].renderTabAddon().props.children, 1)
+  assert.equal(sections().length, 1)
+  const original = sections()[0][1].props
+  assert.equal(original.label, "Original launch options")
+  original.children.props.onChange({ target: { value: "  " } })
+  await settle()
+  assert.equal(page().tabs[1].renderTabAddon().props.children, 0)
+  assert.deepEqual(sections(), [])
+  onShowTab("local")
+  await settle()
+  assert.equal(page().activeTab, "local")
+})
 
 test("Decky highlights the active Off command while a blank selection stays uncolored", async (t) => {
   const fixture = setup(t)

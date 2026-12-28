@@ -85,7 +85,7 @@ test("stored non-string groups open as ungrouped options and save safely", async
   )
   await settle()
   assert.deepEqual(api().groups, [])
-  assert.deepEqual(api().tabCounts, { local: 0, global: 0 })
+  assert.deepEqual(api().tabCounts, { local: 0, global: 0, __active: 0 })
   settings.actions.setAppOriginalLaunchOptions("other", "--unrelated")
   await settings.flush()
   assert.equal(platform.data.launchOptions[0].group, "")

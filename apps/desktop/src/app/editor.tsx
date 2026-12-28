@@ -14,6 +14,7 @@ import {
 } from "@chakra-ui/react"
 import { useMachine } from "@zag-js/react"
 import {
+  activeViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
   backupsMachine,
@@ -63,29 +64,6 @@ import styles from "./editor.module.css"
 type Api = ReturnType<typeof connectAppLaunchOptions>
 type Row = Api["localItems"][number]
 type OptionNode = { row: Row; children: OptionNode[] }
-
-// Named groups always have nonempty IDs. Keep this desktop-only view out of
-// the core's group namespace, even when a user has a group named "Active".
-const activeViewId = ""
-function useDesktopTabs(api: Api): Api {
-  const [showActive, setShowActive] = useState(false)
-  return {
-    ...api,
-    activeTab: showActive ? activeViewId : api.activeTab,
-    tabCounts: {
-      ...api.tabCounts,
-      // The core partitions active IDs by source tab and counts Original in Local.
-      [activeViewId]: Object.values(api.tabCounts).reduce(
-        (sum, n) => sum + n,
-        0,
-      ),
-    },
-    selectTab(id) {
-      setShowActive(id === activeViewId)
-      if (id !== activeViewId) api.selectTab(id)
-    },
-  }
-}
 
 // Use the core's sorted depths. When a parent is filtered out, promote its
 // matching descendants instead of attaching them to an unrelated sibling.
@@ -177,7 +155,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     onNotify,
     loadSettings: false,
   })
-  const api = useDesktopTabs(connectAppLaunchOptions(service))
+  const api = connectAppLaunchOptions(service)
   const { activeTab, pendingConfirmation: prompt } = api
   const showCommand = activeTab !== "__advanced" && activeTab !== "__presets"
   const group = api.groups.find((name) => api.groupTabId(name) === activeTab)
@@ -236,14 +214,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const activeOnly = activeTab === activeViewId && !term
   const acrossGroups = activeOnly || !!term
   const includeRow = (row: Row) =>
-    term
-      ? matches(row.displayName) || matches(row.launchOption.name)
-      : !activeOnly || row.isActive
+    !term || matches(row.displayName) || matches(row.launchOption.name)
   const ungrouped = { local: api.localItems, global: api.globalItems }
-  const sectionGroups = acrossGroups
+  const sectionGroups = term
     ? ["", ...api.groups]
-    : group
-      ? [group]
+    : activeOnly || group
+      ? [group ?? ""]
       : null
   const originalField = (term
     ? matches("Original launch options")
@@ -397,10 +373,10 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                       {api.groupSectionOrder.map((scope) => {
                         // Each group owns its hierarchy, sort order and dropdown IDs.
                         const trees = sectionGroups.flatMap((name) => {
-                          const items = name
-                            ? api.groupedItems[name]
-                            : ungrouped
-                          const nodes = optionTree(items[scope], includeRow)
+                          const items = activeOnly
+                            ? api.activeItems(scope)
+                            : (name ? api.groupedItems[name] : ungrouped)[scope]
+                          const nodes = optionTree(items, includeRow)
                           return nodes.length ? [renderTree(nodes, name)] : []
                         })
                         const original = scope === "local" && originalField
