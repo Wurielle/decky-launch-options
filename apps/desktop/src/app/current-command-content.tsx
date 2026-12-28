@@ -1,16 +1,18 @@
 import {
+  Alert,
   Box,
   Flex,
   IconButton,
+  Portal,
   SegmentGroup,
-  Text,
   Textarea,
 } from "@chakra-ui/react"
 import { parseCommandDisplay } from "launch-options-core/utils"
-import { Check, Copy, TriangleAlert } from "lucide-react"
+import { Copy } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import styles from "./current-command-content.module.css"
 import { DesktopTooltip } from "./desktop-tooltip"
+import { desktopFont } from "./theme"
 
 const preference = "dlo.desktop.currentCommandMode"
 
@@ -26,7 +28,10 @@ function initialMode() {
 function InlineCommand({ command }: { command: string }) {
   const field = useRef<HTMLTextAreaElement>(null)
   const request = useRef(0)
-  const [feedback, setFeedback] = useState<"copied" | "failed">()
+  const [feedback, setFeedback] = useState<{
+    id: number
+    status: "success" | "error"
+  }>()
 
   useEffect(() => {
     setFeedback(undefined)
@@ -48,17 +53,17 @@ function InlineCommand({ command }: { command: string }) {
     try {
       // A textarea normalizes line endings. Copy the original preview instead.
       await navigator.clipboard.writeText(command)
-      if (id === request.current) setFeedback("copied")
+      if (id === request.current) setFeedback({ id, status: "success" })
     } catch {
       if (id !== request.current) return
-      setFeedback("failed")
+      setFeedback({ id, status: "error" })
       field.current?.focus({ preventScroll: true })
       field.current?.select()
     }
   }
 
   return (
-    <Flex position="relative" minH="0" gap="2" px="3" pt="1" pb="2">
+    <Flex minH="0" gap="2" px="3" pt="1" pb="2">
       <Textarea
         ref={field}
         aria-label="Launch command preview"
@@ -86,30 +91,34 @@ function InlineCommand({ command }: { command: string }) {
           disabled={!command}
           onClick={copy}
         >
-          {feedback === "copied" ? (
-            <Check />
-          ) : feedback === "failed" ? (
-            <TriangleAlert />
-          ) : (
-            <Copy />
-          )}
+          <Copy />
         </IconButton>
       </DesktopTooltip>
-      <Text
-        role="status"
-        position="absolute"
-        bottom="100%"
-        mb="2"
-        right="3"
-        fontSize="xs"
-        color={feedback === "failed" ? "fg.error" : "brand.solid"}
-      >
-        {feedback === "copied"
-          ? "Copied"
-          : feedback === "failed"
-            ? "Copy failed. Use Ctrl+C."
-            : null}
-      </Text>
+      {feedback && (
+        <Portal key={feedback.id}>
+          <Alert.Root
+            role={feedback.status === "success" ? "status" : "alert"}
+            status={feedback.status}
+            position="fixed"
+            top="8"
+            left="50%"
+            transform="translateX(-50%)"
+            w="max-content"
+            maxW="calc(100vw - 2rem)"
+            zIndex="toast"
+            shadow="lg"
+            fontFamily={desktopFont}
+            pointerEvents="none"
+          >
+            <Alert.Indicator />
+            <Alert.Description>
+              {feedback.status === "success"
+                ? "Copied to clipboard"
+                : "Copy failed. Use Ctrl+C."}
+            </Alert.Description>
+          </Alert.Root>
+        </Portal>
+      )}
     </Flex>
   )
 }
