@@ -24,6 +24,7 @@ import {
   List,
   RefreshCw,
   Settings,
+  Store,
   Terminal,
   X,
 } from "lucide-react"
@@ -35,17 +36,19 @@ import {
   libraryPreferences,
   type DesktopCore,
 } from "./desktop-core"
+import { StateMessage } from "./state-message"
 import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
 import { SearchField } from "./search-field"
+import { RecipeStore } from "./store/recipe-store"
 import { Management } from "./management"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
 import { artworkUrl, runApp, type InstalledGame } from "./steam"
-import type { LibraryState, Manager } from "./use-library"
+import type { LibraryState, Destination } from "./use-library"
 
 const steamLabel = "Steam"
 const dots =
@@ -122,9 +125,9 @@ function LibrarySettings({
             <Dialog.Body>
               <Stack gap="5">
                 {failed && (
-                  <Text role="alert" color="fg.error">
+                  <StateMessage role="alert" color="fg.error">
                     Unable to save preferences.
-                  </Text>
+                  </StateMessage>
                 )}
                 <DesktopSelect
                   inSettings
@@ -294,7 +297,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
     setError(undefined)
     state.refresh()
   }
-  function manage(collection: Manager) {
+  function manage(collection: Exclude<Destination, number>) {
     if (results.current) scroll.current = results.current.scrollTop
     state.select(collection)
   }
@@ -395,6 +398,18 @@ export function AppsPage({ state }: { state: LibraryState }) {
           <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
           <Button
             {...navButton}
+            disabled={locked}
+            aria-current={
+              manager === "recipeStore" || manager === "recipeStores"
+                ? "page"
+                : undefined
+            }
+            onClick={() => manage("recipeStore")}
+          >
+            <Store /> Recipe store
+          </Button>
+          <Button
+            {...navButton}
             disabled={disabled || !library}
             aria-current={manager === "launchOptions" ? "page" : undefined}
             onClick={() => manage("launchOptions")}
@@ -472,6 +487,8 @@ export function AppsPage({ state }: { state: LibraryState }) {
               _motionReduce={{ animation: "none" }}
             />
           </Center>
+        ) : manager === "recipeStore" || manager === "recipeStores" ? (
+          <RecipeStore key={manager} state={state} />
         ) : manager ? (
           <Management key={manager} state={state} collection={manager} />
         ) : game ? (
@@ -621,13 +638,15 @@ export function AppsPage({ state }: { state: LibraryState }) {
                 ))}
               </Grid>
             ) : (
-              <Center flex="1" textAlign="center" color="fg.muted">
+              <Center flex="1" color="fg.muted">
                 {libraryError ? (
                   <Button onClick={refresh}>Try again</Button>
-                ) : query.trim() ? (
-                  "No apps match this search."
                 ) : (
-                  "No installed apps found"
+                  <StateMessage>
+                    {query.trim()
+                      ? "No apps match this search."
+                      : "No installed apps found"}
+                  </StateMessage>
                 )}
               </Center>
             )}

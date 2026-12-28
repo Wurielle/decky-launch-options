@@ -10,7 +10,7 @@ import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
 import type { Notification } from "launch-options-core/adapters"
 
 export type Manager = "launchOptions" | "environmentVariableMerges"
-type Destination = number | Manager
+export type Destination = number | Manager | "recipeStore" | "recipeStores"
 export function useLibrary() {
   const [library, setLibrary] = useState<LibrarySnapshot>()
   const [showRedists, setShowRedists] = useState(false)
@@ -73,12 +73,22 @@ export function useLibrary() {
   }
   async function read(
     target: Destination,
-    snapshot: LibrarySnapshot,
+    snapshot: LibrarySnapshot | undefined,
     reload = false,
   ) {
+    const store = target === "recipeStore" || target === "recipeStores"
+    if (!snapshot && !store) return
     if (!(await leave(reload))) return
     const id = request.current
     setSelectedId(target)
+    // Public recipes remain browsable even if no settings can be edited.
+    if (
+      !snapshot ||
+      (store && (libraryError || !snapshot.activeUser || !snapshot.canWrite))
+    ) {
+      setOperation("idle")
+      return
+    }
     setOperation("read")
     const { activeUser, canWrite } = snapshot
     const writable = canWrite && !!activeUser
@@ -195,8 +205,7 @@ export function useLibrary() {
         void read(selectedId, library, true)
     },
     select: (target: Destination) => {
-      if (library && !locked && target !== selectedId)
-        void read(target, library)
+      if (!locked && target !== selectedId) void read(target, library)
     },
     back: async (after?: () => void) => {
       if (locked || !(await leave())) return

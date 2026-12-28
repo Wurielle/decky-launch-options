@@ -32,6 +32,7 @@ import {
   Play,
   Plus,
   SlidersHorizontal,
+  ListChecks,
   Terminal,
 } from "lucide-react"
 import {
@@ -47,6 +48,8 @@ import {
   useState,
 } from "react"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
+import { StateMessage } from "./state-message"
+import { AppPresets } from "./store/presets"
 import { DesktopSelect } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
@@ -152,7 +155,9 @@ export function Editor(props: EditorProps) {
           <ArrowLeft />
           Back to apps
         </Button>
-        <Text role="alert">{notice}</Text>
+        <StateMessage flex="1" role="alert">
+          {notice}
+        </StateMessage>
         <Button onClick={reload}>Reload</Button>
       </HStack>
     )
@@ -174,6 +179,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   })
   const api = useDesktopTabs(connectAppLaunchOptions(service))
   const { activeTab, pendingConfirmation: prompt } = api
+  const showCommand = activeTab !== "__advanced" && activeTab !== "__presets"
   const group = api.groups.find((name) => api.groupTabId(name) === activeTab)
   const [query, setQuery] = useState("")
   const [folderError, setFolderError] = useState<string>()
@@ -312,7 +318,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           px="inherit"
           overflowY="auto"
           className={styles.page}
-          data-command={activeTab === "__advanced" ? undefined : ""}
+          data-command={showCommand ? "" : undefined}
           onFocus={(event) => {
             if (event.target.matches(":focus-visible"))
               event.target.scrollIntoView?.({ block: "nearest" })
@@ -348,7 +354,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 </Alert.Description>
               </Alert.Root>
             )}
-            {activeTab === "__advanced" ? (
+            {activeTab === "__presets" ? (
+              <AppPresets
+                session={session}
+                disabled={disabled}
+                openStores={() => state.select("recipeStores")}
+                reset={api.resetSelection}
+              />
+            ) : activeTab === "__advanced" ? (
               <Advanced api={api} session={session} disabled={disabled} />
             ) : (
               <>
@@ -371,14 +384,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     </Box>
                   </Button>
                 </HStack>
+                {api.showInactiveAutoManageWarning && (
+                  <Alert.Root status="warning">
+                    <Alert.Description>
+                      &quot;{api.scopeLabel}&quot; is disabled for this app.
+                    </Alert.Description>
+                  </Alert.Root>
+                )}
                 <Stack gap={optionGap}>
-                  {api.showInactiveAutoManageWarning && (
-                    <Alert.Root status="warning">
-                      <Alert.Description>
-                        &quot;{api.scopeLabel}&quot; is disabled for this app.
-                      </Alert.Description>
-                    </Alert.Root>
-                  )}
                   {sectionGroups ? (
                     <Stack gap="6" flexShrink="0">
                       {api.groupSectionOrder.map((scope) => {
@@ -421,7 +434,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             )}
           </Stack>
         </Box>
-        {activeTab !== "__advanced" && (
+        {showCommand && (
           <Box
             {...card}
             ref={commandPanel}
@@ -623,9 +636,9 @@ function GroupDialog({
         }}
       />
       {error && (
-        <Text role="alert" color="fg.error">
+        <StateMessage role="alert" color="fg.error">
           {error}
-        </Text>
+        </StateMessage>
       )}
     </Modal>
   )
@@ -796,12 +809,28 @@ function AppPanel({
             />
           ))}
           {!matches.length && (
-            <Text fontSize="sm" color={muted} p="2">
+            <StateMessage fontSize="sm" color={muted} p="2">
               No matching groups
-            </Text>
+            </StateMessage>
           )}
         </Stack>
-        <Box borderTop="1px solid var(--dlo-border)" pt={panelGap}>
+        <Stack
+          borderTop="1px solid var(--dlo-border)"
+          pt={panelGap}
+          gap={panelGap}
+        >
+          <Button
+            w="full"
+            justifyContent="start"
+            variant="ghost"
+            color="fg"
+            aria-pressed={group === "__presets"}
+            _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
+            onClick={() => api.selectTab("__presets")}
+          >
+            <ListChecks color={group === "__presets" ? undefined : muted} />{" "}
+            Presets
+          </Button>
           <Button
             w="full"
             justifyContent="start"
@@ -814,7 +843,7 @@ function AppPanel({
             <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced
           </Button>
-        </Box>
+        </Stack>
       </Stack>
     </Stack>
   )
@@ -1015,7 +1044,11 @@ function OptionRowView({
                 )}
                 {on && off && " | "}
                 {off && (
-                  <span style={{ color: !isChecked ? active : undefined }}>
+                  <span
+                    style={{
+                      color: !isChecked && isActive ? active : undefined,
+                    }}
+                  >
                     OFF: {off}
                   </span>
                 )}
@@ -1191,6 +1224,21 @@ function Advanced({
             />
           </HStack>
         </li>
+        <li>
+          <HStack {...card} justify="space-between">
+            <Text fontSize="sm" fontWeight="semibold">
+              Reset launch options selection
+            </Text>
+            <Button
+              aria-label="Reset launch options selection"
+              variant="outline"
+              disabled={disabled}
+              onClick={api.resetSelection}
+            >
+              Reset
+            </Button>
+          </HStack>
+        </li>
       </ul>
       {backups && <Backups session={session} close={() => setBackups(false)} />}
     </>
@@ -1238,7 +1286,7 @@ function Backups({
           />
         )
       })}
-      {!api.backups.length && <Text>No backups</Text>}
+      {!api.backups.length && <StateMessage>No backups</StateMessage>}
       {prompt && (
         <Confirmation title={prompt.title} api={api}>
           {prompt.description}

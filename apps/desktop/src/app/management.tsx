@@ -21,6 +21,7 @@ import { managerItemKey } from "launch-options-core/shared"
 import { GitBranch, Plus, Terminal } from "lucide-react"
 import { useLayoutEffect, useRef } from "react"
 import type { Catalog } from "./desktop-core"
+import { StateMessage } from "./state-message"
 import { Confirmation, InlineOptionForm } from "./option-dialog"
 import type { LibraryState, Manager } from "./use-library"
 
@@ -225,7 +226,9 @@ export function Management({
       {state.catalog && (
         <>
           {!state.editable && (
-            <Text color="fg.muted">{state.library?.ipcStatus}</Text>
+            <StateMessage color="fg.muted">
+              {state.library?.ipcStatus}
+            </StateMessage>
           )}
           <Definitions
             session={state.catalog}

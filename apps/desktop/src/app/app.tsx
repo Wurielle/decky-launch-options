@@ -1,5 +1,6 @@
 import { Alert, Flex } from "@chakra-ui/react"
 import { useEffect } from "react"
+import { StoreProvider } from "./store/provider"
 import { AppsPage } from "./apps-page"
 import { useLibrary } from "./use-library"
 import { useWindowClose } from "./use-window-close"
@@ -54,7 +55,9 @@ export default function App() {
         </Alert.Root>
       )}
 
-      <AppsPage state={state} />
+      <StoreProvider>
+        <AppsPage state={state} />
+      </StoreProvider>
     </Flex>
   )
 }

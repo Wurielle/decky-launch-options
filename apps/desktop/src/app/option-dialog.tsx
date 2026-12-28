@@ -29,8 +29,12 @@ export function Modal({
   close,
   children,
   actions,
+  cancelLabel = "Cancel",
+  cancelDisabled,
 }: {
-  title: string
+  cancelLabel?: string
+  cancelDisabled?: boolean
+  title: ReactNode
   close: () => void
   children: ReactNode
   actions?: ReactNode
@@ -56,8 +60,12 @@ export function Modal({
             </Dialog.Body>
             {actions ? (
               <Dialog.Footer>
-                <Button variant="outline" onClick={close}>
-                  Cancel
+                <Button
+                  variant="outline"
+                  disabled={cancelDisabled}
+                  onClick={close}
+                >
+                  {cancelLabel}
                 </Button>
                 {actions}
               </Dialog.Footer>
@@ -175,16 +183,21 @@ function DropdownValueRow({
         <Text
           fontSize="xs"
           fontFamily="mono"
-          color={item.fallbackValue && item.on ? "brand.emphasis" : "fg.muted"}
+          color={
+            api.fallbackControl(item).checked && item.on
+              ? "brand.emphasis"
+              : "fg.muted"
+          }
         >
           {item.on || "None"}
         </Text>
       </Box>
-      {item.fallbackValue && <Text fontSize="sm">Default</Text>}
+      {api.fallbackControl(item).checked && <Text fontSize="sm">Default</Text>}
       <Toggle
         hiddenLabel
         label={`Set ${label} as fallback value`}
-        checked={item.fallbackValue}
+        checked={api.fallbackControl(item).checked}
+        disabled={api.fallbackControl(item).disabled}
         change={(value) => api.setFallback(item.id, value)}
       />
       {([-1, 1] as const).map((direction) => (
@@ -375,15 +388,22 @@ function OptionForm({
               <Stack gap="1">
                 <Toggle
                   label="Set as fallback value"
-                  disabled={!data.valueId || api.submitting}
-                  checked={data.fallbackValue}
+                  disabled={api.fallbackControl(data).disabled}
+                  checked={api.fallbackControl(data).checked}
                   change={(value) => api.setField("fallbackValue", value)}
                 />
-                {!close && (
+                {api.fallbackControl(data).requiresSelection ? (
                   <Text fontSize="sm" color="fg.muted">
-                    Selected by default in the dropdown when no other value is
-                    chosen
+                    This preset value requires explicit selection and cannot be
+                    a fallback.
                   </Text>
+                ) : (
+                  !close && (
+                    <Text fontSize="sm" color="fg.muted">
+                      Selected by default in the dropdown when no other value is
+                      chosen
+                    </Text>
+                  )
                 )}
               </Stack>
             </>

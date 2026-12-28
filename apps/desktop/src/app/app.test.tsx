@@ -73,6 +73,7 @@ function start(snapshot = library, native = false) {
     "plugin:window|destroy": vi.fn(),
     get_library: vi.fn().mockResolvedValue(snapshot),
     read_runner: vi.fn(),
+    read_store_json: vi.fn(),
     save_runner_settings: vi.fn(),
     save_runner_catalog: vi.fn(),
     get_live_launch_options: vi.fn().mockResolvedValue("-current"),
@@ -200,7 +201,9 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   fireEvent.change(search, { target: { value: "201" } })
   expect(cards()[0].textContent).toContain("Lighthouse")
   fireEvent.change(search, { target: { value: "missing" } })
-  expect(screen.getByText("No apps match this search.")).toBeTruthy()
+  expect(
+    getComputedStyle(screen.getByText("No apps match this search.")).textAlign,
+  ).toBe("center")
   fireEvent.click(button("All apps"))
   fireEvent.click(button("Refresh library"))
   await waitFor(() => expect(button("Refresh library").disabled).toBe(false))
@@ -585,6 +588,7 @@ test("groups both libraries above the independent definition managers", async ()
     steam,
   ])
   expect(within(optionNav).getAllByRole("button")).toEqual([
+    button("Recipe store"),
     shortcut,
     button("Env. variable merges"),
   ])
@@ -976,10 +980,13 @@ test("reports scan failures, retries and handles an empty library", async () => 
   await screen.findByText(
     /Could not refresh the library.*Cannot find the store client/,
   )
-  expect(document.activeElement).toBe(button("Refresh library"))
+  await waitFor(() =>
+    expect(document.activeElement).toBe(button("Refresh library")),
+  )
 
   fireEvent.click(button("Refresh library"))
-  await screen.findByText("No installed apps found")
+  const empty = await screen.findByText("No installed apps found")
+  expect(getComputedStyle(empty).textAlign).toBe("center")
 })
 
 test("allows browsing without issuing commands for a missing account", async () => {
@@ -1579,9 +1586,17 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   )
   expect(button("Revert").disabled).toBe(false)
   fireEvent.click(screen.getByText("Local"))
-  await screen.findByText(
+  const notice = await screen.findByText(
     '"Auto-manage launch options" is disabled for this app.',
   )
+  const toolbar = button("Add launch option").parentElement!
+  expect(getComputedStyle(toolbar.parentElement!).gap).toBe(
+    "var(--chakra-spacing-6)",
+  )
+  expect(toolbar.nextElementSibling?.contains(notice)).toBe(true)
+  const rows = toolbar.nextElementSibling!.nextElementSibling!
+  expect(rows.contains(editor())).toBe(true)
+  expect(getComputedStyle(rows).gap).toBe("var(--chakra-spacing-2)")
   change("-inactive")
   await waitForOptions("-inactive")
   fireEvent.click(button("Back to apps"))
@@ -2781,3 +2796,347 @@ test("keeps same-name dropdowns in their own groups with shared global state", a
   expect(global.getByText("ON: -high")).toBeTruthy()
   expect(global.queryByText("ON: -low")).toBeNull()
 })
+
+const sampleRecipe = {
+  id: "renderer",
+  name: "Renderer pack",
+  launchOptions: [
+    {
+      id: "renderer",
+      name: "Renderer",
+      valueId: "render",
+      valueName: "Low",
+      on: "-low",
+      fallbackValue: true,
+      source: { storeKey: "untrusted" },
+      requireExplicitSelection: true,
+    },
+    { id: "show", name: "Overlay", on: "-on", off: "-off" },
+  ],
+  environmentVariableMerges: [
+    { id: "extra", name: "TEST_CONFIG", delimiter: ":" },
+  ],
+}
+
+test("recipe store can search and refetch public recipes after the initial library read fails", async () => {
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockRejectedValue("Settings unavailable.")
+  api.read_store_json
+    .mockResolvedValueOnce({ status: 503 })
+    .mockResolvedValue({ status: 200, body: [sampleRecipe] })
+  await screen.findByText(/Could not refresh the library.*Settings unavailable/)
+  fireEvent.click(button("Recipe store"))
+  const failure = await screen.findByText(
+    "Could not download recipes (HTTP 503).",
+  )
+  expect(failure.getAttribute("role")).toBe("alert")
+  expect(getComputedStyle(failure).textAlign).toBe("center")
+  fireEvent.click(button("Refetch recipes"))
+  await screen.findByText("Renderer pack")
+  expect(button("Renderer pack").disabled).toBe(true)
+  fillCatalog("Search recipes", "no matches")
+  expect(
+    getComputedStyle(await screen.findByText("No matching recipes.")).textAlign,
+  ).toBe("center")
+  expect(api.read_store_json).toHaveBeenCalledTimes(2)
+  expect(api.read_runner).toHaveBeenCalledTimes(1)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("recipe browsing survives a settings error and imports remain guarded until reload", async () => {
+  const api = start({ ...library, games: [], usesRunner: true })
+  api.read_runner.mockResolvedValue({
+    home: "/fixture",
+    ready: true,
+    settings: null,
+  })
+  api.read_store_json.mockResolvedValue({ status: 200, body: [sampleRecipe] })
+  await screen.findByText("No installed apps found")
+  api.read_runner.mockRejectedValueOnce("Settings changed.")
+  fireEvent.click(button("Recipe store"))
+  await screen.findByText(/Settings changed/)
+  await screen.findByText("Renderer pack")
+  expect(button("Renderer pack").disabled).toBe(true)
+  fireEvent.click(button("Reload"))
+  await waitFor(() => expect(button("Renderer pack").disabled).toBe(false))
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+})
+
+test("recipe store reviews a sorted catalog, confirms skipping, retries failures and persists both lists without a game", async () => {
+  let settings = JSON.stringify({
+    profiles: {
+      "201": { state: { show: true }, originalLaunchOptions: "-keep" },
+    },
+    launchOptions: [],
+    environmentVariableMerges: [],
+  })
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockImplementation(async () => ({
+    home: "/fixture",
+    ready: true,
+    settings,
+  }))
+  api.read_store_json.mockResolvedValueOnce({ status: 403 }).mockResolvedValue({
+    status: 200,
+    body: [
+      sampleRecipe,
+      { name: "Invalid" },
+      { name: "Alpha", launchOptions: [{ name: "Other" }] },
+    ],
+  })
+  api.save_runner_catalog
+    .mockRejectedValueOnce(new Error("Fixture full"))
+    .mockImplementation(async ({ change }) => {
+      expect(change.expectedSettings).toBe(settings)
+      settings = change.settings
+    })
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Recipe store"))
+  await screen.findByText(/GitHub rate limit/)
+  fireEvent.click(button("Refetch recipes"))
+  await screen.findByText("Renderer pack")
+  expect(
+    button("Alpha").compareDocumentPosition(button("Renderer pack")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  fillCatalog("Search recipes", "NDER")
+  expect(screen.queryByText("Alpha")).toBeNull()
+  fireEvent.click(button("Renderer pack"))
+  await screen.findByText("-off")
+  expect(screen.getByText('":"')).toBeTruthy()
+  fireEvent.click(button("Add all without review"))
+  await screen.findByText("Add entire recipe?")
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  fireEvent.click(button("Add all"))
+  await screen.findByText("Fixture full")
+  expect(JSON.parse(settings).launchOptions).toEqual([])
+  fireEvent.click(button("Add to Decky Launch Options"))
+  await screen.findByText("Recipe imported")
+  const saved = JSON.parse(settings)
+  expect(saved.launchOptions).toHaveLength(2)
+  expect(
+    saved.launchOptions.find((v: { id: string }) => v.id === "renderer"),
+  ).toMatchObject({
+    source: {
+      recipeId: "renderer",
+      launchOptionId: "renderer",
+      storeKey: expect.stringContaining("Wurielle"),
+    },
+    fallbackValue: true,
+  })
+  expect(
+    saved.launchOptions.some(
+      (v: { requireExplicitSelection: boolean }) => v.requireExplicitSelection,
+    ),
+  ).toBe(false)
+  expect(saved.profiles["201"]).toMatchObject({
+    state: { show: true },
+    originalLaunchOptions: "-keep",
+  })
+  expect(saved.environmentVariableMerges).toEqual(
+    sampleRecipe.environmentVariableMerges,
+  )
+  fireEvent.click(button("Stores"))
+  fireEvent.click(button("Actions for Decky Launch Options Recipes"))
+  fireEvent.click(await screen.findByText("Delete"))
+  fireEvent.click(button("All apps"))
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Recipe store"))
+  await screen.findByText("Add recipe store")
+  expect(screen.queryByText("Decky Launch Options Recipes")).toBeNull()
+  expect(api.save_runner_catalog).toHaveBeenCalledTimes(2)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 25000)
+
+test("Presets precedes Advanced and centers standalone states at the details section gap", async () => {
+  const api = start()
+  api.read_store_json.mockResolvedValue({ status: 404 })
+  api.open_app_folder.mockRejectedValueOnce("Folder missing.")
+  await openEditor()
+  const presets = button("Presets")
+  expect(presets.nextElementSibling).toBe(button("Advanced"))
+  expect(getComputedStyle(presets.parentElement!).gap).toBe(
+    "var(--chakra-spacing-2)",
+  )
+
+  await selectGroup("Advanced")
+  fireEvent.click(button("Open app folder"))
+  const error = await screen.findByRole("alert")
+  const sectionGap = getComputedStyle(error.parentElement!).gap
+  expect(sectionGap).toBe("var(--chakra-spacing-6)")
+  fireEvent.click(button("Dismiss"))
+  await selectGroup("Presets")
+  const empty = await screen.findByText("No presets found for this app.")
+  expect(
+    empty.previousElementSibling?.contains(button("Refresh presets")),
+  ).toBe(true)
+  expect(getComputedStyle(empty.parentElement!).gap).toBe(sectionGap)
+  expect(getComputedStyle(empty).textAlign).toBe("center")
+  expect(getComputedStyle(empty).overflowWrap).toBe("anywhere")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
+  const api = start()
+  const preset = {
+    id: "render",
+    name: "Quality",
+    description: "A preset",
+    author: "Wurielle",
+    notes: ["Read first"],
+    launchOptions: [{ recipeId: "renderer", launchOptionId: "renderer" }],
+  }
+  api.read_store_json.mockImplementation(async ({ url }) => ({
+    status: 200,
+    body: url.includes("%2A")
+      ? []
+      : url.includes("api.github.com")
+        ? [{ type: "file", name: "render.json" }]
+        : url.includes("recipes.json")
+          ? [sampleRecipe]
+          : preset,
+  }))
+  const key = "dlo.desktop.steam.1234"
+  const read = () => JSON.parse(localStorage.getItem(key)!)
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      profiles: {
+        "201": { state: { show: true }, originalLaunchOptions: "-keep" },
+      },
+      launchOptions: [],
+    }),
+  )
+  await openEditor()
+  fireEvent.click(button("Presets"))
+  fireEvent.click(await screen.findByText("Use"))
+  await screen.findByText("Read first")
+  fireEvent.click(await screen.findByText("Add Renderer pack recipe"))
+  fireEvent.click(await screen.findByText("Add to Decky Launch Options"))
+  await screen.findByText("Apply preset")
+  expect(
+    read().launchOptions.map(
+      (v: { requireExplicitSelection: boolean }) => v.requireExplicitSelection,
+    ),
+  ).toEqual([true, true])
+  expect(read().profiles["100"].state).toEqual({})
+  fireEvent.click(button("Apply preset"))
+  await screen.findByLabelText("Preset selected")
+  await waitFor(() => expect(read().profiles["100"].state.renderer).toBe(true))
+  fireEvent.click(button("Advanced"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Reset launch options selection",
+    }),
+  )
+  await waitFor(() => expect(read().profiles["100"].state).toEqual({}))
+  expect(read().profiles["100"].originalLaunchOptions).toBe("-current")
+  expect(read().profiles["201"].state).toEqual({ show: true })
+  fireEvent.click(button("Presets"))
+  await screen.findByText("Use")
+  expect(screen.queryByLabelText("Preset selected")).toBeNull()
+  fireEvent.click(button("Preset actions"))
+  fireEvent.click(
+    await screen.findByText("Open recipe store", {
+      selector: '[data-part="item-text"]',
+    }),
+  )
+  await screen.findByText("Add recipe store")
+}, 25000)
+
+test("extensionless store URLs validate metadata, disambiguate branches and preserve reorder across visits", async () => {
+  const api = start()
+  const url = "https://example.test/manifest"
+  const store = {
+    name: "Decky Launch Options Recipes",
+    description: "Another store",
+    type: "github",
+    github: { repository: "example/recipes", branch: "stable" },
+  }
+  api.read_store_json.mockImplementation(async (input) =>
+    input.url === url
+      ? { status: 200, body: store }
+      : { status: 200, body: [] },
+  )
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Recipe store"))
+  fireEvent.click(await screen.findByText("Stores"))
+  fireEvent.click(button("Add recipe store"))
+  fillCatalog("Store URL", url)
+  api.read_store_json.mockResolvedValueOnce({
+    status: 200,
+    body: { name: "Invalid" },
+  })
+  fireEvent.click(button("Add store"))
+  await screen.findByText("Invalid store schema.")
+  fireEvent.click(button("Add store"))
+  const stable = await screen.findByText(
+    "Decky Launch Options Recipes (stable)",
+  )
+  expect(button("Decky Launch Options Recipes (dev)")).toBeTruthy()
+  const move = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: "Move Decky Launch Options Recipes up",
+  })[1]
+  fireEvent.click(move)
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(
+    "Move Decky Launch Options Recipes down",
+  )
+  fireEvent.click(button("All apps"))
+  await screen.findByText("Skylight")
+  expect(stable.isConnected).toBe(false)
+  fireEvent.click(button("Recipe store"))
+  expect(
+    getComputedStyle(await screen.findByText("No recipes found.")).textAlign,
+  ).toBe("center")
+  expect(
+    button("Decky Launch Options Recipes (stable)").getAttribute(
+      "aria-pressed",
+    ),
+  ).toBe("true")
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 20000)
+
+test("only explicit Off highlights a preset switch command and selection reset returns it to inactive", async () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ showCommands: true }),
+  )
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        {
+          id: "sample",
+          name: "Sample",
+          on: "-on",
+          off: "-off",
+          requireExplicitSelection: true,
+        },
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  const off = () => screen.getByText("OFF: -off").style.color
+  expect(off()).toBe("")
+  fireEvent.click(screen.getByText("Sample"))
+  await waitFor(() =>
+    expect(screen.getByText("ON: -on").style.color).toBe("var(--dlo-emphasis)"),
+  )
+  fireEvent.click(screen.getByText("Sample"))
+  await waitFor(() => expect(off()).toBe("var(--dlo-emphasis)"))
+  fireEvent.click(button("Advanced"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Reset launch options selection",
+    }),
+  )
+  fireEvent.click(screen.getByText("Local"))
+  await screen.findByText("OFF: -off")
+  await waitFor(() => expect(off()).toBe(""))
+}, 20000)
