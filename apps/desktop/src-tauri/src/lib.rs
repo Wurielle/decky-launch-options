@@ -8,6 +8,7 @@ mod runner;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod steam_ipc;
 mod steam_library;
+mod store;
 mod vdf;
 
 use steam_library::{LibrarySnapshot, SaveResult, Steam};
@@ -101,6 +102,11 @@ async fn save_launch_options(
     .await
 }
 
+#[tauri::command]
+async fn read_store_json(url: String) -> Result<store::Response, String> {
+    store::read(&url).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -113,6 +119,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_library,
+            read_store_json,
             run_app,
             open_app_folder,
             get_live_launch_options,

@@ -21,6 +21,8 @@ mod steam_ipc;
 #[allow(dead_code)]
 #[path = "../src-tauri/src/steam_library.rs"]
 mod steam_library;
+#[path = "../src-tauri/src/store.rs"]
+mod store;
 #[path = "../src-tauri/src/vdf.rs"]
 mod vdf;
 
@@ -76,6 +78,9 @@ mod platform {
 )]
 enum Request {
     GetLibrary,
+    ReadStoreJson {
+        url: String,
+    },
     Artwork {
         app_id: u32,
     },
@@ -112,7 +117,7 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
     use Request::*;
     let steam = Steam::discover()?;
     Ok(match request {
-        Artwork { .. } => return Err("Invalid request".into()),
+        Artwork { .. } | ReadStoreJson { .. } => return Err("Invalid request".into()),
         GetLibrary => {
             let mut snapshot = steam.snapshot()?;
             cache.set_root(&snapshot.steam_path);
@@ -187,6 +192,9 @@ fn main() -> io::Result<()> {
         let request =
             serde_json::from_str(&line?).map_err(|_| "Unsupported browser request".to_owned());
         let reply = match request {
+            Ok(Request::ReadStoreJson { url }) => {
+                serde_json::to_vec(&tauri::async_runtime::block_on(store::read(&url)))?
+            }
             Ok(Request::Artwork { app_id }) => cache.response(&format!("/{app_id}")).into_body(),
             other => serde_json::to_vec(&other.and_then(|req| dispatch(&cache, req)))?,
         };

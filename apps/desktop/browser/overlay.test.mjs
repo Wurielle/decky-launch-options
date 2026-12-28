@@ -134,3 +134,42 @@ test("the preview accepts catalog changes without an installed game or a native 
     ready: false,
   })
 })
+
+test("Store downloads send only the read command and URL to the native reader", async () => {
+  const request = {
+    command: "read_store_json",
+    url: "https://example.test/store.json",
+  }
+  const invoke = preview(async (input) => {
+    expect(input).toEqual(request)
+    return { status: 404 }
+  })
+  expect(
+    await invoke({
+      ...request,
+      headers: { cookie: "ignored" },
+      method: "POST",
+    }),
+  ).toEqual({ status: 404 })
+})
+
+test("extensionless Store metadata retains native validation in preview", async () => {
+  const request = {
+    command: "read_store_json",
+    url: "https://example.test/manifest",
+  }
+  const store = {
+    name: "Store",
+    description: "",
+    type: "github",
+    github: { branch: "main", repository: "a/b" },
+  }
+  let valid = true
+  const invoke = preview(async (input) => {
+    expect(input).toEqual(request)
+    return valid ? { status: 200, body: store } : { status: 200 }
+  })
+  expect(await invoke(request)).toEqual({ status: 200, body: store })
+  valid = false
+  expect(await invoke(request)).toEqual({ status: 200 })
+})

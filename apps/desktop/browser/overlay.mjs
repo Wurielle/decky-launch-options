@@ -109,6 +109,8 @@ export function preview(read) {
         : "No active account. Preview is read-only."
       return library
     }
+    if (command === "read_store_json")
+      return read({ command, url: request.url })
     if (command === "read_runner" && runner) return settings()
 
     if (command === "save_runner_catalog" && runner) {

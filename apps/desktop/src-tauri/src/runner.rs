@@ -19,6 +19,12 @@ if [[ -x /usr/bin/python3 && -f "$HOME/.dlo/desktop/run.py" ]]; then
 fi
 exec "$@"
 "#;
+// Only this desktop bundle predates preset opt-in. Never replace custom code.
+const LEGACY_DESKTOP: [u8; 32] = [
+    0xa4, 0x35, 0x8f, 0xa8, 0x58, 0xc5, 0x2a, 0x6d, 0x64, 0x54, 0xd2, 0x2e, 0xbf, 0x6a, 0xa5, 0x2b,
+    0x59, 0xe7, 0x3c, 0x73, 0x8f, 0xa, 0xaf, 0x14, 0x3f, 0xd8, 0xc2, 0x11, 0x60, 0x25, 0x5b, 0x47,
+];
+const OLD_DECKY: &str = "Update the Decky launch options runner before importing or using these preset commands. The installed version may run them without explicit selection.";
 const STALE: &str = "~/.dlo/settings.json changed. Refresh before editing.";
 const CONFLICT: &str = "Existing ~/.dlo launcher is unrecognized or incomplete. Repair it before managing launch options. No launcher was replaced.";
 const FLATPAK: &str = "com.valvesoftware.Steam";
@@ -123,6 +129,45 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
+// Compare only commands that could execute implicitly on an older runner.
+// A later dropdown sibling cannot run if an ordinary default takes precedence.
+fn implicit_commands<'a>(
+    settings: &'a serde_json::Value,
+) -> std::collections::BTreeMap<&'a str, &'a str> {
+    let mut defaults = std::collections::HashMap::new();
+    let mut commands = std::collections::BTreeMap::new();
+    let mut record = |option: &'a serde_json::Value, field: &str| {
+        if option["requireExplicitSelection"] == true
+            && option["enableGlobally"] != true
+            && let (Some(id), Some(command)) = (option["id"].as_str(), option[field].as_str())
+            && !command.trim().is_empty()
+        {
+            commands.insert(id, command);
+        }
+    };
+    for option in settings["launchOptions"].as_array().into_iter().flatten() {
+        let Some(group) = option["valueId"].as_str().filter(|s| !s.is_empty()) else {
+            record(option, "off");
+            continue;
+        };
+        let rank = if option["enableGlobally"] == true {
+            2
+        } else if option["fallbackValue"] == true {
+            1
+        } else {
+            0
+        };
+        let entry = defaults.entry(group).or_insert((rank, option));
+        if rank > entry.0 {
+            *entry = (rank, option);
+        }
+    }
+    for (_, option) in defaults.values() {
+        record(option, "on");
+    }
+    commands
+}
+
 impl Library {
     pub fn current() -> Result<Self, String> {
         let home = std::env::home_dir()
@@ -175,8 +220,10 @@ impl Library {
 
     pub fn before_apply(&self, expected: Option<&str>, value: &str) -> Result<(), String> {
         self.check(expected)?;
-        if value == "~/.dlo/run %command%" && (expected.is_none() || !self.installed()) {
-            return Err(CONFLICT.into());
+        if value == "~/.dlo/run %command%" {
+            let raw = expected.filter(|_| self.installed()).ok_or(CONFLICT)?;
+            let settings = serde_json::from_str(raw).map_err(|_| "Invalid settings")?;
+            self.ensure_opt_in(&settings, None, true)?;
         }
         Ok(())
     }
@@ -284,12 +331,71 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
         let decky = self.decky()?;
         self.runtime(steam, state, decky.as_deref())?;
         if decky.is_none() {
-            let dir = self.0.join("desktop");
-            directory(&dir)?;
-            install(&dir.join("shared.py"), SHARED, 0o600)?;
-            install(&dir.join("run.py"), PYTHON, 0o600)?;
-            install(&self.0.join("run"), SHIM.as_bytes(), 0o700)?;
-            File::open(&dir).and_then(|f| f.sync_all()).map_err(error)?;
+            self.install_desktop()?;
+        }
+        Ok(())
+    }
+
+    fn install_desktop(&self) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        let dir = self.0.join("desktop");
+        directory(&dir)?;
+        install(&dir.join("shared.py"), SHARED, 0o600)?;
+        let script = dir.join("run.py");
+        if exists(&self.0.join("run"), false)?
+            && exists(&script, false)?
+            && Sha256::digest(fs::read(&script).map_err(error)?).as_slice() == LEGACY_DESKTOP
+        {
+            file(&script, PYTHON, 0o600)?
+                .persist(&script)
+                .map_err(|e| error(e.error))?;
+        } else {
+            install(&script, PYTHON, 0o600)?;
+        }
+        install(&self.0.join("run"), SHIM.as_bytes(), 0o700)?;
+        File::open(&dir).and_then(|f| f.sync_all()).map_err(error)
+    }
+
+    fn ensure_opt_in(
+        &self,
+        next: &serde_json::Value,
+        expected: Option<&str>,
+        managed: bool,
+    ) -> Result<(), String> {
+        let commands = implicit_commands(next);
+        if commands.is_empty() || !exists(&self.0.join("run"), false)? {
+            return Ok(());
+        }
+        if !managed && let Some(previous) = expected.and_then(|raw| serde_json::from_str(raw).ok())
+        {
+            let old = implicit_commands(&previous);
+            if commands
+                .iter()
+                .all(|(id, value)| old.get(id) == Some(value))
+            {
+                return Ok(());
+            }
+        }
+        match self.decky()? {
+            Some(path) => {
+                // Inspect the installed plugin without invoking it. Both the
+                // implicit dropdown and the untouched Off path need the guard.
+                let script = fs::read_to_string(path).map_err(error)?;
+                if script
+                    .lines()
+                    .filter(|line| {
+                        !line.trim_start().starts_with('#')
+                            && (line.contains("\"requireExplicitSelection\"")
+                                || line.contains("'requireExplicitSelection'"))
+                    })
+                    .count()
+                    < 2
+                {
+                    return Err(OLD_DECKY.into());
+                }
+            }
+            None if !managed => self.install_desktop()?,
+            None => {} // prepare performs normal runtime checks and installation.
         }
         Ok(())
     }
@@ -298,6 +404,7 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
         self.write_settings(
             change.expected_settings.as_deref(),
             &change.settings,
+            change.managed,
             || {
                 if change.managed {
                     self.prepare(steam, state)?;
@@ -319,6 +426,7 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
         self.write_settings(
             change.expected_settings.as_deref(),
             &change.settings,
+            false,
             || Ok(()),
         )
     }
@@ -327,6 +435,7 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
         &self,
         expected: Option<&str>,
         settings: &str,
+        managed: bool,
         prepare: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let next: serde_json::Value =
@@ -340,6 +449,7 @@ if len(sys.argv)>3 and (not shutil.which('python') or not all(os.access(f,os.R_O
         dir.try_lock()
             .map_err(|_| "Another desktop settings save is in progress.")?;
         self.check(expected)?;
+        self.ensure_opt_in(&next, expected, managed)?;
         prepare()?;
         let path = self.0.join("settings.json");
         let mode = if expected.is_some() {
@@ -538,6 +648,73 @@ mod tests {
             .save(&change(), home.path(), &State::Closed)
             .unwrap();
         assert_eq!(run.metadata().unwrap().ino(), ino);
+        assert!(!library.0.join("desktop").exists());
+    }
+
+    #[test]
+    fn legacy_defaults_only_require_a_guard_for_implicit_preset_commands() {
+        let mut settings = serde_json::json!({"launchOptions":[
+            {"id":"a","valueId":"v","on":"-unsafe","requireExplicitSelection":true},
+            {"id":"b","valueId":"v","on":"-ordinary","fallbackValue":true},
+            {"id":"c","off":"-ordinary"},
+            {"id":"d","on":"-explicit","requireExplicitSelection":true}
+        ]});
+        assert!(implicit_commands(&settings).is_empty());
+        settings["launchOptions"][1]["fallbackValue"] = false.into();
+        assert_eq!(implicit_commands(&settings).get("a"), Some(&"-unsafe"));
+    }
+
+    #[test]
+    fn only_dangerous_preset_commands_require_compatible_launchers() {
+        let home = tempdir().unwrap();
+        let library = Library(home.path().join(".dlo"));
+        let mut next = change();
+        next.settings=r#"{"profiles":{},"launchOptions":[{"id":"opt","off":"-unsafe","requireExplicitSelection":true}]}"#.into();
+        let catalog = CatalogChange {
+            active_user: 42,
+            expected_settings: None,
+            settings: next.settings.clone(),
+        };
+        library.save_catalog(&catalog).unwrap();
+        assert!(!library.0.join("run").exists());
+        let script = home.path().join("run.py");
+        fs::write(&script, "# legacy").unwrap();
+        fs::write(home.path().join("shared.py"), SHARED).unwrap();
+        let path = script.display();
+        let shim = format!(
+            "#!/bin/bash\nif command -v python &> /dev/null && [ -f \"{path}\" ]; then\n    exec python \"{path}\" \"$@\"\nelse\n    exec \"$@\"\nfi\n"
+        );
+        let run = library.0.join("run");
+        install(&run, shim.as_bytes(), 0o700).unwrap();
+        next.expected_settings = Some(next.settings.clone());
+        assert_eq!(
+            library
+                .save(&next, home.path(), &State::Closed)
+                .unwrap_err(),
+            OLD_DECKY
+        );
+        assert_eq!(
+            library
+                .before_apply(next.expected_settings.as_deref(), "~/.dlo/run %command%")
+                .unwrap_err(),
+            OLD_DECKY
+        );
+        next.settings=r#"{"profiles":{},"launchOptions":[{"id":"choice","valueId":"v","on":"-unsafe","requireExplicitSelection":true}]}"#.into();
+        assert_eq!(
+            library
+                .save(&next, home.path(), &State::Closed)
+                .unwrap_err(),
+            OLD_DECKY
+        );
+        assert_eq!(library.settings().unwrap(), next.expected_settings);
+        next.settings=r#"{"profiles":{},"launchOptions":[{"id":"toggle","on":"-safe","requireExplicitSelection":true}]}"#.into();
+        library.save(&next, home.path(), &State::Closed).unwrap();
+        assert_eq!(fs::read_to_string(&script).unwrap(), "# legacy");
+        fs::write(&script, PYTHON).unwrap();
+        next.expected_settings = Some(next.settings);
+        next.settings = catalog.settings;
+        library.save(&next, home.path(), &State::Closed).unwrap();
+        assert_eq!(fs::read_to_string(run).unwrap(), shim);
         assert!(!library.0.join("desktop").exists());
     }
 
