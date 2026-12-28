@@ -269,7 +269,7 @@ export function AppPresets({
                   {error}
                 </StateMessage>
               ))}
-              <Stack gap="6">
+              <Stack gap="3">
                 {[
                   { label: "Game presets", items: game },
                   { label: "Global presets", items: global },
