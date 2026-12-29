@@ -30,8 +30,7 @@ fn live_linux_read() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
+fn linux_fixture() -> (tempfile::TempDir, Steam<impl Fn() -> Result<State, String>>) {
     use crate::linux_ipc::Session;
     use std::{os::unix::fs::symlink, process::Command};
 
@@ -56,8 +55,16 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
 
     let steam = Steam {
         root: root.clone(),
-        inspect: || Ok(State::Linux(Session::detect(&process, &root).unwrap())),
+        inspect: move || Ok(State::Linux(Session::detect(&process, &root).unwrap())),
     };
+    (_dir, steam)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
+    let (_dir, steam) = linux_fixture();
+    let root = &steam.root;
     let snapshot = steam.snapshot().unwrap();
     assert!(
         snapshot.ipc_connected && snapshot.can_write,
@@ -100,7 +107,7 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
             .unwrap_err()
             .contains("different")
     );
-    fs::remove_file(lib).unwrap();
+    fs::remove_file(root.join("linux64/steamclient.so")).unwrap();
     let snapshot = steam.snapshot().unwrap();
     assert!(!snapshot.can_write && !snapshot.ipc_connected);
     assert_eq!(snapshot.games[0].launch_options, "old");
@@ -862,4 +869,109 @@ fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
         fs::read(path).unwrap(),
         binary_shortcuts(&steam.root, Some(original))
     );
+}
+
+// The regular account IPC uses linux/mock.c. App details come from a second,
+// process-local synthetic server. Its live value intentionally differs from disk.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn live_shortcuts_use_the_authenticated_client() {
+    let (_dir, steam) = linux_fixture();
+    use crate::shortcuts::live::tests::serve;
+    use serde_json::json;
+    let path = steam.root.join(SHORTCUTS);
+    let bytes = binary_shortcuts(&steam.root, Some("-disk"));
+    fs::write(&path, &bytes).unwrap();
+    let (snap, args) = serve(json!([{"value":"-live"},{"error":"identity"}]), || {
+        steam.snapshot().unwrap()
+    });
+    assert_eq!(args["account"], "76561197960265770");
+    assert_eq!(args["entries"][0]["id"], ID);
+    assert_eq!(args["entries"][0]["exe"], "\"app name\"");
+    assert!(args["change"].is_null());
+    let game = snap.games.iter().find(|g| g.app_id == ID).unwrap();
+    assert!(game.read_only_reason.is_none());
+    assert_eq!(game.launch_options, "-live");
+    assert_eq!(
+        snap.games
+            .iter()
+            .find(|g| g.app_id == 0xff000000)
+            .unwrap()
+            .read_only_reason
+            .as_deref(),
+        Some(shortcuts::CHANGED)
+    );
+    let token = game.shortcut_id.as_deref();
+    let (unavailable, _) = serve(json!([]), || steam.snapshot().unwrap());
+    let readonly = unavailable.games.iter().find(|g| g.app_id == ID).unwrap();
+    let plain = readonly.shortcut_id.as_deref();
+    assert_eq!(readonly.read_only_reason.as_deref(), Some(shortcuts::LIVE));
+    assert_eq!(steam.target_options(ID, 42, plain).unwrap(), "-disk");
+    assert!(steam.save_target(ID, 42, "new", "-disk", plain).is_err());
+    let (read, _) = serve(json!([{"value":"-live"}]), || {
+        steam.target_options(ID, 42, token).unwrap()
+    });
+    assert_eq!(read, "-live");
+    assert!(steam.save_target(ID, 43, "new", "-live", token).is_err());
+    let library = crate::runner::Library(steam.root.join("live-settings"));
+    let change = crate::runner::Change {
+        app_id: ID,
+        active_user: 42,
+        shortcut_id: game.shortcut_id.clone(),
+        expected_value: "-live".into(),
+        expected_settings: None,
+        settings: json!({"launchOptions":[],"profiles":{ID.to_string():{"originalLaunchOptions":"-live"}}})
+            .to_string(),
+        managed: false,
+        originals: vec!["-live".into()],
+    };
+    let (stale, _) = serve(json!([{"error":"stale"}]), || {
+        steam.save_runner_settings(&library, &change)
+    });
+    assert_eq!(stale.unwrap_err(), STALE);
+    assert!(!library.0.exists());
+    let (saved, check) = serve(json!([{"value":"-live"}]), || {
+        steam.save_runner_settings(&library, &change)
+    });
+    saved.unwrap();
+    assert_eq!(check["change"], json!({"expected":"-live","value":"-live"}));
+    assert_eq!(
+        library
+            .history(ID, crate::runner::History::List)
+            .unwrap()
+            .len(),
+        1
+    );
+    serve(json!([{"value":"-live"}]), || {
+        steam.validate_history(ID, 42, token, true).unwrap()
+    });
+    for (response, error) in [
+        (json!({"error":"stale"}), STALE),
+        (json!({"error":"identity"}), shortcuts::CHANGED),
+        (json!({"error":"account"}), CHANGED),
+        (json!({"error":"unconfirmed"}), "did not confirm"),
+        (json!({"value":"-other"}), "did not confirm"),
+    ] {
+        let (result, _) = serve(json!([response]), || {
+            steam.save_target(ID, 42, "-next", "-live", token)
+        });
+        assert!(result.unwrap_err().contains(error));
+    }
+    for value in ["~/.dlo/run %command%", "", "\" ' ) ; $() \n日本語"] {
+        let (result, args) = serve(json!([{"value":value}]), || {
+            steam.save_target(ID, 42, value, "-live", token).unwrap()
+        });
+        assert_eq!(result.saved_value, value);
+        assert!(result.message.contains("in the store client"));
+        assert_eq!(args["change"], json!({"expected":"-live","value":value}));
+        assert_eq!(args["entries"].as_array().unwrap().len(), 1);
+    }
+    let closed = Steam {
+        root: steam.root.clone(),
+        inspect: || Ok(State::Closed),
+    };
+    assert!(closed.save_target(ID, 42, "-new", "-disk", token).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!path.with_extension("vdf.bak").exists());
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
 }

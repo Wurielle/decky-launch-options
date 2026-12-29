@@ -109,9 +109,10 @@ export function useLibrary() {
     try {
       let current = ""
       if (typeof target === "number")
-        current = activeUser
-          ? await readOptions(target, activeUser, app?.shortcutId)
-          : app!.launchOptions
+        current =
+          activeUser && (!app?.shortcutId || canWrite)
+            ? await readOptions(target, activeUser, app?.shortcutId)
+            : app!.launchOptions
       if (id !== request.current) return
       const runner = snapshot.usesRunner ? await readRunner() : undefined
       if (id !== request.current) return

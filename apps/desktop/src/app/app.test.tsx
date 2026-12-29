@@ -3315,9 +3315,9 @@ test("filters shortcuts, applies the literal runner once and reopens the saved e
   expect(api.save_launch_options).toHaveBeenCalledOnce()
 }, 15000)
 
-test("keeps live shortcuts read-only and the ordinary library usable", async () => {
+test("keeps unavailable shortcuts read-only and the ordinary library usable", async () => {
   const readOnlyReason =
-    "Exit the store client fully and refresh to edit shortcuts."
+    "Live shortcut editing is unavailable. Exit the store client fully and refresh to edit shortcuts."
   const api = start({
     ...library,
     games: [game, { ...shortcut, readOnlyReason }],
@@ -3331,6 +3331,19 @@ test("keeps live shortcuts read-only and the ordinary library usable", async () 
   fireEvent.click(button("Back to apps"))
   await openEditor()
   expect(editor().readOnly).toBe(false)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("uses a read-only shortcut snapshot when no account can be verified", async () => {
+  const api = start({ ...library, canWrite: false, games: [shortcut] })
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(shortcut.launchOptions)
+  expect(editor().readOnly).toBe(true)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 

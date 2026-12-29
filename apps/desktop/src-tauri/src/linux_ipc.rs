@@ -76,6 +76,10 @@ impl Session {
         (pid.trim().parse::<u32>().ok()? == client_pid).then_some(session)
     }
 
+    pub fn host_pid(&self) -> u32 {
+        self.host_pid
+    }
+
     pub fn flatpak_pid(&self) -> Option<u32> {
         self.flatpak.then_some(self.host_pid)
     }

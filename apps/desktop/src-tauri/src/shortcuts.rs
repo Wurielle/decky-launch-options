@@ -8,10 +8,13 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+#[path = "shortcuts/live.rs"]
+pub mod live;
+
 const INVALID: &str =
     "Malformed or ambiguous shortcuts.vdf. Check the shortcuts and refresh the library.";
-const CHANGED: &str = "The shortcut changed. Refresh the library and try again.";
-pub const LIVE: &str = "Exit the store client fully and refresh to edit shortcuts.";
+pub const CHANGED: &str = "The shortcut changed. Refresh the library and try again.";
+pub const LIVE: &str = "Live shortcut editing is unavailable. Exit the store client fully and refresh to edit shortcuts.";
 
 pub struct File {
     path: PathBuf,

@@ -141,9 +141,9 @@ fn games(root: &Path) -> Result<Vec<InstalledGame>, String> {
     Ok(installed.into_values().collect())
 }
 
-const CHANGED: &str = "The active account changed. Refresh the library and try again.";
+pub(crate) const CHANGED: &str = "The active account changed. Refresh the library and try again.";
 const EXIT_STEAM: &str = "Exit the store client fully and refresh to enable saving.";
-const STALE: &str = "Launch options changed. Refresh before saving.";
+pub(crate) const STALE: &str = "Launch options changed. Refresh before saving.";
 
 pub struct Steam<F = fn() -> Result<State, String>> {
     root: PathBuf,
@@ -175,24 +175,44 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         if let Err(message) = self.populate(&mut snapshot) {
             snapshot.ipc_status = format!("Read only. {message}");
         }
-        // The native IPC adapter only addresses the ordinary app config.
-        // Never send shortcut IDs to it, including on a connected snapshot.
+        // Use the file for discovery. A live editor additionally requires
+        // a matching shortcut from this client's own app details API.
         let user = snapshot.active_user;
         if user != 0 {
             match shortcuts::File::read(&self.root, user) {
                 Ok(Some(file)) => {
-                    let reason = if snapshot.ipc_connected
-                        || !matches!((self.inspect)(), Ok(State::Closed))
-                    {
-                        Some(shortcuts::LIVE.to_owned())
-                    } else {
+                    let offline =
+                        !snapshot.ipc_connected && matches!((self.inspect)(), Ok(State::Closed));
+                    let reason = if offline {
                         file.check_writable().err()
+                    } else {
+                        Some(shortcuts::LIVE.to_owned())
                     };
-                    for entry in file.entries {
+                    let mut live = if snapshot.ipc_connected && !file.entries.is_empty() {
+                        self.live_shortcuts(user).ok().map(|(pid, mut client)| {
+                            (pid, client.details(&file.entries, None).into_iter())
+                        })
+                    } else {
+                        None
+                    };
+                    for mut entry in file.entries {
+                        let mut id = entry.identity(&self.root, user);
+                        let mut read_only_reason = reason.clone();
+                        if let Some((pid, values)) = &mut live {
+                            match values.next() {
+                                Some(Ok(value)) => {
+                                    entry.options = value;
+                                    id = format!("live:{pid}:{id}");
+                                    read_only_reason = None;
+                                }
+                                Some(Err(error)) => read_only_reason = Some(error),
+                                None => {}
+                            }
+                        }
                         snapshot.games.push(InstalledGame {
                             app_id: entry.app_id,
-                            shortcut_id: Some(entry.identity(&self.root, user)),
-                            read_only_reason: reason.clone(),
+                            shortcut_id: Some(id),
+                            read_only_reason,
                             name: entry.name,
                             last_played: entry.last_played,
                             launch_options: entry.options,
@@ -351,13 +371,72 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         Ok(file)
     }
 
+    fn live_shortcuts(&self, user: u32) -> Result<(u32, shortcuts::live::Client), String> {
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        {
+            let pid = match (self.inspect)()? {
+                #[cfg(target_os = "linux")]
+                State::Linux(session) => {
+                    session.read(&self.root, &[], Some(user))?;
+                    session.host_pid()
+                }
+                #[cfg(windows)]
+                State::Live { pid, user: active } if active == user => {
+                    with_steam_ipc(pid, user, |_| Ok(()))?;
+                    pid
+                }
+                _ => return Err(shortcuts::LIVE.into()),
+            };
+            let client =
+                shortcuts::live::Client::connect(&self.root, pid, user).ok_or(shortcuts::LIVE)?;
+            Ok((pid, client))
+        }
+        #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+        {
+            let _ = user;
+            Err(shortcuts::LIVE.into())
+        }
+    }
+
+    // A live edit must never downgrade to a file edit when the session
+    // disappears. Plain offline tokens likewise cannot initiate live writes.
+    fn shortcut_value(
+        &self,
+        app: u32,
+        user: u32,
+        id: &str,
+        change: Option<(&str, &str)>,
+        write: bool,
+    ) -> Result<String, String> {
+        if let Some(token) = id.strip_prefix("live:") {
+            let (pid, mut client) = self.live_shortcuts(user)?;
+            let identity = token
+                .strip_prefix(&format!("{pid}:"))
+                .ok_or(shortcuts::CHANGED)?;
+            let file = shortcuts::File::read(&self.root, user)?.ok_or(shortcuts::CHANGED)?;
+            let entry = file.find(&self.root, user, app, identity)?;
+            return client
+                .details(std::slice::from_ref(entry), change)
+                .pop()
+                .ok_or(shortcuts::LIVE)?;
+        }
+        let file = self.shortcuts(user, write)?;
+        let entry = file.find(&self.root, user, app, id)?;
+        if let Some((expected, value)) = change {
+            if entry.options != expected {
+                return Err(STALE.into());
+            }
+            if value != expected {
+                file.save(entry, value, || self.shortcut_account(user, true))?;
+            }
+            return Ok(value.to_owned());
+        }
+        Ok(entry.options.clone())
+    }
+
     pub fn target_options(&self, app: u32, user: u32, id: Option<&str>) -> Result<String, String> {
         match id {
-            Some(id) => Ok(self
-                .shortcuts(user, false)?
-                .find(&self.root, user, app, id)?
-                .options
-                .clone()),
+            Some(id) => self.shortcut_value(app, user, id, None, false),
             None => self.options(app, user),
         }
     }
@@ -371,17 +450,28 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         write: bool,
     ) -> Result<(), String> {
         if let Some(id) = id {
-            self.shortcuts(user, write)?
-                .find(&self.root, user, app, id)?;
+            self.shortcut_value(app, user, id, None, write)?;
         } else {
             self.options(app, user)?;
         }
         Ok(())
     }
 
+    fn shortcut_file_id<'a>(&self, app: u32, user: u32, id: &'a str) -> Result<&'a str, String> {
+        if id.starts_with("live:") {
+            self.target_options(app, user, Some(id))?;
+            return id
+                .rsplit_once(':')
+                .map(|(_, token)| token)
+                .ok_or_else(|| shortcuts::CHANGED.into());
+        }
+        Ok(id)
+    }
+
     pub fn launch_id(&self, app: u32, user: Option<u32>, id: Option<&str>) -> Result<u64, String> {
         if let Some(id) = id {
             let user = user.ok_or(CHANGED)?;
+            let id = self.shortcut_file_id(app, user, id)?;
             self.shortcuts(user, false)?
                 .find(&self.root, user, app, id)?;
             // Steam shortcut GameID: mod ID in the high word, type 2 in bits 24..31.
@@ -400,6 +490,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
     ) -> Result<PathBuf, String> {
         if let Some(id) = id {
             let user = user.ok_or(CHANGED)?;
+            let id = self.shortcut_file_id(app, user, id)?;
             self.shortcuts(user, false)?
                 .find(&self.root, user, app, id)?
                 .folder()
@@ -498,15 +589,13 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             return Err("Launch options contain a NUL character.".into());
         }
         let (saved_value, target) = if let Some(id) = shortcut_id {
-            let file = self.shortcuts(user, true)?;
-            let entry = file.find(&self.root, user, app, id)?;
-            if entry.options != expected {
-                return Err(STALE.into());
-            }
-            if value != expected {
-                file.save(entry, value, || self.shortcut_account(user, true))?;
-            }
-            (value.to_owned(), "for the next client session")
+            let saved = self.shortcut_value(app, user, id, Some((expected, value)), true)?;
+            let target = if id.starts_with("live:") {
+                "in the store client"
+            } else {
+                "for the next client session"
+            };
+            (saved, target)
         } else {
             self.validate_app(app)?;
             match (self.inspect)()? {
