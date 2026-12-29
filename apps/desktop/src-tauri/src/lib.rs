@@ -12,6 +12,7 @@ mod steam_ipc;
 mod steam_library;
 mod store;
 mod vdf;
+mod window_state;
 
 use steam_library::{LibrarySnapshot, SaveResult, Steam};
 use tauri::Manager;
@@ -137,7 +138,15 @@ async fn read_store_json(url: String) -> Result<store::Response, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    {
+        // Match the bundle's Exec, Icon and StartupWMClass even under cargo tauri dev.
+        gtk::glib::set_prgname(Some(env!("CARGO_PKG_NAME")));
+        gtk::glib::set_application_name(&context.package_info().name);
+    }
     tauri::Builder::default()
+        .setup(window_state::setup)
         .manage(artwork::Cache::default())
         .manage(desktop_files::LogSelection::default())
         .register_asynchronous_uri_scheme_protocol("artwork", |ctx, request, responder| {
@@ -166,6 +175,6 @@ pub fn run() {
             runner_history,
             save_launch_options
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "Launch Options",
         "width": 1280,
         "height": 720,
@@ -27,10 +28,10 @@
     "active": true,
     "targets": "all",
     "icon": [
-      "icons/icon.png",
+      "icons/128x128.png",
       "icons/32x32.png",
       "icons/64x64.png",
-      "icons/128x128.png",
+      "icons/icon.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
