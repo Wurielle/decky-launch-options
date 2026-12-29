@@ -51,7 +51,8 @@ import {
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
 import { ErrorBanner, StateMessage } from "./state-message"
 import { AppPresets } from "./store/presets"
-import { DesktopSelect } from "./desktop-select"
+import { quickSelectChoices } from "launch-options-core/machines/launch-option-editor"
+import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { SearchField } from "./search-field"
@@ -467,7 +468,6 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       {rename && (
         <GroupDialog
           group={rename}
-          beforeWindowClose={state.beforeWindowClose}
           settings={settings}
           api={api}
           disabled={disabled}
@@ -480,7 +480,9 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           action={prompt.type === "deleteOption" ? "Confirm" : "Delete"}
           title={
             prompt.type === "deleteOption"
-              ? "Remove launch option"
+              ? prompt.valueId
+                ? "Remove launch options"
+                : "Remove launch option"
               : prompt.type === "deleteGroup"
                 ? "Delete group"
                 : "Delete original launch options backups"
@@ -494,8 +496,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               '"?'
             : prompt.type === "deleteOption"
               ? prompt.valueId
-                ? "Remove all " + prompt.ids.length + " values?"
-                : 'Remove "' + (prompt.name || "Unnamed") + '"?'
+                ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
+                : `Do you want to remove the "${prompt.name || "Unnamed"}" launch option?`
               : "Delete all original launch options backups for this app?"}
         </Confirmation>
       )}
@@ -505,24 +507,21 @@ function Details(props: EditorProps & { session: DesktopCore }) {
 
 function GroupDialog({
   group,
-  beforeWindowClose,
   settings,
   api,
   disabled,
   close,
 }: {
   group: string
-  beforeWindowClose: LibraryState["beforeWindowClose"]
   settings: DesktopCore["settings"]
   api: Api
   disabled: boolean
   close: () => void
 }) {
   const [value, setValue] = useState(group)
-  const [review, setReview] = useState(false)
+  const [review, setReview] = useState<"rename" | "merge" | "ungroup">()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
-  const errorId = useId()
   const [targets] = useState(() =>
     settings.store.state.launchOptions.filter(
       (option) => option.group === group,
@@ -544,30 +543,24 @@ function GroupDialog({
     }
   }, [])
 
-  // Each partial name would move the entire group. Commit the final name
-  // once on dismissal, with explicit review only for a merge or ungroup.
-  async function apply() {
-    if (saving) return false
-    if (value === group) {
+  async function save() {
+    if (saving || !review) return
+    if (next === group) {
       close()
-      return true
-    }
-    if (disabled) {
-      setReview(false)
-      setError(
-        "Cannot rename the group right now. Retry or restore the original name.",
-      )
-      return false
-    }
-    if (!review && (!next || api.groups.includes(next))) {
-      setReview(true)
-      return false
+      return
     }
     setSaving(true)
     try {
+      if (disabled)
+        throw new Error(
+          "Cannot rename the group right now. Retry or restore the original name.",
+        )
       await settings.update((draft) => {
-        // A queued edit can be replayed against a different catalog.
-        if (!review && draft.launchOptions.some((item) => item.group === next))
+        // A queued rename must not silently become a merge.
+        if (
+          review === "rename" &&
+          draft.launchOptions.some((item) => item.group === next)
+        )
           throw new Error("The destination group now exists. Review the merge.")
         createLaunchOptionActions((recipe) =>
           recipe(draft),
@@ -576,29 +569,19 @@ function GroupDialog({
       api.selectTab(next ? api.groupTabId(next) : "local")
       renamed.current = true
       close()
-      return true
     } catch (reason) {
       setSaving(false)
-      setReview(false)
+      setReview(undefined)
       setError(reason instanceof Error ? reason.message : String(reason))
-      return false
     }
   }
-
-  useLayoutEffect(() => {
-    // A native close may finish a rename but must never confirm a merge.
-    beforeWindowClose.current = review ? async () => false : apply
-    return () => {
-      beforeWindowClose.current = undefined
-    }
-  })
 
   if (review)
     return (
       <Confirmation
-        api={{ confirm: apply, cancel: () => !saving && setReview(false) }}
+        api={{ confirm: save, cancel: () => !saving && setReview(undefined) }}
         title="Edit group"
-        action={next ? "Merge" : "Ungroup"}
+        action="Save"
       >
         {next
           ? `Move all launch options from "${group}" to "${next}"?`
@@ -606,28 +589,33 @@ function GroupDialog({
       </Confirmation>
     )
   return (
-    <Modal title="Edit group" close={apply}>
-      <Input
-        aria-label="Group"
-        aria-describedby={error ? errorId : undefined}
-        readOnly={saving}
+    <Modal title="Edit group" close={close}>
+      <EditableChoice
+        label="Group"
+        description="Move all launch options in this group together. Use an existing group to merge them, or leave empty to ungroup them."
+        choices={quickSelectChoices(
+          settings.store.state.launchOptions,
+          "group",
+        )}
+        disabled={disabled}
+        inDialog
         value={value}
-        onChange={(event) => {
+        error={error}
+        onChange={(name) => {
           setError(undefined)
-          setValue(event.target.value)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            event.preventDefault()
-            void apply()
-          }
+          setValue(name)
         }}
       />
-      {error && (
-        <StateMessage id={errorId} role="alert" color="fg.error">
-          {error}
-        </StateMessage>
-      )}
+      <Button
+        disabled={disabled}
+        onClick={() =>
+          setReview(
+            !next ? "ungroup" : api.groups.includes(next) ? "merge" : "rename",
+          )
+        }
+      >
+        Save
+      </Button>
     </Modal>
   )
 }

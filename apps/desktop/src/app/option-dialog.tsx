@@ -159,6 +159,7 @@ function DropdownValueRow({
 }) {
   const item = api.siblings[index]
   const label = valueLabel(item)
+  const fallback = api.fallbackControl(item)
   const up = useRef<HTMLButtonElement>(null)
   const down = useRef<HTMLButtonElement>(null)
   const moving = useRef<-1 | 1>()
@@ -183,21 +184,18 @@ function DropdownValueRow({
         <Text
           fontSize="xs"
           fontFamily="mono"
-          color={
-            api.fallbackControl(item).checked && item.on
-              ? "brand.emphasis"
-              : "fg.muted"
-          }
+          color={fallback.checked && item.on ? "brand.emphasis" : "fg.muted"}
         >
           {item.on || "None"}
+          {fallback.requiresSelection && " · Requires explicit selection"}
         </Text>
       </Box>
-      {api.fallbackControl(item).checked && <Text fontSize="sm">Default</Text>}
+      {fallback.checked && <Text fontSize="sm">Default</Text>}
       <Toggle
         hiddenLabel
         label={`Set ${label} as fallback value`}
-        checked={api.fallbackControl(item).checked}
-        disabled={api.fallbackControl(item).disabled}
+        checked={fallback.checked}
+        disabled={fallback.disabled}
         change={(value) => api.setFallback(item.id, value)}
       />
       {([-1, 1] as const).map((direction) => (
@@ -360,7 +358,7 @@ function OptionForm({
         <>
           <EditableChoice
             label="Group"
-            showHint={!close}
+            inDialog={!!close}
             choices={api.groupOptions}
             value={data.group}
             onChange={(value) => api.setField("group", value)}
@@ -368,7 +366,7 @@ function OptionForm({
           />
           <EditableChoice
             label="Value ID"
-            showHint={!close}
+            inDialog={!!close}
             choices={api.valueIdOptions}
             value={data.valueId}
             onChange={(value) => api.setField("valueId", value)}
@@ -398,12 +396,11 @@ function OptionForm({
                     a fallback.
                   </Text>
                 ) : (
-                  !close && (
-                    <Text fontSize="sm" color="fg.muted">
-                      Selected by default in the dropdown when no other value is
-                      chosen
-                    </Text>
-                  )
+                  <Text fontSize="sm" color="fg.muted">
+                    {data.valueId
+                      ? "Selected by default in the dropdown when no other value is chosen"
+                      : "Enter a Value ID to set a dropdown fallback."}
+                  </Text>
                 )}
               </Stack>
             </>
@@ -567,9 +564,7 @@ function OptionForm({
               ? `Do you want to remove the "${prompt.name}" dropdown value?`
               : prompt.deleteGroup
                 ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
-                : close
-                  ? "Remove " + (prompt.name || "Unnamed") + "?"
-                  : `Do you want to remove the "${prompt.name}" launch option?`}
+                : `Do you want to remove the "${prompt.name}" launch option?`}
           </Confirmation>
         ))}
     </>

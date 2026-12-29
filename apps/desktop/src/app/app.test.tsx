@@ -118,6 +118,8 @@ function start(snapshot = library, native = false) {
 // The listbox scrolls its highlighted option into view in the webview.
 beforeEach(() => {
   HTMLElement.prototype.scrollTo = vi.fn()
+  // Chakra uses CSS.escape to locate a select inside a focus trap.
+  vi.stubGlobal("CSS", { escape: (value: string) => value })
 })
 
 afterEach(() => {
@@ -691,6 +693,10 @@ test("launch manager preserves a New draft and edits and removes individual drop
   expect(localStorage.getItem(key)).toBe(initial)
   fireEvent.click(button("Advanced"))
   await screen.findByDisplayValue("Large")
+  await choose(screen.getByLabelText("Value ID Quick select"), "None")
+  await waitFor(() => expect(catalogInput("Value ID").value).toBe(""))
+  await choose(screen.getByLabelText("Value ID Quick select"), "zoom")
+  await waitFor(() => expect(catalogInput("Value ID").value).toBe("zoom"))
   fillCatalog("Name", "Changed")
   const saved = () => JSON.parse(localStorage.getItem(key)!).launchOptions
   await waitFor(() => expect(saved()[0].name).toBe("Changed"))
@@ -2396,8 +2402,7 @@ test("manages unset dropdown values with bounded moves, fallback, duplication an
   expect(values()).toHaveLength(3)
 })
 
-test("suggests raw Value IDs and supports custom IDs and clearing in Add and Edit", async () => {
-  vi.stubGlobal("CSS", { escape: (value: string) => value })
+test("Quick select lists all IDs, resets its prompt and clears Add and Edit via None", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
     JSON.stringify({
@@ -2417,28 +2422,27 @@ test("suggests raw Value IDs and supports custom IDs and clearing in Add and Edi
   const add = within(await screen.findByRole("dialog"))
   fireEvent.change(add.getByLabelText("Name"), { target: { value: "Extra" } })
   await expandAdvanced(add)
-  const id = await add.findByRole<HTMLInputElement>("combobox", {
-    name: "Value ID",
-  })
+  const id = add.getByLabelText<HTMLInputElement>("Value ID")
   const fallback = add.getByLabelText<HTMLInputElement>("Set as fallback value")
   expect(fallback.disabled).toBe(true)
-  act(() => id.focus())
+  expect(
+    add.getByText("Enter a Value ID to set a dropdown fallback."),
+  ).toBeTruthy()
   fireEvent.change(id, { target: { value: "vid" } })
-  const list = await openListbox()
-  expect(within(list).getByText("Video-ID")).toBeTruthy()
-  expect(within(list).queryByText("audio")).toBeNull()
-  fireEvent.keyDown(id, { key: "ArrowDown" })
-  await waitFor(() =>
-    expect(id.getAttribute("aria-activedescendant")).toBeTruthy(),
-  )
-  fireEvent.keyDown(id, { key: "Enter" })
+  const trigger = add.getByLabelText("Value ID Quick select")
+  fireEvent.click(trigger)
+  const list = within(await openListbox())
+  expect(
+    list.getAllByRole("option", { hidden: true }).map((o) => o.textContent),
+  ).toEqual(["None", "audio", "Video-ID"])
+  fireEvent.click(list.getByText("Video-ID"))
   await waitFor(() => expect(id.value).toBe("Video-ID"))
+  expect(trigger.textContent).toBe("Quick select")
   expect(fallback.disabled).toBe(false)
-  fireEvent.click(add.getByLabelText("Clear value ID"))
+  await choose(trigger, "None")
   await waitFor(() => expect(id.value).toBe(""))
   expect(fallback.disabled).toBe(true)
   fireEvent.change(id, { target: { value: "Raw.ID-42" } })
-  await waitFor(() => expect(id.value).toBe("Raw.ID-42"))
   fireEvent.blur(id)
   fireEvent.click(add.getByText("Add launch option", { selector: "button" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
@@ -2446,38 +2450,23 @@ test("suggests raw Value IDs and supports custom IDs and clearing in Add and Edi
   fireEvent.click(await screen.findByText("Edit"))
   const edit = within(await screen.findByRole("dialog"))
   await expandAdvanced(edit)
-  const saved = await edit.findByRole<HTMLInputElement>("combobox", {
-    name: "Value ID",
-  })
+  const saved = edit.getByLabelText<HTMLInputElement>("Value ID")
   expect(saved.value).toBe("Raw.ID-42")
-  fireEvent.click(edit.getByLabelText("Show value IDs"))
-  const options = await openListbox()
-  fireEvent.click(within(options).getByText("audio"))
+  await choose(edit.getByLabelText("Value ID Quick select"), "audio")
   await waitFor(() => expect(saved.value).toBe("audio"))
-  fireEvent.click(edit.getByLabelText("Clear value ID"))
+  await choose(edit.getByLabelText("Value ID Quick select"), "None")
   await waitFor(() => expect(saved.value).toBe(""))
 })
 
-test("filters and chooses a group, then preserves the saved group and signed priority across edits", async () => {
-  // jsdom omits CSS.escape, used by Chakra to locate the highlighted option.
-  vi.stubGlobal("CSS", { escape: (value: string) => value })
+test("chooses a group separately from free text and preserves signed priority across edits", async () => {
   await openGroupedEditor()
   fireEvent.click(button("Add launch option"))
   const form = within(await screen.findByRole("dialog"))
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Extra" } })
   fireEvent.click(form.getByText("Advanced"))
-  const group = await form.findByRole<HTMLInputElement>("combobox", {
-    name: "Group",
-  })
-  act(() => group.focus())
-  fireEvent.change(group, { target: { value: "rap" } })
-  const list = await openListbox()
-  expect(within(list).queryByText("local")).toBeNull()
-  fireEvent.keyDown(group, { key: "ArrowDown" })
-  await waitFor(() =>
-    expect(group.getAttribute("aria-activedescendant")).toBeTruthy(),
-  )
-  fireEvent.keyDown(group, { key: "Enter" })
+  const group = await form.findByLabelText<HTMLInputElement>("Group")
+  fireEvent.change(group, { target: { value: "unrelated" } })
+  await choose(form.getByLabelText("Group Quick select"), "Graphics")
   await waitFor(() => expect(group.value).toBe("Graphics"))
 
   const priority = form.getByRole<HTMLInputElement>("spinbutton", {
@@ -2536,9 +2525,9 @@ test("filters and chooses a group, then preserves the saved group and signed pri
   await waitFor(() => expect(saved.value).toBe("-1.5"))
   fireEvent.click(edit.getByLabelText("Decrease priority"))
   await waitFor(() => expect(saved.value).toBe("-2.5"))
-  const input = edit.getByRole<HTMLInputElement>("combobox", { name: "Group" })
+  const input = edit.getByLabelText<HTMLInputElement>("Group")
   expect(input.value).toBe("Graphics")
-  fireEvent.click(edit.getByLabelText("Clear group"))
+  await choose(edit.getByLabelText("Group Quick select"), "None")
   await waitFor(() => expect(input.value).toBe(""))
   fireEvent.input(saved, { target: { value: "7" } })
   const stored = () =>
@@ -2580,12 +2569,18 @@ test("places group actions beside named tabs and edits the clicked group during 
   expect(
     screen.getByLabelText<HTMLInputElement>("Search launch options").value,
   ).toBe("FPS")
-  expect(screen.queryByText("Save")).toBeNull()
-  expect(screen.queryByText("Cancel")).toBeNull()
-  fireEvent.change(input, { target: { value: "Graphics" } })
+  expect(
+    screen.getByText(
+      "Move all launch options in this group together. Use an existing group to merge them, or leave empty to ungroup them.",
+    ),
+  ).toBeTruthy()
   fireEvent.change(input, { target: { value: "Display" } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  expect(screen.queryByText("Cancel")).toBeNull()
+  fireEvent.click(button("Save"))
+  await screen.findByText('Move all launch options from "local" to "Display"?')
   expect(savedGroups()).toEqual(["Graphics", "local", "local"])
-  fireEvent.click(button("Close"))
+  fireEvent.click(button("Save"))
   await screen.findByLabelText("Group actions for Display")
   expect(savedGroups()).toEqual(["Graphics", "Display", "Display"])
   expect(screen.queryByLabelText("Group actions for local")).toBeNull()
@@ -2593,7 +2588,7 @@ test("places group actions beside named tabs and edits the clicked group during 
   expect(screen.getByText("VSync")).toBeTruthy()
 })
 
-test("group rename retains a failed draft, retries on Enter and closes unchanged without writing", async () => {
+test("group rename retains a failed draft, retries Save and dismisses changes without writing", async () => {
   await openGroupedEditor()
   const input = await editGroup("Graphics")
   const write = vi
@@ -2602,15 +2597,18 @@ test("group rename retains a failed draft, retries on Enter and closes unchanged
       throw new Error("storage full")
     })
   fireEvent.change(input, { target: { value: "Video" } })
-  fireEvent.keyDown(input, { key: "Escape" })
-  const dialog = within(screen.getByRole("dialog"))
-  const error = await dialog.findByRole("alert")
+  fireEvent.click(button("Save"))
+  expect(write).not.toHaveBeenCalled()
+  fireEvent.click(button("Save"))
+  const draft = await screen.findByLabelText<HTMLInputElement>("Group")
+  const error = within(screen.getByRole("dialog")).getByRole("alert")
   expect(error.textContent).toContain("storage full")
-  expect(input.nextElementSibling).toBe(error)
-  expect(input.getAttribute("aria-describedby")).toBe(error.id)
-  expect(input.value).toBe("Video")
+  expect(draft.parentElement!.nextElementSibling).toBe(error)
+  expect(draft.getAttribute("aria-describedby")).toBe(error.id)
+  expect(draft.value).toBe("Video")
   expect(savedGroups()).toEqual(["Graphics", "local", "local"])
-  fireEvent.keyDown(input, { key: "Enter" })
+  fireEvent.click(button("Save"))
+  fireEvent.click(button("Save"))
   await screen.findByLabelText("Group actions for Video")
   expect(savedGroups()).toEqual(["Video", "local", "local"])
   await waitFor(() =>
@@ -2618,56 +2616,56 @@ test("group rename retains a failed draft, retries on Enter and closes unchanged
       screen.getByRole("button", { name: /Video/, pressed: true }),
     ),
   )
-  const reopened = await editGroup("Video")
-  expect(reopened.value).toBe("Video")
-  write.mockClear()
-  fireEvent.keyDown(reopened, { key: "Escape" })
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  expect(write).not.toHaveBeenCalled()
-})
+  for (const action of ["Escape", "Close"]) {
+    const reopened = await editGroup("Video")
+    expect(reopened.value).toBe("Video")
+    write.mockClear()
+    fireEvent.change(reopened, { target: { value: "Other" } })
+    if (action === "Close") fireEvent.click(button("Close"))
+    else fireEvent.keyDown(reopened, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(write).not.toHaveBeenCalled()
+  }
+}, 15000)
 
-test("group rename reviews merging and ungrouping before moving any options", async () => {
+test("group Quick select reviews merge and ungroup with Save, Cancel preserves the draft", async () => {
   await openGroupedEditor()
-  const input = await editGroup("local")
-  fireEvent.change(input, { target: { value: "Graphics" } })
-  fireEvent.click(button("Close"))
+  await editGroup("local")
+  await choose(screen.getByLabelText("Group Quick select"), "Graphics")
+  fireEvent.click(button("Save"))
   await screen.findByText('Move all launch options from "local" to "Graphics"?')
   fireEvent.click(button("Cancel"))
   const draft = await screen.findByLabelText<HTMLInputElement>("Group")
   expect(draft.value).toBe("Graphics")
   expect(savedGroups()).toEqual(["Graphics", "local", "local"])
-  fireEvent.keyDown(draft, { key: "Enter" })
-  fireEvent.click(await screen.findByText("Merge"))
+  fireEvent.click(button("Save"))
+  fireEvent.click(button("Save"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(savedGroups()).toEqual(["Graphics", "Graphics", "Graphics"])
-  const merged = await editGroup("Graphics")
-  fireEvent.change(merged, { target: { value: "" } })
-  fireEvent.click(button("Close"))
+  await editGroup("Graphics")
+  await choose(screen.getByLabelText("Group Quick select"), "None")
+  fireEvent.click(button("Save"))
   await screen.findByText('Ungroup all launch options in "Graphics"?')
   expect(savedGroups()).toEqual(["Graphics", "Graphics", "Graphics"])
-  fireEvent.click(button("Ungroup"))
+  fireEvent.click(button("Save"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(savedGroups()).toEqual(["", "", ""])
-})
+}, 15000)
 
-test("native close finishes a group rename but never approves a pending merge", async () => {
-  const commands = await openGroupedEditor(library, true)
-  const input = await editGroup("local")
-  fireEvent.change(input, { target: { value: "Graphics" } })
-  await requestClose()
-  await screen.findByText('Move all launch options from "local" to "Graphics"?')
-  await requestClose()
-  expect(commands["plugin:window|destroy"]).not.toHaveBeenCalled()
-  expect(savedGroups()).toEqual(["Graphics", "local", "local"])
-  fireEvent.click(button("Cancel"))
-  const draft = await screen.findByLabelText<HTMLInputElement>("Group")
-  fireEvent.change(draft, { target: { value: "Display" } })
-  await requestClose()
-  await waitFor(() =>
-    expect(commands["plugin:window|destroy"]).toHaveBeenCalledTimes(1),
-  )
-  expect(savedGroups()).toEqual(["Graphics", "Display", "Display"])
-})
+test.each([false, true])(
+  "native close discards unconfirmed group edits, confirmation open: %s",
+  async (confirming) => {
+    const commands = await openGroupedEditor(library, true)
+    const input = await editGroup("local")
+    fireEvent.change(input, { target: { value: "Display" } })
+    if (confirming) fireEvent.click(button("Save"))
+    await requestClose()
+    await waitFor(() =>
+      expect(commands["plugin:window|destroy"]).toHaveBeenCalledTimes(1),
+    )
+    expect(savedGroups()).toEqual(["Graphics", "local", "local"])
+  },
+)
 
 test("confirms deletion of the filtered sidebar group without selecting it", async () => {
   await openGroupedEditor()
@@ -3541,3 +3539,59 @@ test("backup load failure stays in the dialog and Reload replaces the error with
   await dialog.findByDisplayValue("-old")
   expect(screen.queryByText(/Failed to load backups/)).toBeNull()
 })
+
+test("restricted dropdown explains disabled fallback and confirms removing all its values", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const option = {
+    name: "Renderer",
+    valueId: "render",
+    requireExplicitSelection: true,
+  }
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      launchOptions: [
+        { ...option, id: "low", valueName: "Low", on: "-low" },
+        { ...option, id: "high", valueName: "High", on: "-high" },
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  fireEvent.click(button("Renderer actions"))
+  fireEvent.click(await screen.findByText("Edit"))
+  const dlg = within(await screen.findByRole("dialog"))
+  expect(dlg.getAllByText(/Requires explicit selection/)).toHaveLength(2)
+  expect(
+    dlg.getByLabelText<HTMLInputElement>("Set Low as fallback value").disabled,
+  ).toBe(true)
+  fireEvent.click(dlg.getByLabelText("Low value actions"))
+  fireEvent.click(await dlg.findByText("Edit"))
+  const child = within(
+    await screen.findByRole("dialog", { name: "Edit dropdown value" }),
+  )
+  await expandAdvanced(child)
+  expect(
+    child.getByText(
+      "This preset value requires explicit selection and cannot be a fallback.",
+    ),
+  ).toBeTruthy()
+  fireEvent.click(child.getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1))
+  fireEvent.click(dlg.getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Renderer actions"))
+  fireEvent.click(await screen.findByText("Remove"))
+  const review = within(
+    await screen.findByRole("dialog", { name: "Remove launch options" }),
+  )
+  expect(
+    review.getByText("Do you want to remove 2 launch options?"),
+  ).toBeTruthy()
+  fireEvent.click(review.getByText("Confirm"))
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(key)!).launchOptions).toHaveLength(
+      0,
+    ),
+  )
+}, 15000)

@@ -28,7 +28,6 @@ export function useLibrary() {
     currentSession && "appId" in currentSession ? currentSession : undefined
   const catalog = manager ? currentSession : undefined
   const active = useRef<DesktopCore | Catalog>()
-  const beforeWindowClose = useRef<() => Promise<boolean>>()
   const request = useRef(0)
   const game = library?.games.find((item) => item.appId === selectedId)
   const locked = operation === "refresh" || operation === "background"
@@ -222,7 +221,6 @@ export function useLibrary() {
       setOperation("idle")
       after?.()
     },
-    beforeWindowClose,
     flush: () => active.current?.flush(),
   }
 }

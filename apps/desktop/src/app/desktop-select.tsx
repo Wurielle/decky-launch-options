@@ -1,11 +1,14 @@
 import {
   Box,
-  Combobox,
+  HStack,
+  Input,
+  Stack,
+  Text,
   createListCollection,
   Portal,
   Select,
 } from "@chakra-ui/react"
-import { useState, type ReactNode } from "react"
+import { useId, type ReactNode } from "react"
 import { desktopFont } from "./theme"
 
 const choiceItem = {
@@ -29,6 +32,8 @@ type Props = {
   size?: "sm" | "md"
   icon?: ReactNode
   inSettings?: boolean
+  inDialog?: boolean
+  placeholder?: string
 }
 
 // Native pickers use OS-controlled popups. Use the same listbox everywhere
@@ -43,6 +48,8 @@ export function DesktopSelect({
   size = "md",
   icon,
   inSettings,
+  inDialog,
+  placeholder = "None",
 }: Props) {
   return (
     <Select.Root
@@ -81,10 +88,10 @@ export function DesktopSelect({
             {icon}
           </Box>
         )}
-        <Select.ValueText truncate maxW="full" placeholder="None" />
+        <Select.ValueText truncate maxW="full" placeholder={placeholder} />
         <Select.Indicator flexShrink="0" boxSize="4" />
       </Select.Trigger>
-      <Portal disabled={inSettings}>
+      <Portal disabled={inSettings || inDialog}>
         <Select.Positioner>
           {/* Portals lose the app's font and can shift the baseline in WebKit. */}
           <Select.Content
@@ -107,98 +114,79 @@ export function DesktopSelect({
   )
 }
 
-// Keep the popup in the dialog's focus scope, but position it outside the
-// scrollable body so that long suggestion lists can extend past its edges.
+// Quick select is a shortcut for the text field. It always returns to its
+// prompt, and None clears the field even when no existing choices remain.
 export function EditableChoice({
   label,
   choices,
-  showHint,
+  description,
   value,
   onChange,
   onBlur,
   disabled,
+  error,
+  inDialog,
 }: {
   label: "Group" | "Value ID"
   choices: string[]
-  showHint?: boolean
+  description?: string
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
   disabled: boolean
+  error?: string
+  inDialog: boolean
 }) {
-  const field = label === "Group" ? "group" : "value ID"
-  const [query, setQuery] = useState("")
-  const items = choices.filter(
-    (name) => name && name.toLowerCase().includes(query),
-  )
+  const id = useId()
+  const group = label === "Group"
   return (
-    <Combobox.Root
-      gap="1"
-      collection={createListCollection({ items })}
-      disabled={disabled}
-      allowCustomValue
-      selectionBehavior="preserve"
-      onSelect={({ itemValue }) => onChange(itemValue)}
-      openOnClick
-      inputValue={value}
-      value={value ? [value] : []}
-      onInputValueChange={({ inputValue, reason }) => {
-        setQuery(reason === "input-change" ? inputValue.toLowerCase() : "")
-        onChange(inputValue)
-      }}
-      onOpenChange={({ open }) => {
-        if (!open) setQuery("")
-      }}
-      positioning={{
-        strategy: "fixed",
-        sameWidth: true,
-        hideWhenDetached: true,
-      }}
-      lazyMount
-      unmountOnExit
-    >
-      <Combobox.Label fontWeight="normal">{label}</Combobox.Label>
-      {showHint && (
-        <Box fontSize="sm" color="fg.muted">
-          {label === "Group"
+    <Stack fontSize="sm" gap="1">
+      <label htmlFor={id}>{label}</label>
+      <Text id={id + "-hint"} color="fg.muted">
+        {description ??
+          (group
             ? "Groups this launch option under a named tab"
-            : "Launch options sharing the same Value ID are displayed as a dropdown"}
-        </Box>
-      )}
-      <Combobox.Control>
-        <Combobox.Input
-          placeholder={
-            showHint
-              ? label === "Group"
-                ? "E.g.: Favorites"
-                : "E.g.: proton-version"
-              : undefined
-          }
+            : "Launch options sharing the same Value ID are displayed as a dropdown")}
+      </Text>
+      <HStack gap="2">
+        <Input
+          id={id}
+          aria-describedby={id + (error ? "-error" : "-hint")}
+          aria-invalid={!!error || undefined}
+          placeholder={group ? "E.g.: Favorites" : "E.g.: proton-version"}
           bg="bg.control"
-          fontFamily={desktopFont}
-          userSelect="text"
+          minW="0"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
           onBlur={onBlur}
+          disabled={disabled}
         />
-        <Combobox.IndicatorGroup color="fg.muted">
-          <Combobox.ClearTrigger aria-label={`Clear ${field}`} />
-          <Combobox.Trigger aria-label={`Show ${field}s`} />
-        </Combobox.IndicatorGroup>
-      </Combobox.Control>
-      <Combobox.Positioner>
-        <Combobox.Content
-          fontFamily={desktopFont}
-          borderWidth="1px"
-          borderColor="border"
-          maxH="min(24rem, var(--available-height))"
+        <DesktopSelect
+          label={label + " Quick select"}
+          placeholder="Quick select"
+          width="max(140px, 30%)"
+          inDialog={inDialog}
+          disabled={disabled}
+          items={choices.map((choice, index) => ({
+            value: String(index),
+            label: choice || "None",
+          }))}
+          onChange={(index) => {
+            onChange(choices[Number(index)])
+            onBlur?.()
+          }}
+        />
+      </HStack>
+      {error && (
+        <Text
+          id={id + "-error"}
+          role="alert"
+          color="fg.error"
+          overflowWrap="anywhere"
         >
-          {items.map((item) => (
-            <Combobox.Item key={item} item={item} {...choiceItem}>
-              <Combobox.ItemText {...choiceText}>{item}</Combobox.ItemText>
-              <Combobox.ItemIndicator flexShrink="0" />
-            </Combobox.Item>
-          ))}
-        </Combobox.Content>
-      </Combobox.Positioner>
-    </Combobox.Root>
+          {error}
+        </Text>
+      )}
+    </Stack>
   )
 }
