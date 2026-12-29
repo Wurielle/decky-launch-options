@@ -27,13 +27,19 @@ function Author({ author }: { author: string }) {
     <HStack
       as="span"
       display="inline-flex"
+      maxW="full"
       gap="1"
       color="fg.muted"
       fontWeight="normal"
       fontSize="sm"
     >
       {author.toLowerCase() === "wurielle" && (
-        <CircleCheck size={16} role="img" aria-label="Verified author" />
+        <CircleCheck
+          size={16}
+          style={{ flexShrink: 0 }}
+          role="img"
+          aria-label="Verified author"
+        />
       )}
       {author}
     </HStack>
@@ -74,9 +80,10 @@ function PresetDialog({
   return (
     <Modal
       title={
-        <>
-          {preset.name} Preset <Author author={preset.author} />
-        </>
+        <Stack as="span" gap="1" align="start" overflowWrap="anywhere">
+          <span>{preset.name} Preset</span>
+          <Author author={preset.author} />
+        </Stack>
       }
       close={api.close}
       cancelLabel="Close"

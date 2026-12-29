@@ -137,13 +137,6 @@ function LibrarySettings({
                 )}
                 <DesktopSelect
                   inSettings
-                  label="Theme"
-                  items={themeOptions}
-                  value={theme.name}
-                  onChange={(value) => save(() => theme.select(value))}
-                />
-                <DesktopSelect
-                  inSettings
                   label="Sort launch options"
                   items={[
                     {
@@ -210,6 +203,13 @@ function LibrarySettings({
                     <Switch.Thumb />
                   </Switch.Control>
                 </Switch.Root>
+                <DesktopSelect
+                  inSettings
+                  label="Theme"
+                  items={themeOptions}
+                  value={theme.name}
+                  onChange={(value) => save(() => theme.select(value))}
+                />
                 <DeveloperOptions usesRunner={usesRunner} />
               </Stack>
             </Dialog.Body>

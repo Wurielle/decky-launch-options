@@ -496,6 +496,19 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
   const settings = within(await screen.findByRole("dialog"))
+  const sort = settings.getByRole("combobox", { name: "Sort launch options" })
+  const redists = settings.getByLabelText("Show redistributables")
+  const theme = settings.getByRole("combobox", { name: "Theme" })
+  const developer = settings.getByRole("button", { name: "Developer options" })
+  const controls = Array.from(
+    screen
+      .getByRole("dialog")
+      .querySelectorAll('button, input[type="checkbox"]'),
+  )
+  expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
+  expect(
+    controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
+  ).toEqual([redists, theme, developer])
   expect(settings.getAllByText(/steam/i)).toHaveLength(1)
   expect(
     settings.getByLabelText<HTMLInputElement>(
@@ -3082,6 +3095,10 @@ test("game presets recover missing recipes without selecting them and reset only
   fireEvent.click(button("Presets"))
   fireEvent.click(await screen.findByText("Use"))
   await screen.findByText("Read first")
+  const heading = within(screen.getByRole("dialog")).getByRole("heading")
+  const title = within(heading).getByText("Quality Preset")
+  expect(title.nextElementSibling?.textContent).toBe("Wurielle")
+  expect(within(heading).getByLabelText("Verified author")).toBeTruthy()
   fireEvent.click(await screen.findByText("Add Renderer pack recipe"))
   fireEvent.click(await screen.findByText("Add to Decky Launch Options"))
   await screen.findByText("Apply preset")
