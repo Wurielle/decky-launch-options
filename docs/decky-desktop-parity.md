@@ -1,0 +1,137 @@
+# Decky and desktop parity
+
+Keep features, behavior, defaults, workflows and wording in sync **in both
+directions**. The [accepted differences](#accepted-differences) take
+precedence. Only an explicit user decision changes them. Treat bugs,
+missing actions and untested paths as separate findings.
+
+Use the [shared core](../packages/launch-options-core/src/) and compare both
+[Decky](../apps/decky-plugin/src/) and [desktop](../apps/desktop/src/app/).
+For Recipe store, Presets and recipe logs, use `origin/with-store` (audited at
+`d7a7e5f`). The plugin in this tree has Active and lacks the Store and Presets
+pages. The requirements below supersede older reference behavior. Tests for
+backup recovery, selection confirmation and preset author placement used a
+separate patch to that revision. Verify upstream and deployed builds separately.
+
+## Required behavior
+
+### Options and groups
+
+- Start on **Local**. Default to **Global - Active** sorting, hierarchy on,
+  commands hidden, automatic management on for Steam apps and off for
+  non-Steam shortcuts. Keep per-app opt-out independent.
+- Keep option and environment variable merge managers, explicit adds,
+  autosaved edits, global selection warnings and per-app overrides aligned.
+  Give **Group** and **Value ID** separate text and **Quick select** controls.
+  Offer all existing choices. **None** clears the field. Show
+  **Requires explicit selection** on restricted dropdown rows.
+  Disable fallback and explain why in the editor.
+- **Edit group** requires **Save**, then a second **Save** to confirm the
+  rename, merge into an existing group or ungroup by leaving the name blank.
+  Canceling review keeps the desktop draft. Enter in the field, Escape,
+  dismissal and window close never commit it. Keep failed drafts for retry.
+- Match removal prompts in the list and editor. Use
+  `Do you want to remove the "Name" launch option?`,
+  `Do you want to remove the "Value" dropdown value?` or
+  `Do you want to remove 2 launch options?` with the actual name or count
+  and correct singular or plural.
+
+### Advanced and recovery
+
+- Offer one-time **Apply** for a verified, writable, unmanaged app or
+  shortcut even with automatic management on. Leave the preference unchanged.
+  Reject stale writes. Disable automatic management before **Revert**
+  (restore the saved original) or command **Reset** (clear an exact managed
+  command when the original is empty).
+- **Original launch options backups** supports Show, Restore, Copy to
+  clipboard, Delete and Delete all. Reserve the empty state for genuinely
+  empty history. Show **Failed to load backups** with details and **Reload**
+  inside the dialog, without stale rows. Confirm deletions and report
+  **Delete failed** for one or **Failed to delete backups** for all. Preserve
+  recoverable history and report partial failures. If a required backup
+  fails during manual or automatic Apply, preserve Original and the app
+  command, report **Failed to apply DLO command** and allow retry.
+- Always confirm **Reset launch options selection** from **Advanced** and
+  **Presets → Preset actions** wherever present. Ask “Do you want to reset
+  the launch options selection for this app?” Focus **Cancel** first.
+  Only **Reset** clears this app’s selections. Keep definitions, other apps,
+  Original and history intact. Back, Escape and dismissal cancel. A failed
+  save reports **Failed to save launch options** and preserves prior selections.
+
+### Recipe store and Presets
+
+Keep **Recipe store** separate from the **Steam** library filter. Open the
+first saved catalog by default, falling back to **Stores**.
+**Preset actions → Open recipe store** opens **Stores** directly. Preserve
+store order, metadata updates, removal and default-store recovery, catalog
+search and refetch. Review recipes before import, including global effects,
+commands and merges. **Add all without review** still requires confirmation.
+Opening or canceling a review imports nothing.
+
+Show Game presets before Global presets for each store. Put the author
+under the preset dialog title and retain the verification indicator. Keep
+missing-recipe import separate from applying a preset. Newly imported preset
+values require explicit selection. Respect global choices, show missing or
+skipped items, block conflicts and let **Apply preset anyway** apply only
+eligible choices. Preserve unrelated selections.
+
+## Accepted differences
+
+- **Library and navigation.** Decky uses Steam’s library, app menu, Quick
+  Access, controller navigation and [third-party plugin APIs](../README.md#integration-with-third-party-plugins). Desktop has its
+  own grid/list, store filters, search, **Run**, **Open app folder** and
+  keyboard controls. Keep the platform tab orders. The audited plugin puts
+  Advanced and Presets before Local, Global and groups. Desktop lists Active,
+  Local, Global and groups above Presets and Advanced.
+- **Desktop tools.** Keep Active, group search, cross-group launch option
+  search and the composed **Current launch command** preview with Pretty,
+  Inline and copy. Preserve Active in the current plugin too. Desktop
+  Settings places **Theme** immediately after **Show redistributables**
+  and before developer options.
+- **Integration and timing.** Decky may automatically apply on a Steam app
+  page or context menu. Desktop applies on eligible edits or explicit
+  **Apply**. Opening a desktop page must never write launch options.
+  Keep developer tools in the Decky panel and desktop Settings. The
+  **README.md** action and **Debug launch options** sample import remain
+  Decky-only by decision.
+
+### Accepted wording
+
+| Context             | Decky                                                                   | Desktop                                              |
+| ------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------- |
+| Navigation          | Open recipe store · Manage launch options · Manage env. variable merges | Recipe store · Launch options · Env. variable merges |
+| Steam apps          | Auto-manage Steam App Launch Options                                    | Auto-manage launch options                           |
+| Per-app switch      | Disable "Auto-manage Launch Options" for this app                       | Disable "Auto-manage launch options" for this app    |
+| Override hint       | Replace Steam's command for this app (`with-store`)                     | Replace the default command for this app             |
+| Name example        | E.g.: Steam Deck Mode                                                   | E.g.: Debug logging                                  |
+| On command example  | `E.g.: SteamDeck=1 ~/script/install %command% -novid`                   | `E.g.: LOG_LEVEL=debug %command%`                    |
+| Off command example | `E.g.: SteamDeck=0 ~/script/uninstall %command% -novid`                 | `E.g.: LOG_LEVEL=info %command%`                     |
+| Preference error    | Unable to save plugin preferences                                       | Unable to save preferences.                          |
+
+The plugin in this tree also uses the desktop override hint. The desktop
+examples are from the global manager. Keep desktop copy store-neutral where
+applicable. For a failed catalog request, Decky can surface a host error
+such as “No internet connection” while desktop can report “Could not
+download Store data. Check the URL and network connection.” Match new
+equivalent text by default.
+
+## Host capabilities and verification
+
+Linux shares Decky settings and history. Preserve the literal launcher
+`~/.dlo/run %command%` separately from the composed preview. Windows writes
+the composed command directly. Keep launcher copy and run logs on runner
+hosts.
+
+Desktop live shortcut editing on x64 Linux and Windows requires verified
+Steam IPC and an existing local `SharedJSContext` owned by the same Steam
+client. Never enable debugging automatically. Match the account, shortcut
+ID, name, executable, start directory and prior command. Confirm the new
+value through Steam. If verification is unavailable, keep the shortcut
+read-only until the user fully exits Steam and chooses **Refresh library**.
+Never overwrite a live `shortcuts.vdf` or switch a pending live save to a
+file edit.
+
+Use isolated fixtures to check success, cancellation, disabled states and
+recovery. Report unverified behavior separately. In particular, keep
+**Paste from clipboard** in scope even when a host denies clipboard access.
+Distinguish simulated checks from live client and controller tests.

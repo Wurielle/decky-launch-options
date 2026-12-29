@@ -132,7 +132,7 @@ For each launch option that should appear in a dropdown:
 Some environment variables accept multiple joined values. If several launch options set the same variable, you can configure
 a merge so their values are joined instead of one overriding another.
 
-Click on **Manage environment variable merges** in the plugin tab and add a **New merge**:
+Click on **Manage env. variable merges** in the plugin tab and add a **New merge**:
 
 ![Environment Variable Merges page](./assets/env-variable-merges.jpg)
 
@@ -643,6 +643,9 @@ The pnpm workspace uses Nx to run three projects.
 The repository root remains the Decky package, with `plugin.json`, the release version in `package.json`,
 the Python backend and the built frontend in `dist/`.
 
+Before changing either app, read [Decky and desktop parity](docs/decky-desktop-parity.md)
+for shared workflows, accepted differences and the Recipe store and Presets reference.
+
 Use Node.js 24 and [pnpm](https://pnpm.io/installation#using-npm) 10.34.4. Run `pnpm install` from the
 repository root, then run these commands from the same directory.
 
@@ -658,13 +661,16 @@ repository root, then run these commands from the same directory.
 
 The Tauri 2 app in `apps/desktop` adapts the Steam library editor from
 `desktop-launch-options-poc` (commit `2bcd9447`) with a React and Chakra UI frontend.
-**All apps** shows installed Steam apps in a grid or list. Press **Ctrl+F** to search by name or
+**All apps** shows installed Steam apps and non-Steam shortcuts in a grid or list.
+The **Steam** filter excludes shortcuts. Press **Ctrl+F** to search by name or
 AppID, or sort by last played or name. Artwork comes from Steam's local cache. The badge
 counts active launch options, including the original command. **Settings** controls sorting,
-hierarchy, command visibility, automatic management and redistributables. **Run** uses the system's `steam://` handler.
+hierarchy, command visibility, automatic management, redistributables and theme.
+**Run** uses the system's `steam://` handler.
 
-Select a card to edit its launch options. The **Launch options** sidebar shortcut opens the
-most recently played app. Use **Apps** to return to the same search and view.
+Select a card to edit its launch options. Use **Back to apps** to return to the same search
+and view. The sidebar opens **Recipe store**, the global **Launch options** manager and
+**Env. variable merges**. Each app has its own **Presets** page.
 The desktop editor uses `launch-options-core` for option definitions, groups, dropdowns and
 per-app selections. **Settings → Show commands** controls the command descriptions and defaults
 to off. To edit a dropdown, open its **⋮** menu and choose **Edit**. Under **Dropdown values**
@@ -682,14 +688,23 @@ If both libraries exist and disagree, saving stops to protect both copies.
 On **Windows**, the desktop still stores profiles and backups locally per Steam account and
 writes the combined command directly to Steam.
 
-In **Advanced**, disable automatic management before reverting to the saved original. If the
-original is empty, Linux offers **Reset** only for the exact managed Steam field. Disabling
-management by itself leaves the field unchanged.
+In **Advanced**, **Apply** installs the managed command once for an eligible unmanaged app
+even with automatic management on. It leaves that setting unchanged. Disable automatic
+management before using **Revert** to restore the saved original or **Reset** to clear an
+exact managed command when the original is empty. Disabling management alone leaves the
+field unchanged. **Reset launch options selection** in **Advanced** or **Preset actions**
+asks for confirmation before clearing only the app’s selections.
 
-**Windows x64 and Linux x86-64** support live edits while Steam is running and signed in.
+On **Windows x64 and Linux x86-64**, live edits require a signed-in Steam client with working IPC.
 Changes apply immediately, though Steam's Properties window may display a cached value.
 The app checks the account and previous options before saving through Steam. The private IPC
 interfaces in `steamclient64.dll` and `linux64/steamclient.so` can change with Steam updates.
+
+Live **non-Steam shortcut** editing also requires an existing local Steam `SharedJSContext`
+for the same verified client and account. The shortcut identity and prior command must match.
+The app never enables debugging or overwrites a live `shortcuts.vdf`.
+If verification is unavailable, the shortcut stays read-only even when other apps are editable.
+Fully exit Steam and choose **Refresh library** to edit it offline.
 
 On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
 For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
@@ -703,8 +718,9 @@ If the status shows **Read-only**, verify that you're signed in to a single Stea
 **Refresh library**. If IPC remains unavailable, fully exit Steam and refresh again to edit offline.
 Closing Steam's window or switching to Offline Mode can leave the client running.
 
-On either platform, offline saves update `userdata/<account-id>/config/localconfig.vdf` and keep the previous
-version alongside it as `localconfig.vdf.bak`. If the app cannot identify one account, it blocks the save.
+On either platform, offline saves update `localconfig.vdf` for Steam apps or `shortcuts.vdf` for
+shortcuts in `userdata/<account-id>/config/`. The previous file is kept alongside it with a
+`.bak` suffix. If the app cannot identify one account, it blocks the save.
 Sign in to the intended account, exit Steam fully and refresh the library.
 
 #### Run the app

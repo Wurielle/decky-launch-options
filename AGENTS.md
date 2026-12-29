@@ -11,19 +11,20 @@ Always use the `orchestration` skill.
 
 ## Decky and desktop parity
 
-The Decky plugin and desktop app provide the same functionality in different
-environments. Unless the user explicitly requests a difference, keep features,
-behavior, defaults, workflows and user-facing text in sync. When you add or
-change something in either app, make the corresponding change in the other.
+Read [Decky and desktop parity](docs/decky-desktop-parity.md) before changing
+either app. Its accepted exceptions take precedence over the general parity
+and wording rules here. Preserve them unless the user changes that decision.
 
-Use identical wording for equivalent actions and states, including labels,
-terminology, descriptions, hints, validation messages, confirmations, errors,
-empty states and other messages. Adapt presentation, controls and integrations
-to each platform while preserving this parity.
+Otherwise, make corresponding changes in both directions. Keep features,
+behavior, defaults, workflows and recovery in sync. Use identical wording for
+equivalent labels, descriptions, hints, validation, confirmations, errors and
+empty states. Adapt controls and integrations to each host. Record newly
+approved exceptions in the guide.
 
 ## Desktop behavior and design
 
-- Use `with-store` as the reference for Recipe store and Presets. Reuse shared
+- Use `origin/with-store` as the reference for Recipe store and Presets,
+  subject to the parity guide’s required changes. Reuse shared
   logic in `packages/launch-options-core` and the desktop details page’s
   Chakra components and theme. Do not invent UX.
 - Keep the Desktop views in OpenPencil in sync with UI changes. Include
@@ -34,9 +35,11 @@ to each platform while preserving this parity.
   and filtered heading in grid and list views. Keep `All apps` unfiltered.
   Preserve user content and necessary technical identifiers and paths.
 - Apply edits immediately in auto-saving forms without redundant Done or Save
-  footers. Commit group renames once on Enter or dismissal. Preserve drafts
-  on validation or save failure. Keep explicit submissions such as
-  `Add launch option` and required confirmations, including merge and ungroup.
+  footers. Preserve drafts on validation or save failure. Keep explicit
+  submissions such as `Add launch option`. In `Edit group`, require Save and
+  a second Save in the confirmation for rename, merge and ungroup. Enter in
+  the text field, Escape and dismissal must never commit a group edit.
+  Always confirm `Reset launch options selection` from either entry point.
 
 ## Desktop layout defaults
 
@@ -62,7 +65,8 @@ controls, responsive layouts and tighter spacing within fields.
 - On Linux, share Decky’s `~/.dlo/settings.json` and backup history. Managed
   launch options use the literal `~/.dlo/run %command%`. The composed command
   is a preview. Preserve original commands and valid Decky launchers. Opening
-  a page must not write launch options. Windows retains direct command writes.
+  a desktop page must not write launch options. Windows retains direct command
+  writes. Never overwrite a running Steam client’s `shortcuts.vdf`.
 - Run `pnpm dev:browser` from the root for browser testing. It reads the live
   library and keeps edits in memory. Use `pnpm dev:browser --fixtures` for
   sample data and temporary files. Never mutate real Steam, `~/.dlo` or
