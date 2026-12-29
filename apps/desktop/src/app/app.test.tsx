@@ -2923,6 +2923,77 @@ test("recipe browsing survives a settings error and imports remain guarded until
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
+async function recipeReview() {
+  const review = within(
+    await screen.findByRole("dialog", { name: "Launch Options" }),
+  )
+  for (const section of ["Launch options", "Environment variable merges"]) {
+    expect(getComputedStyle(review.getByText(section)).fontSize).toBe(
+      "var(--chakra-font-sizes-md)",
+    )
+  }
+  for (const name of [
+    "Launch options to add",
+    "Environment variable merges to add",
+  ]) {
+    const list = review.getByRole("list", { name })
+    const entryGap = getComputedStyle(list).gap
+    expect(entryGap).toBe("var(--chakra-spacing-4)")
+    expect(getComputedStyle(list.parentElement!).gap).toBe(entryGap)
+    expect(getComputedStyle(list.parentElement!.parentElement!).gap).toBe(
+      "var(--chakra-spacing-6)",
+    )
+  }
+  for (const label of review.getAllByText(
+    /^(On command|Off command|Delimiter)$/,
+  )) {
+    expect(getComputedStyle(label.parentElement!).gap).toBe(
+      "var(--chakra-spacing-1)",
+    )
+    expect(label.nextElementSibling?.tagName).toBe("PRE")
+    expect(getComputedStyle(label.closest("li")!).gap).toBe(
+      "var(--chakra-spacing-2)",
+    )
+  }
+  const off = review.getByText("Off command").parentElement!
+  expect(off.previousElementSibling?.textContent).toContain("On command")
+  expect(getComputedStyle(off.parentElement!).gap).toBe(
+    "var(--chakra-spacing-4)",
+  )
+  return review
+}
+
+test("recipe store review spaces global, empty and populated entries consistently", async () => {
+  const api = start()
+  api.read_store_json.mockResolvedValue({
+    status: 200,
+    body: [
+      {
+        ...sampleRecipe,
+        launchOptions: [
+          {
+            name: "OptiScaler FrameGen",
+            enableGlobally: true,
+            on: "-on",
+            off: "-off",
+          },
+          { name: "OptiScaler FrameGen (Off)" },
+        ],
+      },
+    ],
+  })
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Recipe store"))
+  fireEvent.click(await screen.findByText("Renderer pack"))
+  const review = await recipeReview()
+  const legend = review.getByText("Enabled globally")
+  const options = review.getByRole("list", { name: "Launch options to add" })
+  expect(options.previousElementSibling?.contains(legend)).toBe(true)
+  const empty = review.getByText("(Empty)").closest("li")!
+  const populated = review.getByText("On command").closest("li")!
+  expect(getComputedStyle(empty).gap).toBe(getComputedStyle(populated).gap)
+})
+
 test("recipe store reviews a sorted catalog, confirms skipping, retries failures and persists both lists without a game", async () => {
   let settings = JSON.stringify({
     profiles: {
@@ -2963,6 +3034,7 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   fillCatalog("Search recipes", "NDER")
   expect(screen.queryByText("Alpha")).toBeNull()
   fireEvent.click(button("Renderer pack"))
+  const review = await recipeReview()
   await screen.findByText("-off")
   expect(screen.getByText('":"')).toBeTruthy()
   fireEvent.click(button("Add all without review"))
@@ -2971,7 +3043,7 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   fireEvent.click(button("Add all"))
   await screen.findByText("Fixture full")
   expect(JSON.parse(settings).launchOptions).toEqual([])
-  fireEvent.click(button("Add to Launch Options"))
+  fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
   await screen.findByText("Recipe imported")
   const saved = JSON.parse(settings)
   expect(saved.launchOptions).toHaveLength(2)
@@ -3100,7 +3172,8 @@ test("game presets recover missing recipes without selecting them and reset only
   expect(title.nextElementSibling?.textContent).toBe("Wurielle")
   expect(within(heading).getByLabelText("Verified author")).toBeTruthy()
   fireEvent.click(await screen.findByText("Add Renderer pack recipe"))
-  fireEvent.click(await screen.findByText("Add to Launch Options"))
+  const review = await recipeReview()
+  fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
   await screen.findByText("Apply preset")
   expect(
     read().launchOptions.map(
