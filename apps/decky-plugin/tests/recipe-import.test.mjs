@@ -181,9 +181,9 @@ test("recipe review shows commands and merge delimiters, then saves both in one 
   )
   assert.ok(tree.includes("MANGOHUD_CONFIG"))
   assert.ok(tree.includes('\",\"'))
-  assert.ok(tree.includes("Decky Launch Options"))
+  assert.ok(tree.includes("Launch Options"))
   assert.equal(fixture.writes.length, 0)
-  await click(tree, "Add to Decky Launch Options")
+  await click(tree, "Add to Launch Options")
   assert.equal(fixture.writes.length, 1)
   assert.equal(fixture.settings.launchOptions[0].on, recipe.launchOptions[0].on)
   assert.deepEqual(
@@ -249,7 +249,7 @@ test("reimport updates shared rules by ID without resetting app/global choices o
         { ...recipe.environmentVariableMerges[0], delimiter: ";" },
       ],
     })
-    await click(tree, "Add to Decky Launch Options")
+    await click(tree, "Add to Launch Options")
   }
   assert.equal(fixture.settings.launchOptions.length, 1)
   assert.equal(fixture.settings.launchOptions[0].enableGlobally, true)
@@ -290,7 +290,7 @@ for (const collection of [
       const tree = nodes(fixture.modals[0].element)
       assert.ok(tree.includes("Malformed"))
       assert.ok(tree.includes("String ID"))
-      await click(tree, "Add to Decky Launch Options")
+      await click(tree, "Add to Launch Options")
       assert.equal(fixture.modals[0].closed, false)
       assert.deepEqual(fixture.writes, [])
       assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
@@ -312,7 +312,7 @@ for (const legacy of [false, true]) {
       if (legacy) dialog.batchCreateLaunchOptions(entries)
       else dialog.importRecipe({ ...recipe, launchOptions: entries })
       const tree = nodes(fixture.modals[0].element)
-      await click(tree, "Add to Decky Launch Options")
+      await click(tree, "Add to Launch Options")
       assert.deepEqual(fixture.writes, [])
       assert.equal(fixture.modals[0].closed, false)
       assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
@@ -328,7 +328,7 @@ test("missing IDs are generated and an empty delimiter is reviewed and preserved
     environmentVariableMerges: [{ name: "EXAMPLE_FLAGS", delimiter: "" }],
   })
   assert.ok(tree.includes('\"\"'))
-  await click(tree, "Add to Decky Launch Options")
+  await click(tree, "Add to Launch Options")
   const rule = fixture.settings.environmentVariableMerges.find(
     (merge) => merge.name === "EXAMPLE_FLAGS",
   )
@@ -346,7 +346,7 @@ for (const environmentVariableMerges of [undefined, []]) {
           node?.props?.["aria-label"] === "Environment variable merges to add",
       ),
     )
-    await click(tree, "Add to Decky Launch Options")
+    await click(tree, "Add to Launch Options")
     assert.deepEqual(
       fixture.settings.environmentVariableMerges,
       defaultEnvironmentVariableMerges,
@@ -357,8 +357,8 @@ for (const environmentVariableMerges of [undefined, []]) {
 test("the legacy array importer still imports options without changing merge rules", async () => {
   dialog.batchCreateLaunchOptions(recipe.launchOptions)
   const tree = nodes(fixture.modals[0].element)
-  assert.ok(tree.includes("Decky Launch Options"))
-  await click(tree, "Add to Decky Launch Options")
+  assert.ok(tree.includes("Launch Options"))
+  await click(tree, "Add to Launch Options")
   assert.equal(fixture.settings.launchOptions[0].id, "overlay")
   assert.deepEqual(
     fixture.settings.environmentVariableMerges,
@@ -412,8 +412,8 @@ test("a failed save keeps the review open for retry and a pending save disables 
   const gate = Promise.withResolvers()
   const save = fixture.update
   fixture.update = () => gate.promise
-  const busy = await click(tree, "Add to Decky Launch Options")
-  assert.equal(button(busy, "Add to Decky Launch Options").props.disabled, true)
+  const busy = await click(tree, "Add to Launch Options")
+  assert.equal(button(busy, "Add to Launch Options").props.disabled, true)
   assert.equal(button(busy, "Add all without review").props.disabled, true)
   assert.equal(fixture.modals[0].closed, false)
   gate.reject(new Error("offline"))
@@ -421,7 +421,7 @@ test("a failed save keeps the review open for retry and a pending save disables 
   assert.equal(fixture.modals[0].closed, false)
   assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
   fixture.update = save
-  await click(nodes(fixture.modals[0].element), "Add to Decky Launch Options")
+  await click(nodes(fixture.modals[0].element), "Add to Launch Options")
   assert.equal(fixture.modals[0].closed, true)
   assert.equal(fixture.writes.length, 1)
 })

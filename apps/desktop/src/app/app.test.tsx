@@ -2971,7 +2971,7 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   fireEvent.click(button("Add all"))
   await screen.findByText("Fixture full")
   expect(JSON.parse(settings).launchOptions).toEqual([])
-  fireEvent.click(button("Add to Decky Launch Options"))
+  fireEvent.click(button("Add to Launch Options"))
   await screen.findByText("Recipe imported")
   const saved = JSON.parse(settings)
   expect(saved.launchOptions).toHaveLength(2)
@@ -3100,7 +3100,7 @@ test("game presets recover missing recipes without selecting them and reset only
   expect(title.nextElementSibling?.textContent).toBe("Wurielle")
   expect(within(heading).getByLabelText("Verified author")).toBeTruthy()
   fireEvent.click(await screen.findByText("Add Renderer pack recipe"))
-  fireEvent.click(await screen.findByText("Add to Decky Launch Options"))
+  fireEvent.click(await screen.findByText("Add to Launch Options"))
   await screen.findByText("Apply preset")
   expect(
     read().launchOptions.map(

@@ -120,12 +120,12 @@ function RecipeReview({
   const pending = api.pendingConfirmation
   return (
     <Modal
-      title="Decky Launch Options"
+      title="Launch Options"
       close={api.cancel}
       cancelDisabled={api.state !== "reviewing" && api.state !== "awaitingSave"}
       actions={
         <Button disabled={!api.canSubmit} onClick={api.submit}>
-          Add to Decky Launch Options
+          Add to Launch Options
         </Button>
       }
     >

@@ -61,7 +61,7 @@ export function BatchAddLaunchOptions({
   return (
     <ModalRoot onCancel={api.cancel} bAllowFullSize>
       <Focusable flow-children="column">
-        <DialogHeader>Decky Launch Options</DialogHeader>
+        <DialogHeader>Launch Options</DialogHeader>
         <p style={{ margin: "0 0 12px", fontSize: 16 }}>
           An application would like to add the following {importItems}. Please
           review them carefully before accepting. {api.defaultWarning}
@@ -286,7 +286,7 @@ export function BatchAddLaunchOptions({
               disabled={!api.canSubmit}
               onClick={api.submit}
             >
-              Add to Decky Launch Options
+              Add to Launch Options
             </DialogButtonPrimary>
             <DialogButton
               style={{ flex: 1 }}
