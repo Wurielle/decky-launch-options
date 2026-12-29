@@ -32,6 +32,7 @@ function Author({ author }: { author: string }) {
       color="fg.muted"
       fontWeight="normal"
       fontSize="sm"
+      lineHeight="moderate"
     >
       {author.toLowerCase() === "wurielle" && (
         <CircleCheck
@@ -80,7 +81,7 @@ function PresetDialog({
   return (
     <Modal
       title={
-        <Stack as="span" gap="1" align="start" overflowWrap="anywhere">
+        <Stack as="span" gap="0" align="start" overflowWrap="anywhere">
           <span>{preset.name} Preset</span>
           <Author author={preset.author} />
         </Stack>

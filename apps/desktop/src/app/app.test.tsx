@@ -3169,6 +3169,10 @@ test("game presets recover missing recipes without selecting them and reset only
   await screen.findByText("Read first")
   const heading = within(screen.getByRole("dialog")).getByRole("heading")
   const title = within(heading).getByText("Quality Preset")
+  expect(getComputedStyle(title.parentElement!).gap).toBe("0")
+  expect(getComputedStyle(title.nextElementSibling!).lineHeight).toBe(
+    "var(--chakra-line-heights-moderate)",
+  )
   expect(title.nextElementSibling?.textContent).toBe("Wurielle")
   expect(within(heading).getByLabelText("Verified author")).toBeTruthy()
   fireEvent.click(await screen.findByText("Add Renderer pack recipe"))
