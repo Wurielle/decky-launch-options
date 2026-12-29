@@ -1142,7 +1142,7 @@ function Advanced({
   const manualTitle = useId()
   const overrideId = useId()
   const hintId = useId()
-  const showApply = api.showApply && api.canManuallyChange
+  const showApply = api.showApply
   const manualDisabled = disabled || !api.canManuallyChange
   return (
     <>
@@ -1335,6 +1335,7 @@ function Backups({
     capabilities: session.store.capabilities,
     onNotify: session.onNotify,
     onRestored: close,
+    inlineLoadError: true,
   })
   const api = connectBackups(service)
   const prompt = api.pendingConfirmation
@@ -1346,6 +1347,12 @@ function Backups({
             ? "Loading backups..."
             : "Restoring backup..."}
         </StateMessage>
+      ) : api.loadError ? (
+        <ErrorBanner message={api.loadError}>
+          <Button size="xs" onClick={api.reload}>
+            Reload
+          </Button>
+        </ErrorBanner>
       ) : !api.backups.length ? (
         <StateMessage>
           No original launch options backups found for this app.

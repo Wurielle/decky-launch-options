@@ -137,6 +137,93 @@ class SettingsFolderBackupTests(unittest.TestCase):
             )
 
 
+class CommandHistoryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name)
+        self.root = home / "backups"
+        self.folder = self.root / "400"
+        self.plugin = main.Plugin()
+        paths = patch.multiple(
+            main, BACKUPS_PATH=str(self.root), SETTINGS_PATH=str(home / "settings.json")
+        )
+        paths.start()
+        self.addCleanup(paths.stop)
+
+    def history(self):
+        return self.plugin.get_original_launch_options_backups(400)
+
+    async def test_missing_empty_and_unrelated_files(self):
+        self.assertEqual(await self.history(), [])
+        self.assertFalse(self.root.exists())
+        self.folder.mkdir(parents=True)
+        self.assertEqual(await self.history(), [])
+        note = self.folder / "notes.txt"
+        note.write_text("unrelated")
+        await self.plugin.delete_original_launch_options_backups(400)
+        self.assertEqual(note.read_text(), "unrelated")
+        self.assertEqual(await self.history(), [])
+        with self.assertRaises(ValueError):
+            await self.plugin.delete_original_launch_options_backup(400, "../notes.txt")
+
+    async def test_failed_publication_never_replaces_or_exposes_partial_history(self):
+        await self.plugin.backup_original_launch_options(400, "--old")
+        before = await self.history()
+        with patch.object(main.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                await self.plugin.backup_original_launch_options(400, "--new")
+        filename = self.folder / before[0]["id"]
+        with self.assertRaises(FileExistsError):
+            self.plugin._write_backup(filename, "--new")
+        self.assertEqual(list(self.folder.iterdir()), [filename])
+        self.assertEqual(await self.history(), before)
+        await self.plugin.backup_original_launch_options(400, "--new")
+        self.assertEqual([row["command"] for row in await self.history()], ["--new", "--old"])
+
+    async def test_unreadable_row_prevents_partial_list_and_delete(self):
+        await self.plugin.backup_original_launch_options(400, "--old")
+        damaged = self.folder / "2024-01-02T03:04:05.txt"
+        damaged.write_bytes(b"\xff")
+        with self.assertRaisesRegex(RuntimeError, "Invalid UTF-8"):
+            await self.history()
+        with self.assertRaisesRegex(RuntimeError, "Invalid UTF-8"):
+            await self.plugin.delete_original_launch_options_backups(400)
+        with self.assertRaisesRegex(RuntimeError, "Invalid UTF-8"):
+            await self.plugin.backup_original_launch_options(400, "--new")
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+        self.assertEqual(damaged.read_bytes(), b"\xff")
+
+    async def test_partial_delete_restores_exact_ids_and_bytes_before_retry(self):
+        for command in ["--old", "--middle", "雪\r\nline two"]:
+            await self.plugin.backup_original_launch_options(400, command)
+        await self.plugin.backup_original_launch_options(367520, "--other")
+        before = await self.history()
+        blocked = self.folder / before[1]["id"]
+        unlink = Path.unlink
+
+        def fail_second(path, **kwargs):
+            if path == blocked:
+                raise PermissionError("Permission denied")
+            return unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", fail_second):
+            with self.assertRaisesRegex(RuntimeError, "Permission denied"):
+                await self.plugin.delete_original_launch_options_backups(400)
+            self.assertEqual(await self.history(), before)
+            with self.assertRaisesRegex(RuntimeError, "Permission denied"):
+                await self.plugin.delete_original_launch_options_backup(400, blocked.name)
+            self.assertEqual(await self.history(), before)
+            with patch.object(main.os, "link", side_effect=PermissionError()):
+                with self.assertRaisesRegex(RuntimeError, "Could not restore 1"):
+                    await self.plugin.delete_original_launch_options_backups(400)
+        self.assertEqual(await self.history(), before[1:])
+        await self.plugin.delete_original_launch_options_backups(400)
+        self.assertEqual(await self.history(), [])
+        other = await self.plugin.get_original_launch_options_backups(367520)
+        self.assertEqual([row["command"] for row in other], ["--other"])
+
+
 class SettingsFileTests(unittest.TestCase):
     def setUp(self):
         temporary_directory = TemporaryDirectory()

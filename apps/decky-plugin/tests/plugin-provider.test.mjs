@@ -272,6 +272,25 @@ test("the Steam patch passes the selected app or current library route to sync",
   assert.deepEqual(ids, ["620", "42"])
 })
 
+test("the Steam patch reports an automatic Apply backup failure", async (t) => {
+  const { sync, platform, modules, toasts } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
+  sync.autoApplyIfEligible = async () => {
+    throw Error("Cannot access ~/.dlo: Permission denied")
+  }
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ appid: 42 })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(toasts, [
+    {
+      title: "Failed to apply DLO command",
+      body: "Cannot access ~/.dlo: Permission denied",
+      duration: 5000,
+      critical: true,
+    },
+  ])
+})
+
 test("metadata recovery only triggers auto-apply for the still-mounted app", (t) => {
   const { sync, platform, modules, unmount } = fixture(t)
   const listeners = new Set()

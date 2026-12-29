@@ -778,10 +778,8 @@ export function createSettingsService(
   }
 
   async function verifyDeletion(profileKey: string, backupId?: string) {
-    // Decky's Python RPC logs unlink failures and resolves anyway. Fetch even
-    // for closed lists and discard deleted rows before they can be reopened.
-    // Python also returns [] on list errors, so only visible failures can
-    // be detected until the backend exposes an explicit deletion result.
+    // Check for survivors even when the host reported success and the
+    // list is closed. A partially completed deletion is still a failure.
     const filter = { queryKey: backupsKey(profileKey), exact: true }
     // Retire the affected actions immediately while checking the result.
     // A failed unlink will put the row back on the next completed read.
@@ -835,8 +833,7 @@ export function createSettingsService(
     retireBackups(profileKey, backupId)
     let request: Promise<void> | undefined
     try {
-      // Apply only waits for dispatch. A clear must include all history
-      // already dispatched for this app, including by a retired bundle.
+      // Include in-flight saves, even those issued by a retired bundle.
       const earlier = adding.get(profileKey)
       if (backupId === undefined && earlier) {
         await bounded(
@@ -901,11 +898,7 @@ export function createSettingsService(
     flush: () => lastSave,
     backupsQuery,
     isBackupDeleting,
-    async saveBackup(
-      profileKey: string,
-      command: string,
-      options: { dispatchOnly?: boolean } = {},
-    ) {
+    async saveBackup(profileKey: string, command: string) {
       assertWritable()
       const previous = clearing.get(profileKey)
       if (previous) {
@@ -926,10 +919,7 @@ export function createSettingsService(
           if (!additions.size) adding.delete(profileKey)
         })
         .then(() => backups.owner?.refreshAddition(profileKey))
-      // Apply only needs the history RPC dispatched. Its response and any
-      // later list refresh must not stall the per-app Steam operation queue.
-      if (options.dispatchOnly) void saved.catch(() => undefined)
-      else await bounded(saved, "Saving backup")
+      await bounded(saved, "Saving backup")
     },
     async deleteBackup(profileKey: string, backupId: string) {
       assertWritable()

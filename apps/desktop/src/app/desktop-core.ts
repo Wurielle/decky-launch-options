@@ -525,7 +525,6 @@ export async function openCore(
       if (
         disposed ||
         !writable ||
-        automatic(data) ||
         !reviewed.isAuthoritative ||
         reviewed.appId !== id ||
         reviewed.profileKey !== id ||
@@ -538,22 +537,13 @@ export async function openCore(
       )
         throw new Error("Launch options changed or could not be verified")
       const original = current
-      // Revert clears Original after the client restores it. A subsequent
-      // explicit Apply must capture it again, including in the same session.
-      if (needsOriginal()) {
-        await core.settings.update((draft) => {
-          const profile = (draft.profiles[id] ??= profileFactory())
-          profile.originalLaunchOptions = original
-        })
-      }
-      const version = revision
+      let version = revision
       if (original.trim()) await core.settings.saveBackup(id, original)
       function verifyApply() {
         if (
           disposed ||
           version !== revision ||
           current !== original ||
-          automatic(data) ||
           core.settings.isWritePending()
         )
           throw new Error(
@@ -561,6 +551,17 @@ export async function openCore(
           )
       }
       verifyApply()
+      // Revert clears Original after the client restores it. A subsequent
+      // explicit Apply must capture it again, including in the same session.
+      if (needsOriginal()) {
+        await core.settings.update((draft) => {
+          const profile = (draft.profiles[id] ??= profileFactory())
+          profile.originalLaunchOptions = original
+        })
+        // Only the Original update above may advance the scheduled revision.
+        version += 1
+        verifyApply()
+      }
       if (shared)
         await serialize(async () => {
           verifyApply()

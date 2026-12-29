@@ -254,6 +254,29 @@ test("unloading during a slow save leaves displaced arguments intact", async () 
   assert.deepEqual(fixture.writes, [])
 })
 
+test("automatic Apply preserves a prior profile when history fails and can retry", async () => {
+  fixture.live = "--before"
+  fixture.settings.profiles[1] = {
+    state: {},
+    originalLaunchOptions: "--stored",
+  }
+  fixture.release()
+  const before = structuredClone(fixture.settings)
+  const save = fixture.platform.saveBackup
+  fixture.platform.saveBackup = async () => {
+    throw Error("Permission denied")
+  }
+  await assert.rejects(actions.autoApplyIfEligible("1"), /Permission denied/)
+  assert.equal(fixture.live, "--before")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.settings, before)
+  fixture.platform.saveBackup = save
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--before")
+  assert.equal(fixture.live, info.COMMAND)
+})
+
 test("a failed save cannot install DLO or publish an unsaved original", async () => {
   fixture.live = "--original"
   fixture.error = Error("disk full")
@@ -1454,19 +1477,31 @@ test("Set reports the confirmed selection while another UI edit is queued", asyn
   assert.deepEqual(ids(await request(getEvent, { appid: 620 })), ["fsr", "low"])
 })
 
-test("a stalled history backup does not block Set or the next unrelated Get", async () => {
+test("stalled history blocks management but not an unrelated Get", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   withApiOptions()
   fixture.live = "--before"
   const backup = Promise.withResolvers()
-  fixture.platform.saveBackup = () => backup.promise
-  const [set, get] = await Promise.all([
-    request(setEvent, { appid: 620, state: { fsr: true } }),
-    request(getEvent, { appid: 400 }),
-  ])
-  assert.equal(set.managed, true)
+  const started = Promise.withResolvers()
+  fixture.platform.saveBackup = () => {
+    started.resolve()
+    return backup.promise
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await started.promise
+  const get = await request(getEvent, { appid: 400 })
   assert.equal(get.ok, true)
-  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
+  t.mock.timers.tick(5000)
+  const set = await setting
+  assert.equal(set.ok, false)
+  assert.equal(set.settingsSaved, true)
+  assert.equal(set.managed, null)
+  assert.match(set.error, /Saving backup timed out/)
   backup.resolve()
+  await settle()
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "")
+  assert.equal(fixture.live, "--before")
+  assert.deepEqual(fixture.writes, [])
 })
 
 test("Set rejects the whole request if an option has a pending UI deletion", async () => {

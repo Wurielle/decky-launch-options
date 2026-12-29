@@ -3457,3 +3457,87 @@ test("opens developer logs on demand, handles cancellation, truncation and read 
   await screen.findByText("Could not open log: Missing")
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 15000)
+
+test.each([game, shortcut])(
+  "Apply is one-shot on a writable unmanaged $name with automation on",
+  async (target) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({
+        autoManageByScope: { steam: true, "steam-non-steam": true },
+      }),
+    )
+    const api = start({
+      ...library,
+      usesRunner: true,
+      ipcConnected: true,
+      games: [target],
+    })
+    api.read_runner.mockResolvedValue({
+      home: "/home/test",
+      settings: null,
+      ready: false,
+    })
+    api.get_live_launch_options.mockResolvedValue(target.launchOptions)
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for " + target.name,
+      }),
+    )
+    await waitForOptions(target.launchOptions)
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await selectGroup("Advanced")
+    expect(button("Revert").disabled).toBe(true)
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    expect(api.runner_history).not.toHaveBeenCalled()
+    const apply = button("Apply")
+    expect(apply.disabled).toBe(false)
+    fireEvent.click(apply)
+    fireEvent.click(apply)
+    await screen.findByText("Applied DLO command")
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        appId: target.appId,
+        expectedValue: target.launchOptions,
+        launchOptions: "~/.dlo/run %command%",
+        ...("shortcutId" in target ? { shortcutId: target.shortcutId } : {}),
+      }),
+    )
+    const change = api.save_runner_settings.mock.calls[0][0].change
+    expect(
+      JSON.parse(change.settings).profiles[target.appId].originalLaunchOptions,
+    ).toBe(target.launchOptions)
+    expect(api.runner_history).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: { action: "save", command: target.launchOptions },
+      }),
+    )
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+    expect(button("Revert").disabled).toBe(true)
+  },
+)
+
+test("backup load failure stays in the dialog and Reload replaces the error with history", async () => {
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockResolvedValue({
+    home: "/home/test",
+    settings: null,
+    ready: true,
+  })
+  api.runner_history
+    .mockRejectedValueOnce(new Error("Permission denied"))
+    .mockResolvedValue([
+      { id: "a.txt", date: "2026-03-10T12:01:00Z", command: "-old" },
+    ])
+  await openEditor()
+  await selectGroup("Advanced")
+  fireEvent.click(button("Backups actions"))
+  fireEvent.click(await screen.findByText("Show"))
+  const dialog = within(await screen.findByRole("dialog"))
+  await dialog.findByText("Failed to load backups. Permission denied")
+  expect(dialog.queryByText(/No original launch options backups/)).toBeNull()
+  fireEvent.click(dialog.getByRole("button", { name: "Reload" }))
+  await dialog.findByDisplayValue("-old")
+  expect(screen.queryByText(/Failed to load backups/)).toBeNull()
+})

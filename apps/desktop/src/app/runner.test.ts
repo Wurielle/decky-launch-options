@@ -309,3 +309,42 @@ test("manual Apply never replaces the live command after a failed Linux preparat
   expect(apply).not.toHaveBeenCalled()
   expect(snapshot().currentCommand).toBe("-original")
 })
+
+test("explicit Apply with auto on rejects a stale second request after one write", async () => {
+  const { core, snapshot, save, apply, file } = await setup("-old")
+  const reviewed = snapshot()
+  await core.flush()
+  expect(save).not.toHaveBeenCalled()
+  const [first, second] = await Promise.allSettled([
+    core.sync.applyManagedCommand(reviewed),
+    core.sync.applyManagedCommand(reviewed),
+  ])
+  expect(first.status).toBe("fulfilled")
+  expect(second.status).toBe("rejected")
+  await core.flush()
+  expect(apply).toHaveBeenCalledOnce()
+  expect(save).toHaveBeenCalledOnce()
+  expect(file().profiles["7"].originalLaunchOptions).toBe("-old")
+})
+
+test("manual Apply preserves an empty saved Original when backup fails", async () => {
+  const { core, snapshot, save, apply } = await setup("-new", {
+    profiles: {
+      7: {
+        state: {},
+        disableAutoManageLaunchOptions: true,
+        originalLaunchOptions: "",
+      },
+    },
+  })
+  vi.spyOn(core.settings, "saveBackup").mockRejectedValueOnce(
+    new Error("Permission denied"),
+  )
+  await expect(core.sync.applyManagedCommand(snapshot())).rejects.toThrow(
+    "Permission denied",
+  )
+  expect(save).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+  expect(core.settings.actions.getAppOriginalLaunchOptions("7")).toBe("")
+  expect(snapshot().currentCommand).toBe("-new")
+})

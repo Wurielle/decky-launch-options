@@ -1,3 +1,4 @@
+import { toaster } from "@decky/api"
 import { useParams } from "@decky/ui"
 import { PropsWithChildren, useEffect } from "react"
 import { platformAdapter } from "../adapters/decky"
@@ -20,7 +21,12 @@ export function ApplyLaunchOptions(
         .autoApplyIfEligible(id, undefined, original.unchanged)
         .finally(original.stop)
         .catch((error) => {
-          console.error("DLO automatic apply failed", error)
+          toaster.toast({
+            title: "Failed to apply DLO command",
+            body: error instanceof Error ? error.message : String(error),
+            duration: 5000,
+            critical: true,
+          })
         })
     })
     return () => {

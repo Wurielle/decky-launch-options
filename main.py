@@ -29,6 +29,7 @@ SETTINGS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'settings.json')}"
 DEBUG_LOG_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'debug.log')}"
 BACKUPS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'backups')}"
 JSON_FILE_LOCK = threading.RLock()
+BACKUP_LOCK = threading.Lock()
 
 PY_LAUNCHER_PATH = os.path.join(decky.DECKY_PLUGIN_DIR, "run.py")
 
@@ -351,7 +352,16 @@ class Plugin:
         if not appid.isdigit():
             raise ValueError(f"Invalid Steam app id: {appid}")
 
-        return Path(BACKUPS_PATH) / appid
+        root = Path(BACKUPS_PATH)
+        folder = root / appid
+        for directory in (root, folder):
+            try:
+                mode = directory.lstat().st_mode
+            except FileNotFoundError:
+                break
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(f"Expected a backup directory: {directory.name}")
+        return folder
 
     def _is_dlo_launch_options_command(self, command):
         return (
@@ -360,115 +370,123 @@ class Plugin:
             or FULL_SH_COMMAND_PATH in command
         )
 
-    def _should_backup_original_launch_options(self, appid, command):
-        if not isinstance(command, str) or not command.strip():
-            return False
-
-        if self._is_dlo_launch_options_command(command):
-            return False
-
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
-            return True
-
-        return True
+    def _write_backup(self, path, command):
+        # Publish only a complete file. A timestamp collision or concurrent
+        # restoration must never overwrite an existing backup.
+        temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
+        stream = temporary.open("xb")
+        try:
+            with stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(command.encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def _backup_original_launch_options(self, appid, command):
-        if not self._should_backup_original_launch_options(appid, command):
+        if not command.strip():
             return
-
-        backup_folder_path = self._get_backup_folder_path(appid)
-        backup_folder_path.mkdir(parents=True, exist_ok=True)
-
+        folder = self._get_backup_folder_path(appid)
+        folder.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().astimezone().isoformat(timespec='microseconds')
-        backup_path = backup_folder_path / f"{timestamp}.txt"
-        backup_path.write_text(command, encoding='utf-8')
+        self._write_backup(folder / f"{timestamp}.txt", command)
 
     def _backup_original_launch_options_with_existing(self, appid, command):
+        # As on desktop, an unreadable history must not be extended blindly.
+        self._get_original_launch_options_backups(appid)
         self._backup_existing_original_launch_options()
+        # The live Steam adapter has already classified the field. An
+        # unmanaged command can contain the launcher path as literal text.
         self._backup_original_launch_options(appid, command)
 
     def _get_original_launch_options_backups(self, appid):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
+        folder = self._get_backup_folder_path(appid)
+        # glob() and exists() can hide permission errors. Only a missing
+        # directory is equivalent to an empty history.
+        try:
+            entries = list(folder.iterdir())
+        except FileNotFoundError:
             return []
-
         backups = []
-        for backup_path in backup_folder_path.glob("*.txt"):
-            try:
-                timestamp = datetime.fromisoformat(backup_path.stem)
-                backups.append({
-                    "id": backup_path.name,
-                    "date": timestamp.isoformat(),
-                    "command": backup_path.read_text(encoding='utf-8'),
-                })
-            except (OSError, IOError, ValueError):
+        for path in entries:
+            if path.suffix != ".txt":
                 continue
-
+            try:
+                timestamp = datetime.fromisoformat(path.stem)
+            except ValueError:
+                continue
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise OSError("Expected a regular backup file.")
+            backups.append({
+                "id": path.name,
+                "date": timestamp.isoformat(),
+                "command": path.read_bytes().decode("utf-8"),
+            })
         backups.sort(key=lambda backup: backup["date"], reverse=True)
         return backups
 
-    async def backup_original_launch_options(self, appid, command):
+    def _delete_original_launch_options_backups(self, appid, backup_id=None):
+        folder = self._get_backup_folder_path(appid)
+        # Read all requested rows before removing any. Keep the original
+        # bytes and filenames available if an unlink fails partway through.
+        rows = self._get_original_launch_options_backups(appid)
+        removed = []
         try:
-            await asyncio.to_thread(
-                self._backup_original_launch_options_with_existing,
-                appid,
-                command,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to backup original launch options for {appid}: {e}")
+            for row in rows:
+                if backup_id is None or row["id"] == backup_id:
+                    (folder / row["id"]).unlink()
+                    removed.append(row)
+        except OSError as error:
+            failed = 0
+            for row in removed:
+                try:
+                    self._write_backup(folder / row["id"], row["command"])
+                except OSError:
+                    failed += 1
+            if failed:
+                raise RuntimeError(
+                    f"Deletion was incomplete. Could not restore {failed} backup(s). "
+                    "Reload to check the remaining backups."
+                ) from error
+            raise
+
+    def _history_operation(self, operation, *args):
+        # Do not let a local Show, Apply or Delete observe a partial clear.
+        with BACKUP_LOCK:
+            try:
+                return operation(*args)
+            except UnicodeDecodeError as error:
+                raise RuntimeError("Cannot access ~/.dlo: Invalid UTF-8 in backup.") from error
+            except OSError as error:
+                raise RuntimeError(
+                    f"Cannot access ~/.dlo: {error.strerror or error}"
+                ) from error
+
+    async def backup_original_launch_options(self, appid, command):
+        await asyncio.to_thread(
+            self._history_operation, self._backup_original_launch_options_with_existing,
+            appid, command,
+        )
 
     async def get_original_launch_options_backups(self, appid):
-        try:
-            return await asyncio.to_thread(
-                self._get_original_launch_options_backups,
-                appid,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to get original launch options backups for {appid}: {e}")
-            return []
-
-    def _delete_original_launch_options_backup(self, appid, backup_id):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        backup_path = backup_folder_path / str(backup_id)
-        if (
-            backup_path.parent != backup_folder_path
-            or backup_path.suffix != ".txt"
-            or not backup_path.exists()
-        ):
-            return
-
-        backup_path.unlink()
+        return await asyncio.to_thread(
+            self._history_operation, self._get_original_launch_options_backups, appid,
+        )
 
     async def delete_original_launch_options_backup(self, appid, backup_id):
-        try:
-            await asyncio.to_thread(
-                self._delete_original_launch_options_backup,
-                appid,
-                backup_id,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to delete original launch options backup for {appid}: {e}")
-
-    def _delete_original_launch_options_backups(self, appid):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
-            return
-
-        for backup_path in backup_folder_path.glob("*.txt"):
-            try:
-                backup_path.unlink()
-            except (OSError, IOError):
-                continue
+        if not isinstance(backup_id, str) or Path(backup_id).name != backup_id:
+            raise ValueError("Invalid backup ID.")
+        await asyncio.to_thread(
+            self._history_operation, self._delete_original_launch_options_backups,
+            appid, backup_id,
+        )
 
     async def delete_original_launch_options_backups(self, appid):
-        try:
-            await asyncio.to_thread(
-                self._delete_original_launch_options_backups,
-                appid,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to delete original launch options backups for {appid}: {e}")
+        await asyncio.to_thread(
+            self._history_operation, self._delete_original_launch_options_backups, appid,
+        )
 
     def _backup_existing_original_launch_options(self):
         backups_path = Path(BACKUPS_PATH)
@@ -489,15 +507,18 @@ class Plugin:
                 continue
 
             original_launch_options = profile.get("originalLaunchOptions")
-            if not original_launch_options:
+            if (not isinstance(original_launch_options, str)
+                    or self._is_dlo_launch_options_command(original_launch_options)):
                 continue
 
             self._backup_original_launch_options(appid, original_launch_options)
 
     async def backup_existing_original_launch_options(self):
         try:
-            await asyncio.to_thread(self._backup_existing_original_launch_options)
-        except (OSError, IOError, TypeError, ValueError) as e:
+            await asyncio.to_thread(
+                self._history_operation, self._backup_existing_original_launch_options,
+            )
+        except (RuntimeError, TypeError, ValueError) as e:
             log(f"Failed to backup existing original launch options: {e}")
 
     async def cleanup(self):
