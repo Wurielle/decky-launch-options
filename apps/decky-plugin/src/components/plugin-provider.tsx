@@ -1,5 +1,13 @@
 import { toaster } from "@decky/api"
-import { ConfirmModal, DialogButton, showModal } from "@decky/ui"
+import {
+  ConfirmModal,
+  DialogBody,
+  DialogHeader,
+  DialogFooter,
+  DialogButton,
+  ModalRoot,
+  showModal,
+} from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
 import {
   createContext,
@@ -129,6 +137,7 @@ interface ConfirmationDialog {
   description: string
   okText?: string
   cancelText?: string
+  cancelFirst?: boolean
 }
 
 export function useConfirmation(
@@ -148,15 +157,34 @@ export function useConfirmation(
       if (close) modal.Close()
       action()
     }
+    const onCancel = () => finish(cancel, true)
+    const onOK = () => finish(confirm, true)
+    const cancelText = dialog.cancelText ?? "Cancel"
+    const okText = dialog.okText ?? "Confirm"
+    // ConfirmModal has no initial focus prop. For destructive resets put
+    // Cancel first in the controller order and focus it on mount.
     const modal = showModal(
-      <ConfirmModal
-        strTitle={dialog.title}
-        strDescription={dialog.description}
-        strOKButtonText={dialog.okText ?? "Confirm"}
-        strCancelButtonText={dialog.cancelText ?? "Cancel"}
-        onOK={() => finish(confirm, true)}
-        onCancel={() => finish(cancel, true)}
-      />,
+      dialog.cancelFirst ? (
+        <ModalRoot onCancel={onCancel} onEscKeypress={onCancel}>
+          <DialogHeader>{dialog.title}</DialogHeader>
+          <DialogBody>{dialog.description}</DialogBody>
+          <DialogFooter style={{ display: "flex", gap: 12 }}>
+            <DialogButton ref={(button) => button?.focus()} onClick={onCancel}>
+              {cancelText}
+            </DialogButton>
+            <DialogButton onClick={onOK}>{okText}</DialogButton>
+          </DialogFooter>
+        </ModalRoot>
+      ) : (
+        <ConfirmModal
+          strTitle={dialog.title}
+          strDescription={dialog.description}
+          strOKButtonText={okText}
+          strCancelButtonText={cancelText}
+          onOK={onOK}
+          onCancel={onCancel}
+        />
+      ),
       undefined,
       { strTitle: dialog.title, fnOnClose: () => finish(cancel, false) },
     )

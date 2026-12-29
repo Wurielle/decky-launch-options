@@ -157,3 +157,57 @@ test("an opaque adapter key and imported toggle IDs stay independent in the live
   assert.equal(api().tabCounts.local, 2)
   assert.ok(api().localItems.every((item) => item.isChecked === true))
 })
+
+test("selection reset requires a current confirmation and rolls back a failed save", async (t) => {
+  const fixture = setup(t)
+  const { platform, settings, events, store } = fixture
+  const key = store.toProfileKey(appId)
+  platform.data.launchOptions = [{ id: "sample", on: "--sample" }]
+  platform.data.profiles = {
+    [key]: profileFactory({
+      state: { sample: true },
+      originalLaunchOptions: "keep",
+    }),
+  }
+  const notices = []
+  await settings.load()
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+    onNotify: (notice) => notices.push(notice),
+  })
+  await settle()
+  api().resetSelection()
+  await settle()
+  const first = api()
+  assert.deepEqual(first.pendingConfirmation, { type: "resetSelection" })
+  first.cancel()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  api().resetSelection()
+  await settle()
+  first.confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation.type, "resetSelection")
+  assert.equal(events.length, 0)
+  const save = platform.saveSettings
+  platform.saveSettings = async () => {
+    throw new Error("storage full")
+  }
+  api().confirm()
+  await settle()
+  assert.equal(api().pendingConfirmation, null)
+  assert.equal(notices.at(-1).title, "Failed to save launch options")
+  assert.equal(notices.at(-1).body, "storage full")
+  assert.deepEqual(settings.store.state.profiles[key].state, { sample: true })
+  platform.saveSettings = save
+  api().resetSelection()
+  await settle()
+  const last = api()
+  last.confirm()
+  last.confirm()
+  await settle()
+  assert.deepEqual(events, ["save"])
+  assert.deepEqual(platform.data.profiles[key].state, {})
+  assert.equal(platform.data.profiles[key].originalLaunchOptions, "keep")
+})

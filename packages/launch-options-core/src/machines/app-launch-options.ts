@@ -42,11 +42,13 @@ type Confirmation =
     }
   | { type: "deleteGroup"; group: string; ids: string[] }
   | { type: "deleteAllBackups" }
+  | { type: "resetSelection" }
 
 type Pending = { dialog: Confirmation; targets: LaunchOption[] }
 
 function stillReviewed({ dialog, targets }: Pending, options: LaunchOption[]) {
-  if (dialog.type === "deleteAllBackups") return true
+  if (dialog.type === "deleteAllBackups" || dialog.type === "resetSelection")
+    return true
   // Rename applies to the whole group. Deletions only apply to the exact
   // records reviewed, so unrelated additions need not invalidate a dialog.
   if (dialog.type === "renameGroup")
@@ -430,9 +432,6 @@ function edit(params: Params<Schema>) {
   const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
-    case "RESET_SELECTION":
-      actions.resetAppLaunchOptionSelection(key)
-      break
     case "TOGGLE_OPTION": {
       const rendered =
         event.rendered ?? options.find((item) => item.id === event.id)
@@ -484,7 +483,9 @@ function edit(params: Params<Schema>) {
       if (!review || !stillReviewed(review, options)) return
       const { dialog: pending, targets } = review
       if (pending.type === "deleteAllBackups") return
-      if (pending.type === "renameGroup") {
+      if (pending.type === "resetSelection") {
+        actions.resetAppLaunchOptionSelection(key)
+      } else if (pending.type === "renameGroup") {
         actions.updateLaunchOptionsGroup(
           pending.group,
           pending.nextGroup,
@@ -513,7 +514,12 @@ function edit(params: Params<Schema>) {
 function request({ prop, context, event }: Params<Schema>) {
   context.set("confirmationId", (id) => id + 1)
   const options = prop("settings").store.state.launchOptions
-  if (event.type === "RENAME_GROUP" || event.type === "REQUEST_DELETE_GROUP") {
+  if (event.type === "RESET_SELECTION") {
+    context.set("pending", { dialog: { type: "resetSelection" }, targets: [] })
+  } else if (
+    event.type === "RENAME_GROUP" ||
+    event.type === "REQUEST_DELETE_GROUP"
+  ) {
     const { group } = event
     const targets = options.filter((item) => item.group === group)
     if (
@@ -669,7 +675,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
     ready: {
       on: {
         SELECT_TAB: { guard: "available", actions: ["selectTab"] },
-        RESET_SELECTION: { guard: "available", actions: ["edit"] },
+        RESET_SELECTION: { guard: "available", actions: ["request"] },
         TOGGLE_OPTION: { guard: "available", actions: ["edit"] },
         SELECT_VALUE_ID: { guard: "available", actions: ["edit"] },
         DUPLICATE_OPTION: { guard: "available", actions: ["edit"] },

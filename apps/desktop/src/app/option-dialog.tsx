@@ -31,17 +31,21 @@ export function Modal({
   actions,
   cancelLabel = "Cancel",
   cancelDisabled,
+  focusCancel,
 }: {
   cancelLabel?: string
   cancelDisabled?: boolean
+  focusCancel?: boolean
   title: ReactNode
   close: () => void
   children: ReactNode
   actions?: ReactNode
 }) {
+  const cancel = useRef<HTMLButtonElement>(null)
   return (
     <Dialog.Root
       open
+      initialFocusEl={focusCancel ? () => cancel.current : undefined}
       onOpenChange={({ open }) => {
         if (!open) close()
       }}
@@ -61,6 +65,7 @@ export function Modal({
             {actions ? (
               <Dialog.Footer>
                 <Button
+                  ref={cancel}
                   variant="outline"
                   disabled={cancelDisabled}
                   onClick={close}
@@ -103,6 +108,7 @@ export function Confirmation({
     <Modal
       title={title}
       close={api.cancel}
+      focusCancel
       actions={
         <Button
           colorPalette={action === "Delete" ? "red" : undefined}

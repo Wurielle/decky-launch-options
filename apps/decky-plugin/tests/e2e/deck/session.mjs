@@ -136,7 +136,10 @@ export async function exercise(bundle, rpc) {
   }
   const props = (k) => [...controls[k].values()]
   const button = (label) =>
-    props("ButtonItem").find((b) => b.children === label)
+    props("ButtonItem").find(
+      (b) =>
+        b.children === label && b.label !== "Reset launch options selection",
+    )
   const toggle = (prefix) =>
     props("ToggleField").find((b) => b.label.startsWith(prefix))
   const actionButtons = (label) =>

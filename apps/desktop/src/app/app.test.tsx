@@ -3026,7 +3026,28 @@ test("Presets precedes Advanced and centers standalone states at the details sec
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
+async function resetSelectionPrompt() {
+  const prompt = within(
+    await screen.findByRole("dialog", {
+      name: "Reset launch options selection",
+    }),
+  )
+  expect(
+    prompt.getByText(
+      "Do you want to reset the launch options selection for this app?",
+    ),
+  ).toBeTruthy()
+  await waitFor(() =>
+    expect(document.activeElement).toBe(prompt.getByText("Cancel")),
+  )
+  return prompt
+}
+
 test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
+  // jsdom has no layout. Chakra checks button dimensions before moving focus.
+  vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
+    80,
+  )
   const api = start()
   const preset = {
     id: "render",
@@ -3073,18 +3094,29 @@ test("game presets recover missing recipes without selecting them and reset only
   fireEvent.click(button("Apply preset"))
   await screen.findByLabelText("Preset selected")
   await waitFor(() => expect(read().profiles["100"].state.renderer).toBe(true))
-  fireEvent.click(button("Advanced"))
-  fireEvent.click(
-    await screen.findByRole("button", {
-      name: "Reset launch options selection",
-    }),
-  )
+  async function openPresetReset() {
+    fireEvent.click(button("Preset actions"))
+    fireEvent.click(
+      await screen.findByText("Reset launch options selection", {
+        selector: '[data-part="item-text"]',
+      }),
+    )
+    return resetSelectionPrompt()
+  }
+  const cancel = await openPresetReset()
+  fireEvent.click(cancel.getByText("Cancel"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(read().profiles["100"].state.renderer).toBe(true)
+  expect(screen.getByLabelText("Preset selected")).toBeTruthy()
+  const confirm = await openPresetReset()
+  fireEvent.click(confirm.getByText("Reset"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   await waitFor(() => expect(read().profiles["100"].state).toEqual({}))
   expect(read().profiles["100"].originalLaunchOptions).toBe("-current")
   expect(read().profiles["201"].state).toEqual({ show: true })
-  fireEvent.click(button("Presets"))
-  await screen.findByText("Use")
-  expect(screen.queryByLabelText("Preset selected")).toBeNull()
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Preset selected")).toBeNull(),
+  )
   fireEvent.click(button("Preset actions"))
   fireEvent.click(
     await screen.findByText("Open recipe store", {
@@ -3161,6 +3193,10 @@ test("extensionless store URLs validate metadata, disambiguate branches and pres
 }, 20000)
 
 test("only explicit Off highlights a preset switch command and selection reset returns it to inactive", async () => {
+  // jsdom has no layout. Chakra checks button dimensions before moving focus.
+  vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
+    80,
+  )
   localStorage.setItem(
     "dlo.desktop.preferences",
     JSON.stringify({ showCommands: true }),
@@ -3190,11 +3226,20 @@ test("only explicit Off highlights a preset switch command and selection reset r
   fireEvent.click(screen.getByText("Sample"))
   await waitFor(() => expect(off()).toBe("var(--dlo-emphasis)"))
   fireEvent.click(button("Advanced"))
-  fireEvent.click(
-    await screen.findByRole("button", {
-      name: "Reset launch options selection",
-    }),
-  )
+  const trigger = await screen.findByRole("button", {
+    name: "Reset launch options selection",
+  })
+  fireEvent.click(trigger)
+  const prompt = await resetSelectionPrompt()
+  fireEvent.keyDown(prompt.getByText("Cancel"), { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(
+    JSON.parse(localStorage.getItem("dlo.desktop.steam.1234")!).profiles["100"]
+      .state,
+  ).toEqual({ sample: false })
+  fireEvent.click(trigger)
+  fireEvent.click((await resetSelectionPrompt()).getByText("Reset"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   fireEvent.click(screen.getByText("Local"))
   await screen.findByText("OFF: -off")
   await waitFor(() => expect(off()).toBe(""))

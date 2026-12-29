@@ -22,7 +22,12 @@ const loadPage = compileView("views/[_appid]/index.tsx")
 
 // The journey owns both live machines. Render only the requested tab and
 // leave Decky controls as props so clicks and edits use the page callbacks.
-export function appPage(appid, { p, h }, showModal) {
+export function appPage(
+  appid,
+  { p, h },
+  showModal,
+  useConfirmation = () => {},
+) {
   let tabs
   const jsx = (type, props) => {
     if (type === "tabs") tabs = props.tabs
@@ -46,7 +51,7 @@ export function appPage(appid, { p, h }, showModal) {
     },
     "../../../../components/plugin-provider": {
       usePlugin: () => ({}),
-      useConfirmation() {},
+      useConfirmation,
     },
     "@zag-js/react": {
       useMachine: (_, { appId }) => ({ [portal]: p, [hollow]: h })[appId],

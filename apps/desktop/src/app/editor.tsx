@@ -280,6 +280,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     )
   }
   const error = state.notice || runError
+  // Advanced actions such as selection reset can sit well below the banner.
+  useEffect(() => {
+    if (!error || activeTab !== "__advanced") return
+    const frame = requestAnimationFrame(() =>
+      page.current?.scrollTo?.({ top: 0 }),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [activeTab, error])
   return (
     <>
       <Box
@@ -474,32 +482,43 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           close={() => setRename(undefined)}
         />
       )}
-      {prompt && prompt.type !== "renameGroup" && (
+      {prompt?.type === "resetSelection" ? (
         <Confirmation
           api={api}
-          action={prompt.type === "deleteOption" ? "Confirm" : "Delete"}
-          title={
-            prompt.type === "deleteOption"
-              ? prompt.valueId
-                ? "Remove launch options"
-                : "Remove launch option"
-              : prompt.type === "deleteGroup"
-                ? "Delete group"
-                : "Delete original launch options backups"
-          }
+          action="Reset"
+          title="Reset launch options selection"
         >
-          {prompt.type === "deleteGroup"
-            ? "Delete all " +
-              prompt.ids.length +
-              ' launch options in "' +
-              prompt.group +
-              '"?'
-            : prompt.type === "deleteOption"
-              ? prompt.valueId
-                ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
-                : `Do you want to remove the "${prompt.name || "Unnamed"}" launch option?`
-              : "Delete all original launch options backups for this app?"}
+          Do you want to reset the launch options selection for this app?
         </Confirmation>
+      ) : (
+        prompt &&
+        prompt.type !== "renameGroup" && (
+          <Confirmation
+            api={api}
+            action={prompt.type === "deleteOption" ? "Confirm" : "Delete"}
+            title={
+              prompt.type === "deleteOption"
+                ? prompt.valueId
+                  ? "Remove launch options"
+                  : "Remove launch option"
+                : prompt.type === "deleteGroup"
+                  ? "Delete group"
+                  : "Delete original launch options backups"
+            }
+          >
+            {prompt.type === "deleteGroup"
+              ? "Delete all " +
+                prompt.ids.length +
+                ' launch options in "' +
+                prompt.group +
+                '"?'
+              : prompt.type === "deleteOption"
+                ? prompt.valueId
+                  ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
+                  : `Do you want to remove the "${prompt.name || "Unnamed"}" launch option?`
+                : "Delete all original launch options backups for this app?"}
+          </Confirmation>
+        )
       )}
     </>
   )

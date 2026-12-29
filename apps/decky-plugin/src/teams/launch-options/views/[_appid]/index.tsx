@@ -72,6 +72,14 @@ function confirmationDialog(pending: AppApi["pendingConfirmation"]) {
             title: "Remove launch option",
             description: `Do you want to remove the "${pending.name || "Unnamed"}" launch option?`,
           }
+    case "resetSelection":
+      return {
+        title: "Reset launch options selection",
+        description:
+          "Do you want to reset the launch options selection for this app?",
+        okText: "Reset",
+        cancelFirst: true,
+      }
     case "deleteAllBackups":
       return {
         title: "Delete original launch options backups",
@@ -349,6 +357,13 @@ function AdvancedTab({ api }: { api: AppApi }) {
           />
         </Field>
       )}
+      <ButtonItem
+        label="Reset launch options selection"
+        disabled={busy}
+        onClick={api.resetSelection}
+      >
+        Reset
+      </ButtonItem>
     </Focusable>
   )
 }

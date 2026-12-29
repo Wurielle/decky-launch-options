@@ -56,8 +56,11 @@ function fixture(t) {
     "@decky/ui": {
       useParams: () => params,
       ConfirmModal: "ConfirmModal",
+      ModalRoot: "ModalRoot",
+      DialogButton: "DialogButton",
+      DialogFooter: "DialogFooter",
       showModal({ type, props }, _parent, { fnOnClose }) {
-        assert.equal(type, "ConfirmModal")
+        assert.ok(type === "ConfirmModal" || type === "ModalRoot")
         const modal = {
           props,
           dismiss: fnOnClose,
@@ -256,6 +259,54 @@ test("cancel and host dismissal each cancel once, cleanup never cancels a later 
     { type: "CANCEL", confirmationId: 1 },
     { type: "CANCEL", confirmationId: 2 },
   ])
+})
+
+test("selection reset focuses Cancel and only an explicit Reset confirms once", (t) => {
+  const { useConfirmation, modals } = fixture(t)
+  const events = []
+  for (const [id, action] of [
+    "cancel",
+    "back",
+    "escape",
+    "dismiss",
+    "reset",
+  ].entries()) {
+    useConfirmation(
+      connectConfirmation(id, (event) => events.push(event)),
+      {
+        title: "Reset launch options selection",
+        description:
+          "Do you want to reset the launch options selection for this app?",
+        okText: "Reset",
+        cancelFirst: true,
+      },
+    )
+    const modal = modals[id]
+    const [header, body, footer] = modal.props.children
+    assert.equal(header.props.children, "Reset launch options selection")
+    assert.equal(
+      body.props.children,
+      "Do you want to reset the launch options selection for this app?",
+    )
+    const [cancel, reset] = footer.props.children
+    assert.equal(cancel.props.children, "Cancel")
+    assert.equal(reset.props.children, "Reset")
+    const focus = t.mock.fn()
+    cancel.props.ref({ focus })
+    assert.equal(focus.mock.callCount(), 1)
+    if (action === "back") modal.props.onCancel()
+    if (action === "escape") modal.props.onEscKeypress()
+    if (action === "dismiss") modal.dismiss()
+    if (action === "cancel") cancel.props.onClick()
+    if (action === "reset") reset.props.onClick()
+    reset.props.onClick()
+    modal.dismiss()
+    assert.equal(events.length, id + 1)
+    assert.deepEqual(events[id], {
+      type: action === "reset" ? "CONFIRM" : "CANCEL",
+      confirmationId: id,
+    })
+  }
 })
 
 test("the Steam patch passes the selected app or current library route to sync", (t) => {
