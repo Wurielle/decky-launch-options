@@ -2,7 +2,9 @@
 // session (or a saved minimized/hidden flag) are unsafe on a different display.
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Mutex};
-use tauri::{Manager, Monitor, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    LogicalSize, Manager, Monitor, PhysicalSize, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 struct State {
@@ -38,13 +40,45 @@ fn origin(monitor: &Monitor) -> (i32, i32) {
     (monitor.position().x, monitor.position().y)
 }
 
-// Keep the title bar reachable if a monitor was removed or its scale changed.
-fn fit(size: f64, min: f64, available: f64, offset: f64) -> (f64, f64) {
-    let size = size.clamp(min, available.max(min));
-    (size, offset.clamp(0., (available - size).max(0.)))
+// Allow room for the title bar when fitting a window to a short display.
+// Work areas are physical pixels, GTK widget requests are already logical.
+fn client_area(work: PhysicalSize<u32>, scale: f64) -> LogicalSize<f64> {
+    const TITLE_BAR_ALLOWANCE: f64 = 48.;
+    let size = work.to_logical::<f64>(scale);
+    LogicalSize::new(
+        size.width.floor().max(1.),
+        (size.height.floor() - TITLE_BAR_ALLOWANCE).max(1.),
+    )
 }
 
-fn restore(app: &tauri::App, config: &mut tauri::utils::config::WindowConfig, state: &State) {
+fn minimum(target: LogicalSize<f64>, area: LogicalSize<f64>) -> LogicalSize<f64> {
+    LogicalSize::new(target.width.min(area.width), target.height.min(area.height))
+}
+
+fn apply_minimum(window: &WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    // On Wayland, GTK counts client-side decorations towards the window
+    // geometry hints. Give the webview container its own content minimum.
+    #[cfg(target_os = "linux")]
+    gtk::prelude::WidgetExt::set_size_request(
+        &window.default_vbox()?,
+        size.width as i32,
+        size.height as i32,
+    );
+    window.set_min_size(Some(size))
+}
+
+// Keep the title bar reachable if a monitor was removed or its scale changed.
+fn fit(size: f64, min: f64, available: f64, offset: f64) -> (f64, f64) {
+    let size = size.clamp(min.min(available), available);
+    (size, offset.clamp(0., available - size))
+}
+
+fn restore(
+    app: &tauri::App,
+    config: &mut tauri::utils::config::WindowConfig,
+    state: &State,
+    target: LogicalSize<f64>,
+) -> LogicalSize<f64> {
     let placement = state.placement.as_ref();
     let monitors = app.available_monitors().unwrap_or_default();
     let primary = app.primary_monitor().ok().flatten();
@@ -52,19 +86,24 @@ fn restore(app: &tauri::App, config: &mut tauri::utils::config::WindowConfig, st
         .and_then(|p| monitors.iter().find(|m| origin(m) == p.monitor))
         .or(primary.as_ref())
         .or_else(|| monitors.first());
-    let Some(monitor) = monitor else { return };
+    let Some(monitor) = monitor else {
+        return target;
+    };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let size = area.size.to_logical::<f64>(scale);
+    let size = client_area(area.size, scale);
+    let min = minimum(target, size);
+    config.min_width = Some(min.width);
+    config.min_height = Some(min.height);
     let (width, x) = fit(
         state.width,
-        config.min_width.unwrap_or(1.),
+        min.width,
         size.width,
         placement.map_or(0., |p| p.x),
     );
     let (height, y) = fit(
         state.height,
-        config.min_height.unwrap_or(1.),
+        min.height,
         size.height,
         placement.map_or(0., |p| p.y),
     );
@@ -76,6 +115,7 @@ fn restore(app: &tauri::App, config: &mut tauri::utils::config::WindowConfig, st
         config.x = Some(start.x + x);
         config.y = Some(start.y + y);
     }
+    min
 }
 
 fn capture(window: &WebviewWindow, state: &mut State, can_position: bool) -> tauri::Result<()> {
@@ -138,7 +178,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !can_position {
         state.placement = None;
     }
-    restore(app, &mut config, &state);
+    // Keep the configured floor independent of the last normal or maximized
+    // bounds and of any temporary limit on a smaller monitor.
+    let target = LogicalSize::new(
+        config.min_width.unwrap_or(config.width),
+        config.min_height.unwrap_or(config.height),
+    );
+    let initial = restore(app, &mut config, &state, target);
     #[cfg(all(target_os = "linux", dev))]
     if let Err(error) = crate::dev_launcher::register(crate::DESKTOP_ID) {
         eprintln!("Cannot register Launch Options development launcher: {error}");
@@ -157,7 +203,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     crate::desktop::watch(app.handle());
-    let Some(path) = path else { return Ok(()) };
+    apply_minimum(&window, initial)?;
+    let applied = Mutex::new(initial);
     let state = Mutex::new(state);
     let main = window.clone();
     window.on_window_event(move |event| {
@@ -168,12 +215,23 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::CloseRequested { .. }
         ) {
+            if let Ok(Some(monitor)) = main.current_monitor() {
+                let area = client_area(monitor.work_area().size, monitor.scale_factor());
+                let next = minimum(target, area);
+                // Setting bounds can itself dispatch a resize. Release the
+                // lock and record the new request before calling the toolkit.
+                let previous = std::mem::replace(&mut *applied.lock().unwrap(), next);
+                if next != previous && apply_minimum(&main, next).is_err() {
+                    *applied.lock().unwrap() = previous;
+                }
+            }
+            let Some(path) = &path else { return };
             let mut state = state.lock().unwrap();
             let _ = capture(&main, &mut state, can_position);
             // The editor flushes before hiding or destroying this window.
             // Capture geometry on close, never from a hidden tray window.
             if matches!(event, WindowEvent::CloseRequested { .. }) {
-                let _ = save(&path, &state);
+                let _ = save(path, &state);
             }
         }
     });
@@ -189,7 +247,35 @@ mod tests {
         assert_eq!(fit(1400., 1280., 1920., 50.), (1400., 50.));
         assert_eq!(fit(1400., 1280., 1536., 800.), (1400., 136.));
         assert_eq!(fit(2000., 1280., 1536., -200.), (1536., 0.));
-        assert_eq!(fit(800., 1280., 1024., -300.), (1280., 0.));
+        assert_eq!(fit(800., 1280., 1024., -300.), (1024., 0.));
+    }
+
+    #[test]
+    fn minimum_is_the_configured_client_size_at_every_scale() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = &config["app"]["windows"][0];
+        let target = LogicalSize::new(
+            main["minWidth"].as_f64().unwrap(),
+            main["minHeight"].as_f64().unwrap(),
+        );
+        assert_eq!(target, LogicalSize::new(1280., 720.));
+        assert_eq!(main["width"], main["minWidth"]);
+        assert_eq!(main["height"], main["minHeight"]);
+        let full = client_area(PhysicalSize::new(2880, 1620), 1.5);
+        let small = client_area(PhysicalSize::new(2048, 1400), 2.);
+        assert_eq!(minimum(target, full), target);
+        assert_eq!(minimum(target, small), LogicalSize::new(1024., 652.));
+        assert_eq!(
+            minimum(target, LogicalSize::new(1100., 900.)),
+            LogicalSize::new(1100., 720.)
+        );
+        assert_eq!(
+            minimum(target, LogicalSize::new(1500., 680.)),
+            LogicalSize::new(1280., 680.)
+        );
+        assert_eq!(fit(1228., target.width, full.width, 0.).0, 1280.);
+        assert_eq!(fit(631., target.height, full.height, 0.).0, 720.);
     }
 
     #[test]
