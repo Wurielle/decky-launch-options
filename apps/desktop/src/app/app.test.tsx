@@ -534,11 +534,13 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   const close = settings.getByLabelText("Close to tray")
   const login = settings.getByLabelText("Start at login")
   const developer = settings.getByRole("button", { name: "Developer options" })
+  expect(settings.queryByText("Copy DLO command")).toBeNull()
   const controls = Array.from(
     screen
       .getByRole("dialog")
       .querySelectorAll('button, input[type="checkbox"]'),
   )
+  expect(controls[0]).toBe(sort)
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
@@ -3801,7 +3803,50 @@ test("uses a read-only shortcut snapshot when no account can be verified", async
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("copies the Linux DLO command and raw backup, showing loading and restore states", async () => {
+test("copies the Linux DLO command only from Settings and keeps focus on success and failure", async () => {
+  const api = start({ ...library, usesRunner: true })
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  })
+  await screen.findByText("Skylight")
+  expect(screen.queryByText("Copy DLO command")).toBeNull()
+  fireEvent.click(button("Settings"))
+  const dialog = within(await screen.findByRole("dialog"))
+  const copy = dialog.getByRole("button", { name: "Copy DLO command" })
+  expect(
+    dialog
+      .getByRole("button", { name: "Developer options" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false")
+  const sort = dialog.getByRole("combobox", { name: "Sort launch options" })
+  expect(copy.closest("fieldset")?.firstElementChild).toBe(copy)
+  expect(
+    copy.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  act(() => copy.focus())
+  fireEvent.click(copy)
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("~/.dlo/run %command%")
+  const success = await screen.findByText("Copied to clipboard")
+  expect(success.closest('[role="status"]')?.textContent).toContain(
+    "~/.dlo/run %command%",
+  )
+  expect(success.closest('[aria-hidden="true"]')).toBeNull()
+  expect(document.activeElement).toBe(copy)
+  writeText.mockRejectedValueOnce(new Error("Denied"))
+  fireEvent.click(copy)
+  const failure = await screen.findByText("Clipboard unavailable.")
+  expect(failure.closest('[role="alert"]')?.textContent).toContain(
+    "Copy failed",
+  )
+  expect(failure.closest('[aria-hidden="true"]')).toBeNull()
+  expect(document.activeElement).toBe(copy)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("copies the raw backup, showing loading and restore states", async () => {
   const api = start({ ...library, usesRunner: true })
   const writeText = vi.fn().mockResolvedValue(undefined)
   Object.defineProperty(navigator, "clipboard", {
@@ -3821,10 +3866,6 @@ test("copies the Linux DLO command and raw backup, showing loading and restore s
       resolveList = resolve
     }),
   )
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Copy DLO command" }),
-  )
-  expect(writeText).toHaveBeenCalledExactlyOnceWith("~/.dlo/run %command%")
   await openEditor()
   await selectGroup("Advanced")
   fireEvent.click(button("Backups actions"))

@@ -107,7 +107,9 @@ Desktop browser previews keep store data in the current tab across reloads.
   search and the composed **Current launch command** preview with Pretty,
   Inline and copy. Preserve Active in the current plugin too. Desktop
   Settings places **Theme** immediately after **Show redistributables**
-  and before developer options.
+  and before developer options. On runner hosts, desktop places **Copy DLO
+  command** first in Settings, above **Sort launch options**. Keep Decky’s
+  existing placement.
 - **Desktop window and startup.** After **Theme**, offer **Show tray icon**,
   **Close to tray** and **Start at login**. These are local desktop settings,
   independent of the library, Steam account and Decky preferences. Default

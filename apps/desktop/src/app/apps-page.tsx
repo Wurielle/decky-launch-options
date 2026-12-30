@@ -88,6 +88,7 @@ function LibrarySettings({
   desktop,
   theme,
   usesRunner,
+  notify,
   session,
   showRedists,
   onChange,
@@ -95,6 +96,7 @@ function LibrarySettings({
   desktop: DesktopPreferences
   theme: ReturnType<typeof useDesktopTheme>
   usesRunner: boolean
+  notify: LibraryState["notify"]
   session?: DesktopCore
   showRedists: boolean
   onChange: (show: boolean) => void
@@ -139,6 +141,14 @@ function LibrarySettings({
             <Dialog.Body>
               <Stack gap="5" minW="0" asChild>
                 <fieldset disabled={desktop.installing}>
+                  {usesRunner && (
+                    <Button
+                      variant="outline"
+                      onClick={() => void copyRunnerCommand().then(notify)}
+                    >
+                      <Copy /> Copy DLO command
+                    </Button>
+                  )}
                   {failed && (
                     <StateMessage role="alert" color="fg.error">
                       Unable to save preferences.
@@ -458,14 +468,6 @@ export function AppsPage({
           >
             <GitBranch /> Env. variable merges
           </Button>
-          {library?.usesRunner && (
-            <Button
-              {...navButton}
-              onClick={() => void copyRunnerCommand().then(state.notify)}
-            >
-              <Copy /> Copy DLO command
-            </Button>
-          )}
         </Stack>
         <Stack mt="auto">
           <LibrarySettings
@@ -473,6 +475,7 @@ export function AppsPage({
             key={game?.appId ?? "home"}
             theme={theme}
             usesRunner={!!library?.usesRunner}
+            notify={state.notify}
             session={state.session}
             showRedists={showRedists}
             onChange={setShowRedists}
