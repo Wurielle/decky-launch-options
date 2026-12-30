@@ -254,11 +254,63 @@ test("does not overwrite different libraries or malformed settings", async () =>
   await expect(setup(command, { profiles: null })).rejects.toThrow(/Invalid/)
 })
 
+const recipe = "~/.dlor/run example tool -- %command%"
+
+test("checks Flatpak recipe access only for the effective managed command", async () => {
+  const { core, save, edit } = await setup("", {
+    launchOptions: [
+      { id: "test", name: "Test", on: recipe },
+      {
+        id: "preset",
+        name: "Preset",
+        requireExplicitSelection: true,
+        off: recipe,
+      },
+    ],
+    profiles: { "12": { state: { test: true } } },
+  })
+  const needsRunner = () => save.mock.lastCall![0].needsRecipeRunner
+  await edit()
+  expect(needsRunner()).toBe(true)
+  core.settings.actions.setAppLaunchOptionState("7", "test", false)
+  await core.flush()
+  expect(needsRunner()).toBe(false)
+  core.settings.actions.setAppLaunchOptionState("7", "preset", false)
+  await core.flush()
+  expect(needsRunner()).toBe(true)
+  core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
+  await core.flush()
+  expect(save.mock.lastCall![0]).toMatchObject({
+    managed: false,
+    needsRecipeRunner: false,
+  })
+})
+
+test.each([
+  ['"/home/test/.dlor/run" example tool -- %command%', true],
+  ["'~/.dlor/run' example tool -- %command%", true],
+  ['"$HOME"/.dlor/run example tool -- %command%', true],
+  ["~/.dlor/run.bak example tool -- %command%", false],
+  ["%command% --log ~/.dlor/run", false],
+] as const)(
+  "checks the active override %s on manual Apply",
+  async (overrideCommand, required) => {
+    const { core, save, snapshot } = await setup("", {
+      profiles: { "7": { overrideCommand, overrideCommandEnabled: true } },
+    })
+    await core.sync.applyManagedCommand(snapshot())
+    expect(save.mock.lastCall![0]).toMatchObject({
+      managed: true,
+      needsRecipeRunner: required,
+    })
+  },
+)
+
 test("refuses Steam writes when the native settings, runtime or account checks fail", async () => {
   const { edit, apply, notify } = await setup(
     "",
     catalog,
-    "Cannot verify the shared launcher in Flatpak",
+    "Flatpak Steam needs a restart to access ~/.dlo. Fully exit and restart Steam, then retry.",
   )
   await expect(edit()).rejects.toThrow(/Flatpak/)
   expect(apply).not.toHaveBeenCalled()

@@ -538,6 +538,7 @@ fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset(
         expected_settings: None,
         settings: r#"{"launchOptions":[],"profiles":{"7":{"originalLaunchOptions":"old"}}}"#.into(),
         managed: true,
+        needs_recipe_runner: Some(false),
         originals: vec!["old".into()],
     };
     assert!(steam.save_runner_settings(&library, &change).is_err());
@@ -816,6 +817,7 @@ fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
         expected_settings: None,
         settings: next.to_string(),
         managed: true,
+        needs_recipe_runner: Some(false),
         originals: vec![original.into()],
     };
     assert!(steam.save_runner_settings(&library, &change).is_err());
@@ -923,6 +925,7 @@ fn live_shortcuts_use_the_authenticated_client() {
         settings: json!({"launchOptions":[],"profiles":{ID.to_string():{"originalLaunchOptions":"-live"}}})
             .to_string(),
         managed: false,
+        needs_recipe_runner: Some(false),
         originals: vec!["-live".into()],
     };
     let (stale, _) = serve(json!([{"error":"stale"}]), || {

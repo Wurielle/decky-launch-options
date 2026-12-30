@@ -31,8 +31,8 @@ pub fn bootstrap() {
 
 const STALE: &str = "~/.dlo/settings.json changed. Refresh before editing.";
 const CONFLICT: &str = "The shared launchers are missing, changed or incomplete. Check ~/.dlo and ~/.dlor before managing launch options.";
-const FLATPAK: &str = "com.valvesoftware.Steam";
-const ACCESS: &str = "Cannot verify the shared launcher in Flatpak. Check that the runtime has Bash and Python 3 and can read and execute ~/.dlo and ~/.dlor, then restart the store client and retry.";
+#[path = "runner/flatpak.rs"]
+mod flatpak;
 
 #[derive(Serialize)]
 pub struct Snapshot {
@@ -53,6 +53,9 @@ pub struct Change {
     pub expected_settings: Option<String>,
     pub settings: String,
     pub managed: bool,
+    // Older clients checked both folders. A current client determines this
+    // from the active command, excluding unselected and unrelated recipes.
+    pub needs_recipe_runner: Option<bool>,
     pub originals: Vec<String>,
 }
 
@@ -322,63 +325,6 @@ impl Library {
         Ok(())
     }
 
-    fn runtime(&self, steam: &Path, state: &State) -> Result<(), String> {
-        let mut flatpak = steam.starts_with(self.home().join(".var/app").join(FLATPAK));
-        let mut probe = Command::new("flatpak");
-        #[cfg(target_arch = "x86_64")]
-        let pid = if let State::Linux(session) = state {
-            session.flatpak_pid()
-        } else {
-            None
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let pid: Option<u32> = None;
-        if let Some(pid) = pid {
-            flatpak = true;
-            probe.args(["enter", &pid.to_string(), "/usr/bin/python3"]);
-        } else if flatpak {
-            // With Steam closed run only our fixed interpreter probe in its
-            // normal sandbox. No Steam client, launcher or override is run.
-            probe.args(["run", "--command=/usr/bin/python3", FLATPAK]);
-        }
-        if flatpak {
-            self.probe(&mut probe)?;
-        }
-        Ok(())
-    }
-
-    // Verify both mounts inside Steam without running a user command.
-    fn probe(&self, probe: &mut Command) -> Result<(), String> {
-        probe.args([
-            "-IS",
-            "-c",
-            r#"
-import os, sys
-if not os.access('/bin/bash', os.X_OK):
-    sys.exit(1)
-for name, offset in (('.dlo', 1), ('.dlor', 3)):
-    root = os.path.expanduser('~/' + name)
-    p = os.stat(root)
-    if (p.st_dev,p.st_ino) != (int(sys.argv[offset]),int(sys.argv[offset+1])):
-        sys.exit(1)
-    if not os.access(root + '/run', os.R_OK | os.X_OK):
-        sys.exit(1)
-if not all(os.access(os.path.expanduser('~/.dlo/' + f), os.R_OK) for f in ('run.py', 'shared.py')):
-    sys.exit(1)
-"#,
-        ]);
-        for dir in [&self.0, &self.home().join(".dlor")] {
-            let meta = dir.metadata().map_err(error)?;
-            probe
-                .arg(meta.dev().to_string())
-                .arg(meta.ino().to_string());
-        }
-        if !probe.output().is_ok_and(|result| result.status.success()) {
-            return Err(ACCESS.into());
-        }
-        Ok(())
-    }
-
     fn ensure_opt_in(
         &self,
         next: &serde_json::Value,
@@ -415,7 +361,12 @@ if not all(os.access(os.path.expanduser('~/.dlo/' + f), os.R_OK) for f in ('run.
             |dir| {
                 if change.managed {
                     self.install(dir)?;
-                    self.runtime(steam, state)?;
+                    flatpak::check(
+                        self,
+                        steam,
+                        state,
+                        change.needs_recipe_runner.unwrap_or(true),
+                    )?;
                 }
                 for command in &change.originals {
                     self.history(
@@ -551,6 +502,7 @@ mod tests {
             expected_value: "-old".into(),
             expected_settings: None,
             managed: true,
+            needs_recipe_runner: Some(false),
             settings: r#"{"profiles":{"7":{"state":{"a":true},"originalLaunchOptions":"-old"}},"launchOptions":[{"id":"a","on":"-new"}]}"#.into(),
             originals: vec!["-old".into()],
         }
@@ -897,24 +849,5 @@ asyncio.run(exercise())
             library.provision().unwrap();
             assert!(library.installed());
         }
-    }
-
-    #[test]
-    fn flatpak_runtime_must_see_the_same_home_and_python() {
-        let home = tempdir().unwrap();
-        let library = Library(home.path().join(".dlo"));
-        directory(&library.0).unwrap();
-        library.provision().unwrap();
-        let hidden = tempdir().unwrap();
-        directory(&hidden.path().join(".dlo")).unwrap();
-        let probe = |root: &Path| library.probe(Command::new("/usr/bin/python3").env("HOME", root));
-        probe(home.path()).unwrap();
-        assert_eq!(probe(hidden.path()).unwrap_err(), ACCESS);
-        assert_eq!(
-            library
-                .probe(&mut Command::new(home.path().join("missing-python")))
-                .unwrap_err(),
-            ACCESS
-        );
     }
 }

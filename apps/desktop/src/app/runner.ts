@@ -62,6 +62,11 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     COMMAND: runnerCommand,
   }
   const status = (command: string) => classifyCommand(command, info)
+  const recipeLauncher = {
+    SHORT_SH_COMMAND_PATH: "~/.dlor/run",
+    FULL_SH_COMMAND_PATH: snapshot.home + "/.dlor/run",
+    COMMAND: "~/.dlor/run %command%",
+  }
   const migrated = key + ".migrated"
   const legacy = localStorage.getItem(key)
   const pending = legacy && !localStorage.getItem(migrated)
@@ -153,6 +158,12 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
         expectedSettings: state.settings,
         settings: serialized,
         managed,
+        // Check the effective command, not the whole recipe catalog. A shell
+        // expansion or wrapper may still need the recipe launcher.
+        needsRecipeRunner:
+          managed &&
+          classifyCommand(steamCommand(next, id), recipeLauncher) !==
+            "unmanaged",
         ...(shortcutId && { shortcutId }),
         originals: state === snapshot ? originals : [],
       },
