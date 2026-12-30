@@ -38,6 +38,8 @@ async function shortcutDetails({ account, entries, change, deadline }) {
           if (!valid()) return finish({ error: "account" })
           if (
             !Number.isInteger(data?.unAppID) ||
+            data.unAppID < -0x80000000 ||
+            data.unAppID > 0xffffffff ||
             data.unAppID >>> 0 !== id ||
             data.strDisplayName !== name ||
             data.strShortcutExe !== exe ||
@@ -45,6 +47,10 @@ async function shortcutDetails({ account, entries, change, deadline }) {
           )
             return finish({ error: "identity" })
           const value = data.strShortcutLaunchOptions
+          // A synchronous cached notification may precede the shortcut
+          // field. Keep the original deadline and recheck all identity fields
+          // on the next notification. Never use the regular app field.
+          if (!issued && value === undefined) return
           if (typeof value !== "string") return finish(unavailable)
           if (issued) {
             if (value === change.value) return finish({ value })

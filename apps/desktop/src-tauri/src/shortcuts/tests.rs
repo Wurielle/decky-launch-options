@@ -1,7 +1,6 @@
 use super::*;
 use std::cell::Cell;
 use std::net::SocketAddr;
-#[cfg(target_os = "linux")]
 use std::net::TcpListener;
 
 thread_local! {
@@ -68,6 +67,13 @@ fn owner_checks_the_accepted_connection_pid_and_installation() {
 // The normal client handshake and request serialization are exercised.
 #[cfg(target_os = "linux")]
 pub fn serve<T>(reply: Value, operation: impl FnOnce() -> T) -> (T, Value) {
+    serve_with(move |_| reply, operation)
+}
+
+fn serve_with<T>(
+    respond: impl FnOnce(&Value) -> Value + Send + 'static,
+    operation: impl FnOnce() -> T,
+) -> (T, Value) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     SERVER.set(Some(listener.local_addr().unwrap()));
     let server = std::thread::spawn(move || {
@@ -101,10 +107,15 @@ pub fn serve<T>(reply: Value, operation: impl FnOnce() -> T) -> (T, Value) {
             .write_all(http(json!([target()])).as_bytes())
             .unwrap();
         let mut socket = tungstenite::accept(accept()).unwrap();
-        let mut rpc = |id: u64, result: Value| {
+        fn rpc(
+            socket: &mut WebSocket<TcpStream>,
+            id: u64,
+            response: impl FnOnce(&Value) -> Value,
+        ) -> Value {
             let msg: Value =
                 serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(msg["id"], id);
+            let result = response(&msg);
             socket
                 .send(Message::Text(
                     json!({"id":id,"result":{"result":result}})
@@ -113,15 +124,72 @@ pub fn serve<T>(reply: Value, operation: impl FnOnce() -> T) -> (T, Value) {
                 ))
                 .unwrap();
             msg
-        };
-        let first = rpc(1, json!({"objectId":"global"}));
+        }
+        let first = rpc(&mut socket, 1, |_| json!({"objectId":"global"}));
         assert_eq!(first["params"]["expression"], "globalThis");
-        let second = rpc(2, json!({"value":reply}));
-        assert_eq!(second["method"], "Runtime.callFunctionOn");
-        assert_eq!(second["params"]["functionDeclaration"], DETAILS);
+        let second = rpc(&mut socket, 2, |msg| {
+            assert_eq!(msg["method"], "Runtime.callFunctionOn");
+            let params = &msg["params"];
+            assert_eq!(params["functionDeclaration"], DETAILS);
+            assert_eq!(params["objectId"], "global");
+            assert_eq!(params["awaitPromise"], true);
+            assert_eq!(params["returnByValue"], true);
+            json!({"value":respond(&params["arguments"][0]["value"])})
+        });
         second["params"]["arguments"][0]["value"].clone()
     });
     let result = operation();
     SERVER.set(None);
     (result, server.join().unwrap())
+}
+
+// Unlike the canned protocol replies, this fixture runs the actual details
+// callback against a persistent, synthetic shortcut. No Steam client needed.
+#[test]
+fn live_shortcut_roundtrip_through_javascript() {
+    use std::process::{Command, Stdio};
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("synthetic-value");
+    std::fs::write(&state, "-initial").unwrap();
+    let entry = Entry {
+        app_id: 0xc000002a,
+        name: "Game".into(),
+        executable: r#""C:\Games Beta\Game.exe""#.into(),
+        start_dir: r#"C:\Games Beta"#.into(),
+        ..Default::default()
+    };
+    let request = |change: Option<(&str, &str)>| {
+        let file = state.clone();
+        serve_with(
+            move |args| {
+                let mut node = Command::new("node")
+                    .arg("tests/shortcut-client.cjs")
+                    .arg(file)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                serde_json::to_writer(node.stdin.take().unwrap(), args).unwrap();
+                let output = node.wait_with_output().unwrap();
+                assert!(output.status.success());
+                serde_json::from_slice(&output.stdout).unwrap()
+            },
+            || {
+                Client::connect(temp.path(), 1, 42)
+                    .unwrap()
+                    .details(std::slice::from_ref(&entry), change)
+                    .pop()
+                    .unwrap()
+            },
+        )
+        .0
+    };
+    let direct = r#""C:\Games Beta\替代.exe" -profile "A B""#;
+    assert_eq!(request(None).unwrap(), "-initial");
+    assert_eq!(request(Some(("-initial", direct))).unwrap(), direct);
+    assert_eq!(request(None).unwrap(), direct);
+    assert_eq!(request(Some(("-initial", "stale"))).unwrap_err(), STALE);
+    assert_eq!(request(None).unwrap(), direct);
+    assert_eq!(request(Some((direct, ""))).unwrap(), "");
+    assert_eq!(request(None).unwrap(), "");
 }

@@ -24,6 +24,7 @@ async function run({
   user = account,
   behavior = "confirm",
   missing,
+  cached,
 } = {}) {
   const calls = []
   let callback,
@@ -41,6 +42,7 @@ async function run({
     RegisterForAppDetails(id, fn) {
       assert.equal(id, entry.id)
       callback = fn
+      if (cached) fn({ ...details, ...cached })
       queueMicrotask(() => fn(details))
       return { unregister: () => unsubscribed++ }
     },
@@ -86,6 +88,21 @@ test("read and validation never issue a setter", async () => {
   }
 })
 
+test("a cached partial notification waits for verified details before read or write", async () => {
+  const cached = { strShortcutLaunchOptions: undefined }
+  for (const update of [null, change]) {
+    const { result, calls } = await run({ cached, update })
+    assert.equal(result.value, update?.value ?? original)
+    assert.deepEqual(calls, update ? [[entry.id, update.value]] : [])
+  }
+  // Do not ignore a mismatched identity even if a later notification matches.
+  const { calls } = await run({
+    cached: { ...cached, strDisplayName: "Different" },
+    update: change,
+  })
+  assert.deepEqual(calls, [])
+})
+
 test("signed shortcut IDs resolve to the original unsigned app ID and exact value", async () => {
   for (const value of [change.value, "", "' \"); \n日本語 $()"]) {
     const { result, calls } = await run({ update: { ...change, value } })
@@ -99,6 +116,8 @@ test("reject a different account, recycled ID, missing field, lost API or stale 
     { user: "different" },
     { missing: true },
     { override: { unAppID: 7 } },
+    { override: { unAppID: entry.id + 2 ** 32 } },
+    { override: { unAppID: entry.id - 2 ** 33 } },
     { override: { strDisplayName: "Other" } },
     { override: { strShortcutExe: undefined } },
     { override: { strShortcutStartDir: "/other" } },
