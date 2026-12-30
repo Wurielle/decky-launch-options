@@ -13,6 +13,17 @@ import { useState, useEffect } from "react"
 import { Modal, Confirmation } from "../option-dialog"
 import { StateMessage } from "../state-message"
 
+export function useStoreFeedback(toast: (notice: Notification) => void) {
+  const [notice, setNotice] = useState<Notification>()
+  function notify(message: Notification) {
+    if (message.tone === "success") {
+      setNotice(undefined)
+      toast(message)
+    } else setNotice(message)
+  }
+  return { notice, setNotice, notify }
+}
+
 export function Feedback({ notice }: { notice?: Notification }) {
   if (!notice) return null
   const error = notice.tone === "error"

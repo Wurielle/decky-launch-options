@@ -4,10 +4,7 @@ import {
   defaultEnvironmentVariableMerges,
   launchOptionFactory,
 } from "../src/shared.ts"
-import {
-  recipeImportMachine,
-  connect,
-} from "../src/machines/recipe-import.ts"
+import { recipeImportMachine, connect } from "../src/machines/recipe-import.ts"
 import { setup, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 
@@ -149,11 +146,13 @@ test("review sorts both lists, generates stable IDs and saves the preview in one
     platform.data.launchOptions,
     [...view.launchOptions].reverse(),
   )
-  assert.equal(notifications[0].tone, "success")
+  assert.deepEqual(notifications, [
+    { tone: "success", title: "Recipe imported" },
+  ])
 })
 
 test("skip review requires explicit confirmation and both cancellation paths are safe", async (t) => {
-  const { api, send, events } = await start(t)
+  const { api, send, events, notifications } = await start(t)
   await send({
     type: "OPEN",
     recipe: { ...recipe, launchOptions: [{ ...option, enableGlobally: true }] },
@@ -179,10 +178,11 @@ test("skip review requires explicit confirmation and both cancellation paths are
   await settle()
   assert.equal(api().state, "closed")
   assert.deepEqual(events, [])
+  assert.deepEqual(notifications, [])
 })
 
 test("unreviewed import stays busy until both lists are persisted and ignores double submits", async (t) => {
-  const { api, platform, events } = await start(t)
+  const { api, platform, events, notifications } = await start(t)
   const { promise, resolve } = Promise.withResolvers()
   const save = platform.saveSettings.bind(platform)
   platform.saveSettings = async (data) => {
@@ -203,10 +203,14 @@ test("unreviewed import stays busy until both lists are persisted and ignores do
   assert.equal(api().state, "importing")
   assert.equal(api().canSubmit, false)
   assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(notifications, [])
   resolve()
   await settle()
   assert.equal(api().state, "closed")
   assert.deepEqual(events, ["save"])
+  assert.deepEqual(notifications, [
+    { tone: "success", title: "Recipe imported" },
+  ])
   assert.equal(platform.data.launchOptions[0].id, option.id)
   assert.deepEqual(platform.data.environmentVariableMerges[0], custom)
 })
@@ -244,13 +248,22 @@ test("reimport updates by ID without resetting profile or global choices and unr
   )
 })
 
-for (const [label, input] of [
-  ["legacy array", [option]],
-  ["omitted merges", { launchOptions: [option] }],
-  ["empty merges", { launchOptions: [option], environmentVariableMerges: [] }],
+for (const [label, input, title] of [
+  ["legacy array", [option], "Launch option imported"],
+  [
+    "multiple options",
+    [option, { id: "extra", name: "Extra" }],
+    "Launch options imported",
+  ],
+  ["omitted merges", { launchOptions: [option] }, "Recipe imported"],
+  [
+    "empty merges",
+    { launchOptions: [option], environmentVariableMerges: [] },
+    "Recipe imported",
+  ],
 ]) {
   test(`options only (${label}) preserve merge rules`, async (t) => {
-    const { api, platform } = await start(t)
+    const { api, platform, notifications } = await start(t)
     api().open(input)
     api().requestAddAllWithoutReview()
     await settle()
@@ -263,7 +276,11 @@ for (const [label, input] of [
     )
     api().confirm()
     await settle()
-    assert.equal(platform.data.launchOptions[0].id, option.id)
+    assert.deepEqual(notifications, [{ tone: "success", title }])
+    assert.deepEqual(
+      platform.data.launchOptions.map((item) => item.id).sort(),
+      (input.launchOptions ?? input).map((item) => item.id).sort(),
+    )
     assert.deepEqual(
       platform.data.environmentVariableMerges,
       defaultEnvironmentVariableMerges,

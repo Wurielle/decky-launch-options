@@ -137,6 +137,11 @@ function openRecipe(recipe) {
   dialog.importRecipe(recipe)
   return nodes(fixture.modals[0].element)
 }
+function expectToast(title) {
+  assert.deepEqual(fixture.notifications, [
+    { title, body: undefined, duration: 5000, critical: false },
+  ])
+}
 const button = (tree, label) =>
   tree.find((node) => node?.props?.children === label)
 async function click(tree, label) {
@@ -183,7 +188,9 @@ test("recipe review shows commands and merge delimiters, then saves both in one 
   assert.ok(tree.includes('\",\"'))
   assert.ok(tree.includes("Launch Options"))
   assert.equal(fixture.writes.length, 0)
+  assert.deepEqual(fixture.notifications, [])
   await click(tree, "Add to Launch Options")
+  expectToast("Recipe imported")
   assert.equal(fixture.writes.length, 1)
   assert.equal(fixture.settings.launchOptions[0].on, recipe.launchOptions[0].on)
   assert.deepEqual(
@@ -208,6 +215,7 @@ test("cancel and declining the shortcut confirmation import nothing", async () =
   await click(nodes(fixture.modals[0].element), "Cancel")
   assert.equal(fixture.modals[0].closed, true)
   assert.equal(fixture.writes.length, 0)
+  assert.deepEqual(fixture.notifications, [])
 })
 
 test("Add all without review imports the rules along with the launch options", async () => {
@@ -219,8 +227,10 @@ test("Add all without review imports the rules along with the launch options", a
   })
   await click(tree, "Add all without review")
   assert.equal(fixture.writes.length, 0)
+  assert.deepEqual(fixture.notifications, [])
   fixture.modals[1].element.props.onOK()
   await settle()
+  expectToast("Recipe imported")
   assert.equal(fixture.writes.length, 1)
   assert.ok(
     fixture.settings.launchOptions.some((option) => option.id === "overlay"),
@@ -347,6 +357,7 @@ for (const environmentVariableMerges of [undefined, []]) {
       ),
     )
     await click(tree, "Add to Launch Options")
+    expectToast("Recipe imported")
     assert.deepEqual(
       fixture.settings.environmentVariableMerges,
       defaultEnvironmentVariableMerges,
@@ -359,11 +370,22 @@ test("the legacy array importer still imports options without changing merge rul
   const tree = nodes(fixture.modals[0].element)
   assert.ok(tree.includes("Launch Options"))
   await click(tree, "Add to Launch Options")
+  expectToast("Launch option imported")
   assert.equal(fixture.settings.launchOptions[0].id, "overlay")
   assert.deepEqual(
     fixture.settings.environmentVariableMerges,
     defaultEnvironmentVariableMerges,
   )
+})
+
+test("confirming a batch of launch options sends a single plural toast", async () => {
+  dialog.batchCreateLaunchOptions([...recipe.launchOptions, { name: "Extra" }])
+  await click(nodes(fixture.modals[0].element), "Add all without review")
+  assert.deepEqual(fixture.notifications, [])
+  fixture.modals[1].element.props.onOK()
+  await settle()
+  assert.equal(fixture.settings.launchOptions.length, 2)
+  expectToast("Launch options imported")
 })
 
 for (const launchOptions of [undefined, []]) {
@@ -397,6 +419,7 @@ for (const launchOptions of [undefined, []]) {
     )
     confirmation.props.onOK()
     await settle()
+    expectToast("Recipe imported")
     assert.equal(fixture.writes.length, 1)
     assert.deepEqual(fixture.settings.launchOptions, before)
     assert.deepEqual(fixture.settings.environmentVariableMerges[0], {
@@ -416,14 +439,24 @@ test("a failed save keeps the review open for retry and a pending save disables 
   assert.equal(button(busy, "Add to Launch Options").props.disabled, true)
   assert.equal(button(busy, "Add all without review").props.disabled, true)
   assert.equal(fixture.modals[0].closed, false)
+  assert.deepEqual(fixture.notifications, [])
   gate.reject(new Error("offline"))
   await settle()
   assert.equal(fixture.modals[0].closed, false)
-  assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
+  assert.deepEqual(fixture.notifications, [
+    {
+      title: "Recipe import failed",
+      body: "offline",
+      duration: 5000,
+      critical: true,
+    },
+  ])
   fixture.update = save
   await click(nodes(fixture.modals[0].element), "Add to Launch Options")
   assert.equal(fixture.modals[0].closed, true)
   assert.equal(fixture.writes.length, 1)
+  assert.equal(fixture.notifications.length, 2)
+  assert.equal(fixture.notifications[1].title, "Recipe imported")
 })
 
 test("review text describes both lists when both are present", () => {

@@ -447,9 +447,12 @@ async function recoveryFixture(t, options, states, launchOptions) {
     async recover() {
       const current = settings.store.state
       const validate = reviewPresetRecipe(launchOptions, current)
+      const notices = []
       const review = startMachine(t, recipeImportMachine, connect, {
         settings,
         initialRecipe: prepareRecipeImport(input, store, current),
+        inlineResult: true,
+        onNotify: (notice) => notices.push(notice),
         save: (rows, merges) =>
           actions.savePresetRecipe(rows, merges, validate),
       })
@@ -458,6 +461,7 @@ async function recoveryFixture(t, options, states, launchOptions) {
       await settings.flush()
       await settle()
       assert.equal(review.api().state, "closed", review.api().error)
+      assert.deepEqual(notices, [{ tone: "success", title: "Recipe imported" }])
       await settings.load()
       const saved = settings.store.state
       assert.deepEqual(

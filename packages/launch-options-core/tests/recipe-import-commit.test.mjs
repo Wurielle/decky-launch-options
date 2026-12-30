@@ -26,7 +26,8 @@ for (const mode of ["warning", "late", "aborted"]) {
       }
       const { api } = startMachine(t, recipeImportMachine, connect, {
         settings,
-        initialRecipe: [{ id: "local", name: "Example" }],
+        initialRecipe: { launchOptions: [{ id: "local", name: "Example" }] },
+        inlineResult: true,
         isActive: () => active,
         onSubmit: () => callbacks++,
         onNotify: (notice) => notices.push(notice),
@@ -42,6 +43,10 @@ for (const mode of ["warning", "late", "aborted"]) {
         t.mock.timers.tick(5000)
         await settle()
         assert.equal(api().canSubmit, false)
+        assert.deepEqual(
+          notices.map((notice) => notice.tone),
+          ["info"],
+        )
         active = mode !== "aborted"
         gate.resolve()
         await settle()
@@ -49,8 +54,65 @@ for (const mode of ["warning", "late", "aborted"]) {
       assert.equal(platform.data.launchOptions.length, 1)
       assert.equal(callbacks, active ? 1 : 0)
       if (active) assert.equal(api().state, "closed")
-      if (mode === "warning") assert.match(notices[0].title, /warning/i)
-      if (!active) assert.equal(notices.length, 1)
+      if (mode === "warning") {
+        assert.equal(notices.length, 1)
+        assert.equal(notices[0].title, "Recipe import warning")
+        assert.match(notices[0].body, /durability failed/)
+      } else {
+        assert.deepEqual(
+          notices.slice(1),
+          active ? [{ tone: "success", title: "Recipe imported" }] : [],
+        )
+      }
     },
   )
 }
+
+test("inline errors keep the review open and only a successful retry notifies", async (t) => {
+  const { settings } = setup(t)
+  await settings.load()
+  const notices = []
+  let attempts = 0
+  const { api } = startMachine(t, recipeImportMachine, connect, {
+    settings,
+    initialRecipe: { launchOptions: [{ name: "Example" }] },
+    inlineResult: true,
+    onNotify: (notice) => notices.push(notice),
+    save: async () => {
+      if (++attempts === 1) throw Error("offline")
+    },
+  })
+  api().submit()
+  await settle()
+  assert.equal(api().state, "reviewing")
+  assert.equal(api().error, "offline")
+  assert.deepEqual(notices, [])
+  api().submit()
+  await settle()
+  assert.equal(api().state, "closed")
+  assert.deepEqual(notices, [{ tone: "success", title: "Recipe imported" }])
+})
+
+test("a review deactivated before its queued save result cannot notify or close its host", async (t) => {
+  const { settings } = setup(t)
+  await settings.load()
+  const gate = Promise.withResolvers()
+  let active = true
+  const events = []
+  const { api } = startMachine(t, recipeImportMachine, connect, {
+    settings,
+    initialRecipe: { launchOptions: [{ name: "Example" }] },
+    isActive: () => active,
+    save: () => gate.promise,
+    onSubmit: () => events.push("submitted"),
+    onNotify: (notice) => events.push(notice),
+  })
+  api().submit()
+  await settle()
+  gate.resolve()
+  // The promise continuation queues IMPORTED for the next microtask.
+  await gate.promise
+  active = false
+  await settle()
+  assert.deepEqual(events, [])
+})

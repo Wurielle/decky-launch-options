@@ -13,7 +13,7 @@ import { Modal } from "../option-dialog"
 import { fetchNoCors } from "../store-platform"
 import { presetRestorationKey } from "./persistence"
 import { recipeStores, Persistence } from "./provider"
-import { Feedback, useReview } from "./review"
+import { Feedback, useReview, useStoreFeedback } from "./review"
 import {
   createPresetController,
   presetCatalogQuery,
@@ -203,7 +203,7 @@ export function AppPresets({
   ).isPending
   const [configuration, setConfiguration] = useState(recipeStores.read)
   const [preset, setPreset] = useState<AppPreset>()
-  const [notice, notify] = useState<Notification>()
+  const { notice, notify } = useStoreFeedback(session.onNotify)
   const queries = useQueries({
     queries: presetQueries(
       configuration.stores,

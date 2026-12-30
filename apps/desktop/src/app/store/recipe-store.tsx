@@ -37,7 +37,7 @@ import {
   type StoreFormOperation,
 } from "./catalog"
 import { recipeStores } from "./provider"
-import { Feedback, useReview } from "./review"
+import { Feedback, useReview, useStoreFeedback } from "./review"
 
 type Notify = (message: Notification) => void
 
@@ -290,13 +290,13 @@ function Recipes({
 export function RecipeStore({ state }: { state: LibraryState }) {
   const [stores, setStores] = useState<SavedStore[]>([])
   const [error, setError] = useState("")
-  const [notice, notify] = useState<Notification>()
+  const { notice, setNotice, notify } = useStoreFeedback(state.notify)
   const [tab, setTab] = useState<string | undefined>(
     state.manager === "recipeStores" ? "stores" : undefined,
   )
   const [adding, setAdding] = useState(false)
   const [manager] = useState(() =>
-    recipeStores.manage(setStores, setError, notify),
+    recipeStores.manage(setStores, setError, setNotice),
   )
   useEffect(() => {
     manager.refresh()
@@ -320,7 +320,7 @@ export function RecipeStore({ state }: { state: LibraryState }) {
       _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
       onClick={() => {
         setTab(id)
-        notify(undefined)
+        setNotice(undefined)
       }}
     >
       <Store />
@@ -426,7 +426,7 @@ export function RecipeStore({ state }: { state: LibraryState }) {
                 <AddStore
                   hasDefault={hasDefaultStore(stores)}
                   close={() => setAdding(false)}
-                  notify={notify}
+                  notify={setNotice}
                   onAdded={() => {
                     manager.refresh()
                     setAdding(false)

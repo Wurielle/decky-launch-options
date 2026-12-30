@@ -3,6 +3,7 @@ import {
   connectRecipeImport,
   recipeImportMachine,
 } from "launch-options-core/machines"
+import type { RecipeInput } from "launch-options-core/machines/recipe-import"
 import type { LaunchOption, Recipe } from "launch-options-core/shared"
 import { useRef } from "react"
 import {
@@ -20,13 +21,11 @@ import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
 
 export function BatchAddLaunchOptions({
-  data,
-  environmentVariableMerges: mergeData,
+  initialRecipe,
   onSubmit,
   onCancel,
 }: {
-  data: Partial<LaunchOption>[]
-  environmentVariableMerges?: Recipe["environmentVariableMerges"]
+  initialRecipe: RecipeInput
   onSubmit: () => void
   onCancel: () => void
 }) {
@@ -35,10 +34,7 @@ export function BatchAddLaunchOptions({
     useMachine(recipeImportMachine, {
       settings,
       onNotify,
-      initialRecipe: {
-        launchOptions: data,
-        environmentVariableMerges: mergeData,
-      },
+      initialRecipe,
       onSubmit,
       onCancel,
     }),
@@ -347,24 +343,18 @@ function CommandCode({ value }: { value: string }) {
 export function batchCreateLaunchOptions(
   launchOptions: Partial<LaunchOption>[],
 ) {
-  showImportDialog({ data: launchOptions })
+  showImportDialog(launchOptions)
 }
 
 export function importRecipe(recipe: Recipe) {
-  showImportDialog({
-    data: recipe.launchOptions ?? [],
-    environmentVariableMerges: recipe.environmentVariableMerges,
-  })
+  showImportDialog(recipe)
 }
 
-function showImportDialog(data: {
-  data: Partial<LaunchOption>[]
-  environmentVariableMerges?: Recipe["environmentVariableMerges"]
-}) {
+function showImportDialog(initialRecipe: RecipeInput) {
   const modalResult = showModal(
     <PluginProvider>
       <BatchAddLaunchOptions
-        {...data}
+        initialRecipe={initialRecipe}
         onSubmit={() => modalResult.Close()}
         onCancel={() => modalResult.Close()}
       />

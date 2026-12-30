@@ -77,6 +77,36 @@ values require explicit selection. Respect global choices, show missing or
 skipped items, block conflicts and let **Apply preset anyway** apply only
 eligible choices. Preserve unrelated selections.
 
+#### Import and preset feedback
+
+After a confirmed, warning-free save, show one success toast with no actions
+if the dialog is still active. Desktop clears the previous inline
+notice. Decky uses its native toast. This checkout’s Decky plugin has no
+Presets page. The audited `origin/with-store` at `d7a7e5f` matches the preset
+apply message but omits the required missing-recipe success toast.
+
+| Trigger | Title | Body |
+| --- | --- | --- |
+| Desktop Recipe store, **Add {name} recipe** in Presets or Decky `dlo-add-recipe`, even for options or merges alone | `Recipe imported` | None |
+| Decky `dlo-add-launch-options` with one option | `Launch option imported` | None |
+| The same event with multiple options | `Launch options imported` | None |
+| **Apply preset** or **Apply preset anyway** | `Applied {name} preset` | `1 launch option applied` or `{count} launch options applied` for zero or more than one |
+
+Both **Add to Launch Options** and **Add all without review → Add all**
+submit an import. Close only the recipe review on success. Keep the preset
+open until separately applied or closed. On successful apply, close the
+preset and use its name and eligible selection count, excluding missing
+and globally protected choices.
+
+Opening, canceling or dismissing a dialog never triggers success. Block
+resubmission during a save. On import timeout show **Recipe save still pending**
+with “You can dismiss this review. The save may still finish.” A late save
+can still succeed in an open review. A committed import with a warning
+closes the review and reports **Recipe import warning** with details.
+Keep failed imports open for retry. Show **Recipe import failed** with
+details for ordinary imports and the inline error for missing recipes.
+If applying a preset fails, keep the error in the dialog for retry.
+
 #### Offline checks
 
 The same synthetic stores and network failures exercised desktop and the

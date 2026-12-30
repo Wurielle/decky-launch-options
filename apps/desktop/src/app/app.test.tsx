@@ -3242,6 +3242,15 @@ test("recipe browsing survives a settings error and imports remain guarded until
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
+async function expectSuccessToast(title: string, body?: string) {
+  const message = await screen.findByText(title)
+  const toast = message.closest('[role="status"][data-live-announcer]')
+  expect(toast).toBeTruthy()
+  expect(message.closest('[aria-hidden="true"]')).toBeNull()
+  expect(screen.getAllByText((text) => text.startsWith(title))).toHaveLength(1)
+  if (body) expect(toast?.contains(screen.getByText(body))).toBe(true)
+}
+
 async function recipeReview() {
   const review = within(
     await screen.findByRole("dialog", { name: "Launch Options" }),
@@ -3318,6 +3327,10 @@ test("recipe store review spaces global, empty and populated entries consistentl
   const empty = review.getByText("(Empty)").closest("li")!
   const populated = review.getByText("On command").closest("li")!
   expect(getComputedStyle(empty).gap).toBe(getComputedStyle(populated).gap)
+  fireEvent.click(review.getByText("Cancel"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(screen.queryByText("Recipe imported")).toBeNull()
+  expect(localStorage.getItem("dlo.desktop.steam.1234")).toBeNull()
 })
 
 test("recipe store reviews a sorted catalog, confirms skipping, retries failures and persists both lists without a game", async () => {
@@ -3368,9 +3381,11 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   expect(api.save_runner_catalog).not.toHaveBeenCalled()
   fireEvent.click(button("Add all"))
   await screen.findByText("Fixture full")
+  expect(screen.queryByText("Recipe imported")).toBeNull()
   expect(JSON.parse(settings).launchOptions).toEqual([])
   fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
-  await screen.findByText("Recipe imported")
+  await expectSuccessToast("Recipe imported")
+  expect(screen.queryByText(/Fixture full/)).toBeNull()
   const saved = JSON.parse(settings)
   expect(saved.launchOptions).toHaveLength(2)
   expect(
@@ -3454,19 +3469,17 @@ async function resetSelectionPrompt() {
   return prompt
 }
 
-test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
-  // jsdom has no layout. Chakra checks button dimensions before moving focus.
-  vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
-    80,
-  )
-  const api = start()
+function mockQualityPreset(api: ReturnType<typeof start>, ids = ["renderer"]) {
   const preset = {
     id: "render",
     name: "Quality",
     description: "A preset",
     author: "Wurielle",
     notes: ["Read first"],
-    launchOptions: [{ recipeId: "renderer", launchOptionId: "renderer" }],
+    launchOptions: ids.map((launchOptionId) => ({
+      recipeId: "renderer",
+      launchOptionId,
+    })),
   }
   api.read_store_json.mockImplementation(async ({ url }) => ({
     status: 200,
@@ -3478,6 +3491,15 @@ test("game presets recover missing recipes without selecting them and reset only
           ? [sampleRecipe]
           : preset,
   }))
+}
+
+test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
+  // jsdom has no layout. Chakra checks button dimensions before moving focus.
+  vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
+    80,
+  )
+  const api = start()
+  mockQualityPreset(api)
   const key = "dlo.desktop.steam.1234"
   const read = () => JSON.parse(localStorage.getItem(key)!)
   localStorage.setItem(
@@ -3505,6 +3527,9 @@ test("game presets recover missing recipes without selecting them and reset only
   const review = await recipeReview()
   fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
   await screen.findByText("Apply preset")
+  await expectSuccessToast("Recipe imported")
+  expect(screen.getByRole("dialog").contains(title)).toBe(true)
+  expect(screen.queryByText(/Applied Quality preset/)).toBeNull()
   expect(
     read().launchOptions.map(
       (v: { requireExplicitSelection: boolean }) => v.requireExplicitSelection,
@@ -3512,6 +3537,7 @@ test("game presets recover missing recipes without selecting them and reset only
   ).toEqual([true, true])
   expect(read().profiles["100"].state).toEqual({})
   fireEvent.click(button("Apply preset"))
+  await expectSuccessToast("Applied Quality preset", "1 launch option applied")
   await screen.findByLabelText("Preset selected")
   await waitFor(() => expect(read().profiles["100"].state.renderer).toBe(true))
   async function openPresetReset() {
@@ -3545,6 +3571,48 @@ test("game presets recover missing recipes without selecting them and reset only
   )
   await screen.findByText("Add recipe store")
 }, 25000)
+
+test("Apply preset anyway only reports eligible choices after a confirmed save", async () => {
+  const api = start({ ...library, usesRunner: true })
+  mockQualityPreset(api, ["first", "second", "global", "renderer"])
+  api.read_runner.mockResolvedValue({
+    home: "/fixture",
+    ready: true,
+    settings: JSON.stringify({
+      launchOptions: ["first", "second", "global"].map((id) =>
+        launchOptionFactory({ id, name: id, enableGlobally: id === "global" }),
+      ),
+    }),
+  })
+  let finish!: () => void
+  api.save_runner_settings
+    .mockRejectedValueOnce(new Error("Fixture full"))
+    .mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)))
+  await openEditor()
+  await selectGroup("Presets")
+  fireEvent.click(await screen.findByText("Use"))
+  fireEvent.click(await screen.findByText("Close"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(screen.queryByText(/Applied Quality preset/)).toBeNull()
+  fireEvent.click(button("Use Quality"))
+  const dialog = within(await screen.findByRole("dialog"))
+  await dialog.findByText("Add Renderer pack recipe")
+  const apply = dialog.getByText("Apply preset anyway")
+  fireEvent.click(apply)
+  await dialog.findByText("Fixture full")
+  expect(screen.queryByText(/Applied Quality preset/)).toBeNull()
+  fireEvent.click(apply)
+  await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledTimes(2))
+  expect(screen.queryByText(/Applied Quality preset/)).toBeNull()
+  await act(async () => finish())
+  await expectSuccessToast("Applied Quality preset", "2 launch options applied")
+  expect(screen.queryByRole("dialog")).toBeNull()
+  const saved = JSON.parse(
+    api.save_runner_settings.mock.lastCall![0].change.settings,
+  )
+  expect(saved.profiles["100"].state).toEqual({ first: true, second: true })
+}, 15000)
 
 test("extensionless store URLs validate metadata, disambiguate branches and preserve reorder across visits", async () => {
   const api = start()
