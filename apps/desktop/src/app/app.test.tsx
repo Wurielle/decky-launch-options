@@ -2294,9 +2294,17 @@ test("previews inherited commands before editing without saving a profile or ove
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
   await selectGroup("Advanced")
-  expect(screen.getByLabelText<HTMLTextAreaElement>("Current").value).toBe(
-    "-current",
-  )
+  for (const name of [
+    "Apply DLO command for this app",
+    "Revert app launch options to original value",
+  ]) {
+    const section = within(screen.getByRole("group", { name }))
+    const current = section.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Current",
+    })
+    expect(current.readOnly).toBe(true)
+    expect(current.value).toBe("-current")
+  }
   await selectGroup("Graphics")
   await choose(screen.getByLabelText("Mode"), "-high")
   await waitFor(() => expect(command()).toBe("HUD=1 %command% -current -high"))
