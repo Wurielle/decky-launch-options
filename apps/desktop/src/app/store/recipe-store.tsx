@@ -154,6 +154,7 @@ function StoreRow({
   return (
     <HStack
       ref={row}
+      gap="2"
       rounded="8px"
       borderWidth="1px"
       bg="bg.muted"

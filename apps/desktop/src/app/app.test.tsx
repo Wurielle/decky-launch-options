@@ -2364,6 +2364,10 @@ test("manages unset dropdown values with bounded moves, fallback, duplication an
   const { parent, values, actions } = await openDropdownEditor()
   const up = parent.getByLabelText<HTMLButtonElement>("Move Vulkan up")
   const down = parent.getByLabelText<HTMLButtonElement>("Move Vulkan down")
+  expect(up.nextElementSibling).toBe(down)
+  expect(getComputedStyle(up.parentElement!).gap).toBe(
+    "var(--chakra-spacing-2)",
+  )
   expect(
     parent.getByLabelText<HTMLButtonElement>("Move OpenGL up").disabled,
   ).toBe(true)
@@ -3263,9 +3267,18 @@ test("extensionless store URLs validate metadata, disambiguate branches and pres
     "Decky Launch Options Recipes (stable)",
   )
   expect(button("Decky Launch Options Recipes (dev)")).toBeTruthy()
-  const move = screen.getAllByRole<HTMLButtonElement>("button", {
+  const [first, move] = screen.getAllByRole<HTMLButtonElement>("button", {
     name: "Move Decky Launch Options Recipes up",
-  })[1]
+  })
+  const down = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: "Move Decky Launch Options Recipes down",
+  })
+  expect(first.disabled).toBe(true)
+  expect(down[1].disabled).toBe(true)
+  expect(move.nextElementSibling).toBe(down[1])
+  expect(getComputedStyle(move.parentElement!).gap).toBe(
+    "var(--chakra-spacing-2)",
+  )
   fireEvent.click(move)
   expect(document.activeElement?.getAttribute("aria-label")).toBe(
     "Move Decky Launch Options Recipes down",
