@@ -100,9 +100,12 @@ Desktop browser previews keep store data in the current tab across reloads.
 - **Library and navigation.** Decky uses Steam’s library, app menu, Quick
   Access, controller navigation and [third-party plugin APIs](../README.md#integration-with-third-party-plugins). Desktop has its
   own grid/list, store filters, search, **Run**, **Open app folder** and
-  keyboard controls. Keep the platform tab orders. The audited plugin puts
-  Advanced and Presets before Local, Global and groups. Desktop lists Active,
-  Local, Global and groups above Presets and Advanced.
+  keyboard controls. In grid and list views, show the store icon and name
+  beside the last played date or **Never played**. Show the same store
+  beside **App ID** in details. For non-Steam shortcuts, show **Shortcut**
+  without a store icon in both places. Keep the platform tab orders. The
+  audited plugin puts Advanced and Presets before Local, Global and groups.
+  Desktop lists Active, Local, Global and groups above Presets and Advanced.
 - **Desktop tools.** Keep Active, group search, cross-group launch option
   search and the composed **Current launch command** preview with Pretty,
   Inline and copy. For an empty or whitespace-only preview, **Pretty** shows

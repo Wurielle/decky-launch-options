@@ -14,6 +14,10 @@ export interface InstalledGame {
   readOnlyReason?: string
 }
 
+export const steamLabel = "Steam"
+export const appSourceLabel = (app: InstalledGame) =>
+  app.shortcutId ? "Shortcut" : steamLabel
+
 export interface LibrarySnapshot {
   usesRunner?: boolean
   runner?: RunnerSnapshot

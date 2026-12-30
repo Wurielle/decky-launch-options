@@ -9,7 +9,8 @@ import {
 } from "@chakra-ui/react"
 import { AppWindow, Play, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
-import { artworkUrl, type InstalledGame } from "./steam"
+import { SiSteam } from "react-icons/si"
+import { appSourceLabel, artworkUrl, type InstalledGame } from "./steam"
 import { DesktopTooltip } from "./desktop-tooltip"
 
 export function lastPlayedLabel(timestamp: number, now: number) {
@@ -148,15 +149,20 @@ export function AppCard({
         >
           {app.name}
         </Text>
-        <Text
+        <HStack
           position="relative"
           fontSize="xs"
-          color="fg"
+          color="fg.muted"
           lineHeight="16px"
-          truncate
+          gap="1.5"
         >
-          {played}
-        </Text>
+          {!app.shortcutId && (
+            <SiSteam size={14} aria-hidden style={{ flexShrink: 0 }} />
+          )}
+          <Text color="fg" truncate>
+            {appSourceLabel(app)} · {played}
+          </Text>
+        </HStack>
       </Flex>
       <DesktopTooltip
         label={overCount ? countHint : `${app.name} · App ID ${app.appId}`}

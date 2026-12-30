@@ -48,6 +48,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { SiSteam } from "react-icons/si"
 import { OptionDialog, Modal, Confirmation, Toggle } from "./option-dialog"
 import { ErrorBanner, StateMessage } from "./state-message"
 import { AppPresets } from "./store/presets"
@@ -58,7 +59,7 @@ import { Actions } from "./actions"
 import { SearchField } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
-import { openAppFolder } from "./steam"
+import { appSourceLabel, openAppFolder } from "./steam"
 import type { LibraryState } from "./use-library"
 import styles from "./editor.module.css"
 
@@ -814,9 +815,21 @@ function AppPanel({
               {game.name}
             </Heading>
           </DesktopTooltip>
-          <Text color="fg.muted" fontSize={{ base: "xs", xl: "sm" }}>
-            App ID {game.appId}
-          </Text>
+          <HStack
+            gap={{ base: "1", xl: "2" }}
+            color="fg.muted"
+            fontSize={{ base: "xs", xl: "sm" }}
+            lineHeight={{ base: "16px", xl: "21px" }}
+          >
+            {!game.shortcutId && (
+              <SiSteam size={16} aria-hidden style={{ flexShrink: 0 }} />
+            )}
+            <Text color="fg" fontWeight="medium">
+              {appSourceLabel(game)}
+            </Text>
+            <span>·</span>
+            <Text overflowWrap="anywhere">App ID {game.appId}</Text>
+          </HStack>
         </Box>
       </HStack>
       <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>

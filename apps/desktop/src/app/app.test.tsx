@@ -471,7 +471,7 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
   }
 })
 
-test("shows the selected store as the heading in both layouts and keeps user content intact", async () => {
+test("shows the store on unplayed apps and in details without changing headings or user content", async () => {
   const name = "Steam-powered train"
   const command = "SteamDeck=1 %command% -steam"
   const api = start({ ...library, games: [{ ...game, name, lastPlayed: 0 }] })
@@ -483,21 +483,23 @@ test("shows the selected store as the heading in both layouts and keeps user con
   for (const view of ["Grid view", "List view"]) {
     fireEvent.click(button(view))
     expect(heading()).toBe("All apps")
-    expect(main.getByText("Never played")).toBeTruthy()
-    expect(main.getAllByText(/steam/i)).toHaveLength(1)
+    const metadata = main.getByText("Steam · Never played")
+    expect(metadata.previousElementSibling?.getAttribute("width")).toBe("14")
     expect(main.getByText(name)).toBeTruthy()
     fireEvent.click(filter)
     expect(filter.getAttribute("aria-current")).toBe("page")
     expect(heading()).toBe("Steam")
+    expect(main.getByText("Steam · Never played")).toBeTruthy()
     fireEvent.click(button("All apps"))
     expect(heading()).toBe("All apps")
   }
   fireEvent.click(filter)
   fireEvent.click(button(`Edit launch options for ${name}`))
   await waitForOptions(command)
-  expect(main.getByText("App ID 100")).toBeTruthy()
+  const details = within(main.getByText("App ID 100").parentElement!)
+  const store = details.getByText("Steam")
+  expect(store.previousElementSibling?.getAttribute("width")).toBe("16")
   expect(main.getByRole("heading", { name })).toBeTruthy()
-  expect(main.queryByText("Steam")).toBeNull()
   fireEvent.click(button("Advanced"))
   expect(
     await main.findByText('Disable "Auto-manage launch options" for this app'),
@@ -3673,6 +3675,28 @@ const shortcut = {
   launchOptions: "run org.example.Orbit -- @@u @@",
 }
 
+test("distinguishes dated Steam apps from unplayed shortcuts in the native library and details", async () => {
+  const name = "Steam-powered ".repeat(12) + "shortcut"
+  const api = start(
+    { ...library, games: [game, { ...shortcut, name, lastPlayed: 0 }] },
+    true,
+  )
+  const date = new Date(game.lastPlayed * 1000).toLocaleDateString()
+  await screen.findByText(name)
+  for (const view of ["Grid view", "List view"]) {
+    fireEvent.click(button(view))
+    expect(screen.getByText(`Steam · ${date}`)).toBeTruthy()
+    const metadata = screen.getByText("Shortcut · Never played")
+    expect(metadata.parentElement!.querySelector("svg")).toBeNull()
+  }
+  fireEvent.click(button(`Edit launch options for ${name}`))
+  const id = await screen.findByText(`App ID ${shortcut.appId}`)
+  expect(within(id.parentElement!).getByText("Shortcut")).toBeTruthy()
+  expect(id.parentElement!.querySelector("svg")).toBeNull()
+  expect(screen.getByRole("heading", { name })).toBeTruthy()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("filters shortcuts, applies the literal runner once and reopens the saved executable override", async () => {
   const api = start({ ...library, usesRunner: true, games: [game, shortcut] })
   let current = shortcut.launchOptions
@@ -3693,12 +3717,14 @@ test("filters shortcuts, applies the literal runner once and reopens the saved e
     }),
   )
   await screen.findByText("Orbit")
+  const date = new Date(shortcut.lastPlayed * 1000).toLocaleDateString()
   for (const view of ["Grid view", "List view"]) {
     fireEvent.click(button(view))
     fireEvent.click(button("Steam 1"))
     expect(screen.queryByText("Orbit")).toBeNull()
     fireEvent.click(button("All apps"))
     expect(screen.getByText("Orbit")).toBeTruthy()
+    expect(screen.getByText(`Shortcut · ${date}`)).toBeTruthy()
   }
   fireEvent.click(button("Edit launch options for Orbit"))
   await screen.findByText("Inactive")

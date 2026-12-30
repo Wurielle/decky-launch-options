@@ -53,10 +53,9 @@ import { Management } from "./management"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
-import { artworkUrl, runApp, type InstalledGame } from "./steam"
+import { artworkUrl, runApp, steamLabel, type InstalledGame } from "./steam"
 import type { LibraryState, Destination } from "./use-library"
 
-const steamLabel = "Steam"
 const dots =
   "radial-gradient(circle at .5px .5px, #ffffff29 .55px, transparent .6px) 0 0 / 2px 2px"
 const sectionLabel = {
