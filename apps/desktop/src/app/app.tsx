@@ -8,8 +8,8 @@ import { useWindowClose } from "./use-window-close"
 
 export default function App() {
   const state = useLibrary()
-  const desktop = useDesktopPreferences()
-  const closeError = useWindowClose(state, desktop.flush)
+  const desktop = useDesktopPreferences(state.flush)
+  const closeError = useWindowClose(state, desktop)
   const { libraryError } = state
 
   useEffect(() => {

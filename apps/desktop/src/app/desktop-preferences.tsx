@@ -1,4 +1,4 @@
-import { Button, Stack, Switch, Text } from "@chakra-ui/react"
+import { Button, Flex, Stack, Switch, Text } from "@chakra-ui/react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { useEffect, useRef, useState } from "react"
@@ -8,10 +8,17 @@ const options = [
   ["showTrayIcon", "Show tray icon"],
   ["closeToTray", "Close to tray"],
   ["startAtLogin", "Start at login"],
+  ["automaticUpdates", "Check for updates automatically"],
 ] as const
 
 type Preference = (typeof options)[number][0]
-type Preferences = Record<Preference, boolean> & {
+type Preferences = Record<Exclude<Preference, "automaticUpdates">, boolean> & {
+  updates?: {
+    automatic: boolean
+    checking?: boolean
+    version?: string
+    error?: string
+  }
   trayAvailable: boolean
   loginAvailable: boolean
   trayError: string | null
@@ -23,16 +30,27 @@ function message(error: unknown) {
 }
 
 // Keep in-flight changes alive when Settings closes, even without a library.
-export function useDesktopPreferences() {
+export function useDesktopPreferences(
+  flushEdits: () => Promise<unknown> | undefined,
+) {
   const [values, setValues] = useState<Preferences>()
   const [loadError, setLoadError] = useState<string>()
   const [failure, setFailure] = useState<{ key: Preference; text: string }>()
   const [saving, setSaving] = useState(false)
   const pending = useRef<Promise<Preferences>>()
   const revision = useRef(0)
+  const windowAction = useRef<"close" | "install">()
+  const [installing, setInstalling] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState(false)
+  const [updateError, setUpdateError] = useState<string>()
 
   function update(snapshot: Preferences) {
     revision.current++
+    if (snapshot.updates?.checking) {
+      setChecked(false)
+      setUpdateError(undefined)
+    }
     setValues(snapshot)
     setLoadError(undefined)
   }
@@ -69,7 +87,7 @@ export function useDesktopPreferences() {
   }
 
   async function save(key: Preference, value: boolean) {
-    if (pending.current) return
+    if (pending.current || windowAction.current) return
     revision.current++
     setSaving(true)
     setFailure(undefined)
@@ -89,7 +107,60 @@ export function useDesktopPreferences() {
     }
   }
 
+  async function check() {
+    if (
+      checking ||
+      pending.current ||
+      windowAction.current ||
+      values?.updates?.checking
+    )
+      return
+    setChecking(true)
+    setUpdateError(undefined)
+    try {
+      const current = await invoke<Preferences>("check_for_update")
+      update(current)
+      setChecked(!current.updates?.checking)
+    } catch (error) {
+      setUpdateError(message(error))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function install(version: string) {
+    if (
+      windowAction.current ||
+      pending.current ||
+      checking ||
+      values?.updates?.checking
+    )
+      return
+    windowAction.current = "install"
+    setInstalling(true)
+    setUpdateError(undefined)
+    try {
+      try {
+        await flushEdits()
+      } catch (error) {
+        throw new Error("Could not finish saving. " + message(error))
+      }
+      await invoke("install_update", { version })
+    } catch (error) {
+      setUpdateError(message(error))
+      windowAction.current = undefined
+      setInstalling(false)
+    }
+  }
+
   return {
+    windowAction,
+    installing,
+    check,
+    install,
+    checked,
+    checking: checking || values?.updates?.checking,
+    updateError: updateError ?? values?.updates?.error,
     values,
     load,
     loadError,
@@ -130,6 +201,7 @@ export function DesktopSwitches({ desktop }: { desktop: DesktopPreferences }) {
   return (
     <>
       {options.map(([key, label]) => {
+        if (key === "automaticUpdates" && !values.updates) return null
         const disabled =
           key === "closeToTray"
             ? !values.showTrayIcon || !values.trayAvailable
@@ -145,7 +217,11 @@ export function DesktopSwitches({ desktop }: { desktop: DesktopPreferences }) {
           <Stack key={key} gap="1">
             <Switch.Root
               justifyContent="space-between"
-              checked={values[key]}
+              checked={
+                key === "automaticUpdates"
+                  ? values.updates?.automatic
+                  : values[key]
+              }
               disabled={disabled}
               readOnly={saving}
               onCheckedChange={({ checked }) => void desktop.save(key, checked)}
@@ -179,9 +255,66 @@ export function DesktopSwitches({ desktop }: { desktop: DesktopPreferences }) {
                 Tray and login settings are simulated in this preview.
               </Text>
             )}
+            {key === "automaticUpdates" && values.updates && (
+              <UpdateActions
+                desktop={desktop}
+                version={values.updates.version}
+              />
+            )}
           </Stack>
         )
       })}
     </>
+  )
+}
+
+function UpdateActions({
+  desktop,
+  version,
+}: {
+  desktop: DesktopPreferences
+  version?: string
+}) {
+  const { checking, installing, checked, saving, updateError } = desktop
+  const status = installing
+    ? "Installing update…"
+    : checking
+      ? "Checking for updates…"
+      : (updateError ??
+        (version
+          ? `Launch Options ${version} is available.`
+          : checked
+            ? "Launch Options is up to date."
+            : null))
+  const failed = !!updateError && !checking && !installing
+  return (
+    <Flex align="center" justify="end" wrap="wrap" gap="2">
+      {status && (
+        <Text
+          flex="1 1 160px"
+          role={failed ? "alert" : "status"}
+          fontSize="sm"
+          color={failed ? "fg.error" : "fg.muted"}
+          overflowWrap="anywhere"
+        >
+          {status}
+        </Text>
+      )}
+      <Button
+        variant="outline"
+        disabled={!!checking || installing || saving}
+        onClick={() => void desktop.check()}
+      >
+        Check for updates
+      </Button>
+      {version && (
+        <Button
+          disabled={!!checking || installing || saving}
+          onClick={() => void desktop.install(version)}
+        >
+          Install and restart
+        </Button>
+      )}
+    </Flex>
   )
 }

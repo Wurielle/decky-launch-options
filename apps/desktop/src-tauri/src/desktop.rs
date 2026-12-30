@@ -3,6 +3,7 @@ mod login;
 #[cfg(test)]
 mod tests;
 mod tray;
+pub mod updates;
 #[cfg(all(target_os = "linux", dev))]
 pub(crate) use login::quote_exec;
 
@@ -21,6 +22,13 @@ const CHANGED: &str = "desktop-preferences-changed";
 struct Options {
     show_tray_icon: bool,
     close_to_tray: bool,
+    #[serde(default = "automatic_updates")]
+    automatic_updates: bool,
+}
+
+// Existing installations have no saved update preference.
+fn automatic_updates() -> bool {
+    true
 }
 
 impl Default for Options {
@@ -28,6 +36,7 @@ impl Default for Options {
         Self {
             show_tray_icon: true,
             close_to_tray: true,
+            automatic_updates: true,
         }
     }
 }
@@ -35,13 +44,15 @@ impl Default for Options {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
-    #[serde(flatten)]
-    options: Options,
+    show_tray_icon: bool,
+    close_to_tray: bool,
     tray_available: bool,
     tray_error: Option<&'static str>,
     start_at_login: bool,
     login_available: bool,
     login_error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updates: Option<updates::Status>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +61,7 @@ pub enum Key {
     ShowTrayIcon,
     CloseToTray,
     StartAtLogin,
+    AutomaticUpdates,
 }
 
 struct Settings {
@@ -107,6 +119,7 @@ enum WindowState {
 
 pub struct Desktop {
     settings: Settings,
+    updates: Option<updates::Updates>,
     login: Result<login::Login, &'static str>,
     startup_error: Option<&'static str>,
     tray: Option<tray::Tray>,
@@ -128,7 +141,12 @@ impl Desktop {
             .map_err(|e| *e)
             .and_then(login::Login::active);
         Preferences {
-            options,
+            show_tray_icon: options.show_tray_icon,
+            close_to_tray: options.close_to_tray,
+            updates: self
+                .updates
+                .as_ref()
+                .map(|updates| updates.status(options.automatic_updates)),
             tray_available,
             tray_error: (options.show_tray_icon && !tray_available).then_some(TRAY_ERROR),
             start_at_login: login.unwrap_or(false),
@@ -178,6 +196,11 @@ pub fn set_desktop_preference(
     let mut desktop = state.lock().map_err(|_| SAVE)?;
     let mut next = desktop.settings.options;
     match key {
+        Key::AutomaticUpdates => {
+            desktop.updates.as_ref().ok_or(SAVE)?;
+            next.automatic_updates = value;
+            desktop.settings.set(next)?;
+        }
         Key::StartAtLogin => {
             desktop.login.as_ref().map_err(|e| *e)?.set(value)?;
             desktop.startup_error = None;
@@ -312,6 +335,7 @@ pub fn setup(app: &tauri::App) -> bool {
         options: Options {
             show_tray_icon: false,
             close_to_tray: false,
+            automatic_updates: false,
         },
     });
     let login = login::Login::new(app);
@@ -331,7 +355,9 @@ pub fn setup(app: &tauri::App) -> bool {
         && std::env::args_os()
             .nth(1)
             .is_some_and(|arg| arg == "--autostart");
+    let updates = updates::Updates::new(app);
     app.manage(Mutex::new(Desktop {
+        updates,
         settings,
         login,
         startup_error,
@@ -347,6 +373,7 @@ pub fn setup(app: &tauri::App) -> bool {
 }
 
 pub fn watch(app: &AppHandle) {
+    updates::watch(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {

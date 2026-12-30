@@ -2,15 +2,16 @@ import { invoke, isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { LibraryState } from "./use-library"
+import type { DesktopPreferences } from "./desktop-preferences"
 
 export function useWindowClose(
   state: LibraryState,
-  flushPreferences: () => Promise<unknown> | undefined,
+  desktop: DesktopPreferences,
 ) {
-  const latest = useRef({ state, flushPreferences })
+  const latest = useRef({ state, desktop })
   const [error, setError] = useState<string>()
   useLayoutEffect(() => {
-    latest.current = { state, flushPreferences }
+    latest.current = { state, desktop }
   })
   useEffect(() => {
     setError(undefined)
@@ -18,7 +19,6 @@ export function useWindowClose(
   useEffect(() => {
     if (!isTauri()) return
     let disposed = false
-    let closing = false
     let unlisten: (() => void) | undefined
     void Promise.resolve()
       .then(async () => {
@@ -27,13 +27,22 @@ export function useWindowClose(
         const stop = await win.onCloseRequested(async (event) => {
           if (disposed) return
           event.preventDefault()
-          if (closing) return
-          closing = true
+          const { windowAction } = latest.current.desktop
+          if (windowAction.current === "close") return
+          // A tray Quit also sets native intent. Clear it if installation
+          // has already taken ownership of the restart.
+          if (windowAction.current === "install") {
+            await invoke("cancel_window_close").catch((reason) =>
+              setError(String(reason)),
+            )
+            return
+          }
+          windowAction.current = "close"
           setError(undefined)
           try {
             await Promise.all([
               latest.current.state.flush(),
-              latest.current.flushPreferences(),
+              latest.current.desktop.flush(),
             ])
             await invoke("finish_window_close")
           } catch (reason) {
@@ -44,7 +53,7 @@ export function useWindowClose(
               setError(String(cancelError))
             }
           } finally {
-            closing = false
+            windowAction.current = undefined
           }
         })
         if (disposed) stop()

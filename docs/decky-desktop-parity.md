@@ -117,6 +117,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   edits before either close or quit and keep the window accessible on
   failure. Development runs disable login registration. Browser preview
   simulates these preferences in the current tab without OS changes.
+- **Desktop updates.** Only eligible signed AppImage and NSIS installations
+  show **Check for updates automatically** after **Start at login**. It
+  defaults on. **Check for updates** also works after opt-out. Only
+  **Install and restart** installs the offered version, after edits flush.
+  Keep the app open on failure and let the user retry. A packaged Linux
+  launcher setup warning leaves the library and Settings accessible.
 - **Integration and timing.** Decky may automatically apply on a Steam app
   page or context menu. Desktop applies on eligible edits or explicit
   **Apply**. Opening a desktop page must never write launch options.

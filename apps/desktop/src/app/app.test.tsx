@@ -84,6 +84,8 @@ function start(snapshot: LibrarySnapshot | null = library, native = false) {
     "plugin:window|destroy": vi.fn(),
     finish_window_close: vi.fn(),
     cancel_window_close: vi.fn(),
+    check_for_update: vi.fn(),
+    install_update: vi.fn(),
     get_desktop_preferences: vi
       .fn()
       .mockImplementation(async () => preferences),
@@ -574,6 +576,7 @@ test("desktop switches autosave independently of the library and preserve close 
   const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
   const login = screen.getByLabelText<HTMLInputElement>("Start at login")
   expect(screen.queryByText(/simulated in this preview/)).toBeNull()
+  expect(screen.queryByText("Check for updates automatically")).toBeNull()
   expect([tray.checked, close.checked, login.checked]).toEqual([
     true,
     true,
@@ -734,6 +737,83 @@ test("a launcher warning leaves the library and Settings accessible until recove
   fireEvent.click(button("Refresh library"))
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
   expect(api.save_runner_settings).not.toHaveBeenCalled()
+})
+
+test("signed desktop update checks support opt-out, manual retry and version-bound installation", async () => {
+  const api = start(null, true)
+  const snapshot = { ...installed, updates: { automatic: true } }
+  const manual = { ...installed, updates: { automatic: false } }
+  api.get_desktop_preferences.mockResolvedValue(snapshot)
+  api.set_desktop_preference.mockResolvedValue(manual)
+  await screen.findByText("Try again")
+  fireEvent.click(button("Settings"))
+  const toggle = await screen.findByLabelText<HTMLInputElement>(
+    "Check for updates automatically",
+  )
+  fireEvent.click(toggle)
+  await waitFor(() => expect(toggle.checked).toBe(false))
+  expect(api.set_desktop_preference).toHaveBeenCalledWith({
+    key: "automaticUpdates",
+    value: false,
+  })
+  api.check_for_update
+    .mockRejectedValueOnce("Could not check for updates.")
+    .mockResolvedValueOnce(manual)
+  fireEvent.click(button("Check for updates"))
+  await screen.findByText("Could not check for updates.")
+  fireEvent.click(button("Check for updates"))
+  await screen.findByText("Launch Options is up to date.")
+  await act(async () =>
+    emit("desktop-preferences-changed", {
+      ...manual,
+      updates: { automatic: false, checking: true },
+    }),
+  )
+  expect(button("Check for updates").disabled).toBe(true)
+  await act(async () =>
+    emit("desktop-preferences-changed", {
+      ...manual,
+      updates: { automatic: false, version: "1.2.3" },
+    }),
+  )
+  await screen.findByText("Launch Options 1.2.3 is available.")
+  expect(api.install_update).not.toHaveBeenCalled()
+  let reject!: (message: string) => void
+  api.install_update.mockImplementationOnce(
+    () =>
+      new Promise((_, r) => {
+        reject = r
+      }),
+  )
+  fireEvent.click(button("Install and restart"))
+  await screen.findByText("Installing update…")
+  expect(api.install_update).toHaveBeenCalledWith({ version: "1.2.3" })
+  expect(button("Close settings").disabled).toBe(true)
+  await requestClose()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  expect(api.cancel_window_close).toHaveBeenCalledTimes(1)
+  await act(async () => reject("Could not install the update."))
+  await screen.findByText("Could not install the update.")
+  expect(button("Close settings").disabled).toBe(false)
+  fireEvent.click(button("Install and restart"))
+  await waitFor(() => expect(api.install_update).toHaveBeenCalledTimes(2))
+})
+
+test("a failed pending edit prevents update installation and restart", async () => {
+  const api = start(library, true)
+  api.get_desktop_preferences.mockResolvedValue({
+    ...installed,
+    updates: { automatic: true, version: "1.2.3" },
+  })
+  await openEditor()
+  api.save_launch_options.mockRejectedValue("Permission denied")
+  change("-keep")
+  await waitForOptions("-keep")
+  fireEvent.click(button("Settings"))
+  fireEvent.click(await screen.findByText("Install and restart"))
+  await screen.findByText(/Could not finish saving/)
+  expect(api.install_update).not.toHaveBeenCalled()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
 })
 
 test("native close honors repeated tray requests without any library", async () => {

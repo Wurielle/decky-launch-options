@@ -159,8 +159,11 @@ pub fn run() {
         tauri_plugin_single_instance::Builder::new().callback(|app, _, _| desktop::show(app));
     #[cfg(all(target_os = "linux", dev))]
     let single = single.dbus_id(DESKTOP_ID);
-    tauri::Builder::default()
-        .plugin(single.build())
+    let mut builder = tauri::Builder::default().plugin(single.build());
+    if desktop::updates::supported(context.config()) {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .setup(|app| {
             #[cfg(all(target_os = "linux", not(dev)))]
             runner::bootstrap();
@@ -177,6 +180,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             desktop::get_desktop_preferences,
             desktop::set_desktop_preference,
+            desktop::updates::check_for_update,
+            desktop::updates::install_update,
             desktop::cancel_window_close,
             desktop::finish_window_close,
             get_library,

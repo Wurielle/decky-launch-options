@@ -7,6 +7,7 @@ fn closing_requires_a_live_icon_and_quit_always_exits() {
             let options = Options {
                 show_tray_icon,
                 close_to_tray,
+                ..Options::default()
             };
             assert!(!should_hide(options, true, true));
             assert!(!should_hide(options, false, false));
@@ -29,6 +30,7 @@ fn tray_preferences_survive_restart_and_refuse_external_changes() {
     let off = Options {
         show_tray_icon: false,
         close_to_tray: true,
+        ..Options::default()
     };
     current.set(off).unwrap();
     let mut reopened = load().unwrap();
@@ -64,5 +66,26 @@ fn keeps_read_only_preferences_untouched() {
     assert_eq!(
         Settings::read(Some(path)).unwrap().options,
         Options::default()
+    );
+}
+
+#[test]
+fn existing_settings_default_to_checks_and_preserve_an_opt_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"showTrayIcon":false,"closeToTray":true}"#).unwrap();
+    let mut settings = Settings::read(Some(path.clone())).unwrap();
+    assert!(settings.options.automatic_updates);
+    settings
+        .set(Options {
+            automatic_updates: false,
+            ..settings.options
+        })
+        .unwrap();
+    assert!(
+        !Settings::read(Some(path))
+            .unwrap()
+            .options
+            .automatic_updates
     );
 }

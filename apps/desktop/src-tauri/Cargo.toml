@@ -22,6 +22,7 @@ tauri = { version = "2", features = [] }
 sha2 = "0.11"
 tungstenite = "0.28"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
 
 [profile.release]
 codegen-units = 1
@@ -48,3 +49,6 @@ libloading = "0.9"
 [[example]]
 name = "browser"
 path = "../browser/main.rs"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

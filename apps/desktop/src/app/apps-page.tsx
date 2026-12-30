@@ -113,6 +113,8 @@ function LibrarySettings({
   }
   return (
     <Dialog.Root
+      closeOnEscape={!desktop.installing}
+      closeOnInteractOutside={!desktop.installing}
       onOpenChange={({ open }) => {
         if (open && !desktop.saving) void desktop.load()
       }}
@@ -135,94 +137,97 @@ function LibrarySettings({
               <Dialog.Title>Settings</Dialog.Title>
             </Dialog.Header>
             <Dialog.Body>
-              <Stack gap="5">
-                {failed && (
-                  <StateMessage role="alert" color="fg.error">
-                    Unable to save preferences.
-                  </StateMessage>
-                )}
-                <DesktopSelect
-                  inSettings
-                  label="Sort launch options"
-                  items={[
-                    {
-                      value: "local-alphabetical",
-                      label: "Local - Alphabetical",
-                    },
-                    { value: "local-active", label: "Local - Active" },
-                    {
-                      value: "global-alphabetical",
-                      label: "Global - Alphabetical",
-                    },
-                    { value: "global-active", label: "Global - Active" },
-                  ]}
-                  value={prefs.launchOptionSort}
-                  onChange={(value) =>
-                    save(() =>
-                      preferences.setState((state) => {
-                        state.launchOptionSort = value as LaunchOptionSort
-                      }),
-                    )
-                  }
-                />
-                {(
-                  [
-                    ["steam", autoManageLabel],
-                    ["steam-non-steam", shortcutManageLabel],
-                    ["useHierarchy", "Enable hierarchy display"],
-                    ["showCommands", "Show commands"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <Switch.Root
-                    key={key}
-                    justifyContent="space-between"
-                    checked={
-                      key === "steam" || key === "steam-non-steam"
-                        ? prefs.autoManageByScope[key]
-                        : prefs[key]
-                    }
-                    onCheckedChange={({ checked }) =>
+              <Stack gap="5" minW="0" asChild>
+                <fieldset disabled={desktop.installing}>
+                  {failed && (
+                    <StateMessage role="alert" color="fg.error">
+                      Unable to save preferences.
+                    </StateMessage>
+                  )}
+                  <DesktopSelect
+                    inSettings
+                    label="Sort launch options"
+                    items={[
+                      {
+                        value: "local-alphabetical",
+                        label: "Local - Alphabetical",
+                      },
+                      { value: "local-active", label: "Local - Active" },
+                      {
+                        value: "global-alphabetical",
+                        label: "Global - Alphabetical",
+                      },
+                      { value: "global-active", label: "Global - Active" },
+                    ]}
+                    value={prefs.launchOptionSort}
+                    onChange={(value) =>
                       save(() =>
                         preferences.setState((state) => {
-                          if (key === "steam" || key === "steam-non-steam")
-                            state.autoManageByScope[key] = checked
-                          else state[key] = checked
+                          state.launchOptionSort = value as LaunchOptionSort
                         }),
                       )
                     }
+                  />
+                  {(
+                    [
+                      ["steam", autoManageLabel],
+                      ["steam-non-steam", shortcutManageLabel],
+                      ["useHierarchy", "Enable hierarchy display"],
+                      ["showCommands", "Show commands"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Switch.Root
+                      key={key}
+                      justifyContent="space-between"
+                      checked={
+                        key === "steam" || key === "steam-non-steam"
+                          ? prefs.autoManageByScope[key]
+                          : prefs[key]
+                      }
+                      onCheckedChange={({ checked }) =>
+                        save(() =>
+                          preferences.setState((state) => {
+                            if (key === "steam" || key === "steam-non-steam")
+                              state.autoManageByScope[key] = checked
+                            else state[key] = checked
+                          }),
+                        )
+                      }
+                    >
+                      <Switch.HiddenInput />
+                      <Switch.Label>{label}</Switch.Label>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Root>
+                  ))}
+                  <Switch.Root
+                    checked={showRedists}
+                    onCheckedChange={({ checked }) => onChange(checked)}
+                    justifyContent="space-between"
                   >
                     <Switch.HiddenInput />
-                    <Switch.Label>{label}</Switch.Label>
+                    <Switch.Label>Show redistributables</Switch.Label>
                     <Switch.Control>
                       <Switch.Thumb />
                     </Switch.Control>
                   </Switch.Root>
-                ))}
-                <Switch.Root
-                  checked={showRedists}
-                  onCheckedChange={({ checked }) => onChange(checked)}
-                  justifyContent="space-between"
-                >
-                  <Switch.HiddenInput />
-                  <Switch.Label>Show redistributables</Switch.Label>
-                  <Switch.Control>
-                    <Switch.Thumb />
-                  </Switch.Control>
-                </Switch.Root>
-                <DesktopSelect
-                  inSettings
-                  label="Theme"
-                  items={themeOptions}
-                  value={theme.name}
-                  onChange={(value) => save(() => theme.select(value))}
-                />
-                <DesktopSwitches desktop={desktop} />
-                <DeveloperOptions usesRunner={usesRunner} />
+                  <DesktopSelect
+                    inSettings
+                    label="Theme"
+                    items={themeOptions}
+                    value={theme.name}
+                    onChange={(value) => save(() => theme.select(value))}
+                  />
+                  <DesktopSwitches desktop={desktop} />
+                  <DeveloperOptions usesRunner={usesRunner} />
+                </fieldset>
               </Stack>
             </Dialog.Body>
             <Dialog.CloseTrigger asChild>
               <IconButton
                 aria-label="Close settings"
+                disabled={desktop.installing}
                 variant="ghost"
                 size="sm"
                 color="fg"
