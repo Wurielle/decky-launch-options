@@ -32,6 +32,12 @@ const recipe = {
   ],
 }
 
+function expectToast(title) {
+  assert.deepEqual(fixture.notifications, [
+    { title, body: undefined, duration: 5000, critical: false },
+  ])
+}
+
 test("the provider shows provisional settings without hiding the review", async () => {
   fixture.readOnly = true
   const tree = openRecipe(recipe)
@@ -106,6 +112,7 @@ test("clicking a store recipe sends the whole recipe through the new event into 
   assert.equal(fixture.writes.length, 0)
   await click(review, "Add to Decky Launch Options")
   assert.equal(fixture.writes.length, 1)
+  expectToast("Recipe imported")
   assert.equal(fixture.settings.launchOptions[0].id, source.launchOptions[0].id)
   assert.deepEqual(
     fixture.settings.environmentVariableMerges[0],
@@ -414,6 +421,7 @@ for (const environmentVariableMerges of [undefined, []]) {
       ),
     )
     await click(tree, "Add to Decky Launch Options")
+    expectToast("Recipe imported")
     assert.deepEqual(
       fixture.settings.environmentVariableMerges,
       defaultEnvironmentVariableMerges,
@@ -426,11 +434,21 @@ test("the legacy array importer still imports options without changing merge rul
   const tree = nodes(fixture.modals[0].element)
   assert.ok(tree.includes("Decky Launch Options"))
   await click(tree, "Add to Decky Launch Options")
+  expectToast("Launch option imported")
   assert.equal(fixture.settings.launchOptions[0].id, "overlay")
   assert.deepEqual(
     fixture.settings.environmentVariableMerges,
     defaultEnvironmentVariableMerges,
   )
+})
+
+test("a confirmed batch sends one plural toast", async () => {
+  dialog.batchCreateLaunchOptions([...recipe.launchOptions, { name: "Extra" }])
+  await click(nodes(fixture.modals[0].element), "Add all without review")
+  assert.deepEqual(fixture.notifications, [])
+  fixture.modals[1].element.props.onOK()
+  await settle()
+  expectToast("Launch options imported")
 })
 
 for (const launchOptions of [undefined, []]) {

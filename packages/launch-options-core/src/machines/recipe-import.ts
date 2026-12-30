@@ -15,11 +15,16 @@ import {
   type Recipe,
 } from "../shared.ts"
 
-type RecipeInput = Partial<Recipe> | Partial<LaunchOption>[]
+export type RecipeInput = Partial<Recipe> | Partial<LaunchOption>[]
 
 function preview(input: RecipeInput) {
   const recipe = Array.isArray(input) ? { launchOptions: input } : input
   return {
+    successTitle: Array.isArray(input)
+      ? input.length === 1
+        ? "Launch option imported"
+        : "Launch options imported"
+      : "Recipe imported",
     launchOptions: sortBy(
       (recipe.launchOptions ?? []).map(launchOptionFactory),
       ["name"],
@@ -43,7 +48,7 @@ interface RecipeImportSchema {
     settings: SettingsService
     initialRecipe?: RecipeInput
     save?: RecipeImportSave
-    /** The host shows ordinary failures inline and owns the success feedback. */
+    /** The host shows ordinary failures inline. Success still goes to onNotify. */
     inlineResult?: boolean
     isActive?: () => boolean
     onSubmit?: () => void
@@ -76,7 +81,7 @@ interface RecipeImportSchema {
     | { type: "PENDING" }
     | { type: "FAILED"; confirmationId: number; error: unknown }
   action: "prepare" | "close" | "importRecipe" | "notify" | "nextDialog"
-  guard: "canImport" | "canApprove"
+  guard: "canImport" | "canApprove" | "canComplete"
   effect: "watchLoading"
 }
 
@@ -139,7 +144,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       on: {
         PENDING: { target: "awaitingSave", actions: ["notify"] },
         IMPORTED: {
-          guard: matchesConfirmation,
+          guard: "canComplete",
           target: "closed",
           actions: ["notify"],
         },
@@ -156,7 +161,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
       on: {
         CANCEL: { guard: matchesConfirmation, target: "closed" },
         IMPORTED: {
-          guard: matchesConfirmation,
+          guard: "canComplete",
           target: "closed",
           actions: ["notify"],
         },
@@ -171,6 +176,11 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
   implementations: {
     guards: {
       canImport,
+      // The review can be dismissed between the save and Zag's queued event.
+      canComplete: (params) =>
+        matchesConfirmation(params) &&
+        params.prop("settings").isActive?.() !== false &&
+        params.prop("isActive")?.() !== false,
       canApprove: (params) => {
         if (!matchesConfirmation(params) || !canImport(params)) return false
         const { event, prop } = params
@@ -300,13 +310,20 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         )
       },
       notify({ prop, event, context }) {
-        if (event.type === "FAILED")
-          context.set(
-            "error",
+        if (event.type === "FAILED") {
+          const body =
             event.error instanceof Error
               ? event.error.message
-              : String(event.error),
-          )
+              : String(event.error)
+          context.set("error", body)
+          if (!prop("inlineResult"))
+            prop("onNotify")?.({
+              tone: "error",
+              title: "Recipe import failed",
+              body,
+            })
+          return
+        }
         if (event.type === "PENDING") {
           prop("onNotify")?.({
             tone: "info",
@@ -315,28 +332,16 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
           })
           return
         }
-        if (event.type === "IMPORTED" && event.warning) {
-          prop("onNotify")?.({
-            tone: "error",
-            title: "Recipe import warning",
-            body: event.warning,
-          })
-          return
-        }
-        // A pending write or durability warning has no ordinary inline result.
-        if (prop("inlineResult")) return
-        prop("onNotify")?.(
-          event.type === "FAILED"
-            ? {
-                tone: "error",
-                title: "Recipe import failed",
-                body:
-                  event.error instanceof Error
-                    ? event.error.message
-                    : String(event.error),
-              }
-            : { tone: "success", title: "Recipe imported" },
-        )
+        if (event.type === "IMPORTED")
+          prop("onNotify")?.(
+            event.warning !== undefined
+              ? {
+                  tone: "error",
+                  title: "Recipe import warning",
+                  body: event.warning,
+                }
+              : { tone: "success", title: context.get("preview").successTitle },
+          )
       },
     },
   },

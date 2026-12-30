@@ -4,7 +4,10 @@ import {
   recipeImportMachine,
 } from "launch-options-core/machines"
 import { StateMessage } from "./state-message"
-import type { RecipeImportSave } from "launch-options-core/machines/recipe-import"
+import type {
+  RecipeImportSave,
+  RecipeInput,
+} from "launch-options-core/machines/recipe-import"
 import type { LaunchOption, Recipe } from "launch-options-core/shared"
 import { useRef } from "react"
 import {
@@ -22,8 +25,7 @@ import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
 
 export function BatchAddLaunchOptions({
-  data,
-  environmentVariableMerges: mergeData,
+  initialRecipe,
   onSubmit,
   onCancel,
   save,
@@ -31,8 +33,7 @@ export function BatchAddLaunchOptions({
 }: {
   save?: RecipeImportSave
   signal?: AbortSignal
-  data: Partial<LaunchOption>[]
-  environmentVariableMerges?: Recipe["environmentVariableMerges"]
+  initialRecipe: RecipeInput
   onSubmit: () => void
   onCancel: () => void
 }) {
@@ -44,10 +45,7 @@ export function BatchAddLaunchOptions({
       inlineResult: !!save,
       save,
       isActive: () => !signal?.aborted,
-      initialRecipe: {
-        launchOptions: data,
-        environmentVariableMerges: mergeData,
-      },
+      initialRecipe,
       onSubmit,
       onCancel,
     }),
@@ -363,30 +361,19 @@ function CommandCode({ value }: { value: string }) {
 export function batchCreateLaunchOptions(
   launchOptions: Partial<LaunchOption>[],
 ) {
-  showImportDialog({ data: launchOptions })
+  showImportDialog(launchOptions)
 }
 
 export function importRecipe(
   recipe: Recipe,
   options: { save?: RecipeImportSave; signal?: AbortSignal } = {},
 ) {
-  return showImportDialog(
-    {
-      data: recipe.launchOptions ?? [],
-      environmentVariableMerges: recipe.environmentVariableMerges,
-      save: options.save,
-    },
-    options.signal,
-  )
+  return showImportDialog(recipe, options)
 }
 
 function showImportDialog(
-  data: {
-    data: Partial<LaunchOption>[]
-    environmentVariableMerges?: Recipe["environmentVariableMerges"]
-    save?: RecipeImportSave
-  },
-  signal?: AbortSignal,
+  initialRecipe: RecipeInput,
+  { save, signal }: { save?: RecipeImportSave; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -409,14 +396,14 @@ function showImportDialog(
     const modalResult = showModal(
       <PluginProvider>
         <BatchAddLaunchOptions
-          {...data}
+          initialRecipe={initialRecipe}
           signal={lifecycle.signal}
           save={
-            data.save
+            save
               ? async (options, merges) => {
                   // Guard the exact persistence boundary against captured callbacks.
                   if (finished || signal?.aborted) return
-                  await data.save!(options, merges)
+                  await save(options, merges)
                 }
               : undefined
           }

@@ -40,10 +40,15 @@ test("preset recovery displays the existing recipe review and waits for its pers
   assert.equal(writes, 1)
   await Promise.resolve()
   assert.equal(outcome, "pending")
+  assert.deepEqual(fixture.notifications, [])
   assert.equal(fixture.modals[0].closed, false)
   release()
   assert.equal(await operation, true)
   assert.equal(fixture.modals[0].closed, true)
+  assert.deepEqual(
+    fixture.notifications.map((n) => n.title),
+    ["Recipe imported"],
+  )
 })
 
 test("aborting preset review closes shortcut confirmations and captured stale callbacks cannot save", async () => {
@@ -89,6 +94,7 @@ test("aborting preset review closes shortcut confirmations and captured stale ca
   reviewed()
   shortcut()
   await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(fixture.notifications, [])
   assert.equal(writes, 0, "no stale callback may reach the save boundary")
   assert.equal(
     fixture.modals.length,
@@ -172,12 +178,20 @@ test("preset review shows a persistence error and retries the scoped import", as
   const retry = await click(nodes(modal.element), "Add to Decky Launch Options")
   assert.equal(modal.closed, false)
   assert.ok(retry.includes("Cannot persist preset"))
+  assert.deepEqual(fixture.notifications, [])
   await click(retry, "Add to Decky Launch Options")
   assert.equal(await operation, true)
   assert.equal(attempts, 2)
   assert.equal(modal.closed, true)
   assert.deepEqual(fixture.writes, [])
-  assert.deepEqual(fixture.notifications, [])
+  assert.deepEqual(fixture.notifications, [
+    {
+      title: "Recipe imported",
+      body: undefined,
+      duration: 5000,
+      critical: false,
+    },
+  ])
 })
 
 const { createPresetActions } = await import(
@@ -236,6 +250,7 @@ for (const mode of ["warning", "late", "late warning", "aborted"]) {
           mode === "warning"
             ? "Recipe import warning"
             : "Recipe save still pending",
+          ...(mode === "late" ? ["Recipe imported"] : []),
           ...(mode === "late warning" ? ["Recipe import warning"] : []),
         ],
       )
