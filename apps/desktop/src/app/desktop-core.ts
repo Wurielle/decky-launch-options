@@ -2,13 +2,16 @@ import { createLaunchOptionsCore } from "launch-options-core"
 import type {
   Notification,
   PlatformAdapter,
-  PreferencesState,
   StoreAdapter,
   StoreAppSnapshot,
   OriginalLaunchOptionsBackup,
 } from "launch-options-core/adapters"
 import { createSettingsService } from "launch-options-core/settings-service"
 import { createPreferencesStore } from "launch-options-core/preferences-store"
+import {
+  isSteamAccount,
+  steamPreferences,
+} from "launch-options-core/account-preferences"
 import {
   profileFactory,
   type Profile,
@@ -53,16 +56,18 @@ const scopes = [
 const scopeFor = (shortcutId?: string) =>
   shortcutId ? "steam-non-steam" : "steam"
 const preferenceKey = "dlo.desktop.preferences"
-const preferences: PlatformAdapter["preferences"] = {
-  load: () => JSON.parse(localStorage.getItem(preferenceKey) ?? "{}"),
-  save: (value: PreferencesState) =>
-    localStorage.setItem(preferenceKey, JSON.stringify(value)),
-}
-export const libraryPreferences = () =>
-  createPreferencesStore({ preferences }, scopes)
+const preferences = (account?: number) =>
+  steamPreferences(
+    account,
+    () => JSON.parse(localStorage.getItem(preferenceKey) ?? "{}"),
+    (value) => localStorage.setItem(preferenceKey, JSON.stringify(value)),
+  )
+export const libraryPreferences = (account?: number) =>
+  createPreferencesStore({ preferences: preferences(account) }, scopes)
 const appliedCommandKey = (account: number, id: string) =>
   settingsKey(account) + ".applied." + id
 function stored(account: number): Settings {
+  if (!isSteamAccount(account)) return normalizeSettings()
   return normalizeSettings(
     JSON.parse(localStorage.getItem(settingsKey(account)) ?? "null"),
   )
@@ -95,7 +100,7 @@ export function optionCounts(
   try {
     const shared = runner && runnerLibrary(runner, account)
     const settings = shared?.settings ?? stored(account)
-    const enabled = libraryPreferences().state.autoManageByScope
+    const enabled = libraryPreferences(account).state.autoManageByScope
     const count = (profile?: Profile) =>
       resolveLaunchOptions(settings.launchOptions, profile).activeOptions.length
     // All untouched apps share the same defaults, including dropdown choices.
@@ -154,12 +159,13 @@ export async function openCatalog(
     throw new Error("Backups require a game.")
   }
   const settings = createSettingsService({
-    preferences,
+    preferences: preferences(account),
     formatExecutablePath: (path) => path,
     getDebugLog,
     loadSettings: async () => data,
     async saveSettings(next) {
-      if (!writable) throw new Error("Launch options are read-only.")
+      if (!writable || !isSteamAccount(account))
+        throw new Error("Launch options are read-only.")
       if (shared) events.updateRunner(await shared.saveCatalog(next))
       else {
         if (localStorage.getItem(key) !== expected)
@@ -209,6 +215,7 @@ export async function openCore(
   runner?: RunnerSnapshot,
   shortcutId?: string,
 ) {
+  writable = writable && isSteamAccount(account)
   const scope = scopeFor(shortcutId)
   const id = String(appId)
   const key = settingsKey(account)
@@ -239,14 +246,16 @@ export async function openCore(
   }
   const backupKey = key + ".backups." + id
   const backups = (): OriginalLaunchOptionsBackup[] =>
-    JSON.parse(localStorage.getItem(backupKey) ?? "[]")
+    isSteamAccount(account)
+      ? JSON.parse(localStorage.getItem(backupKey) ?? "[]")
+      : []
   let current = command
   const shared = runner && runnerLibrary(runner, account)
   const windows = !!runner?.windowsCommand
   // Windows shortcuts share the account file and history but write direct
   // arguments. The Windows browser simulation has no runner snapshot.
   const launcher = windows && shortcutId ? undefined : shared
-  const windowsShortcut = !!shortcutId && !launcher
+  const windowsShortcut = !!shortcutId && !launcher && isSteamAccount(account)
   const compose = (settings: Settings) =>
     steamCommand(settings, id, windows || windowsShortcut)
   let data = shared
@@ -257,7 +266,7 @@ export async function openCore(
       id,
       current,
       appliedKey,
-      libraryPreferences().state.autoManageByScope[scope],
+      libraryPreferences(account).state.autoManageByScope[scope],
     )
     if (profile) data.profiles[id] = profile
   } else if (!retainedProfile(data, id, appliedKey, current)) {
@@ -378,7 +387,7 @@ export async function openCore(
   }
   let lastOriginal = data.profiles[id]?.originalLaunchOptions
   const platform: PlatformAdapter = {
-    preferences,
+    preferences: preferences(account),
     formatExecutablePath: (path) =>
       formatExecutablePath(path, !!shared && !windows),
     pickFile,
@@ -412,6 +421,8 @@ export async function openCore(
           ].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
         : backups(),
     async saveBackup(_, value) {
+      if (!isSteamAccount(account))
+        throw new Error("Launch options are read-only.")
       if (shared) {
         await runnerHistory(
           account,
@@ -436,6 +447,8 @@ export async function openCore(
       )
     },
     async deleteBackup(_, backupId) {
+      if (!isSteamAccount(account))
+        throw new Error("Launch options are read-only.")
       if (shared && backupId.endsWith(".txt")) {
         await runnerHistory(
           account,
@@ -451,6 +464,8 @@ export async function openCore(
       )
     },
     async deleteAllBackups() {
+      if (!isSteamAccount(account))
+        throw new Error("Launch options are read-only.")
       if (shared)
         await runnerHistory(account, appId, { action: "deleteAll" }, shortcutId)
       localStorage.removeItem(backupKey)

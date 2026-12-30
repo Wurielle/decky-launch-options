@@ -13,9 +13,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/windows-assets.rs"));
-// First Windows release. Retain prior hashes from windows-assets.sha256 here
+// Retain prior hashes from windows-assets.sha256 here
 // on upgrades. Never trust a version number or manifest in the user's profile.
-const PREVIOUS: &str = "";
+const PREVIOUS: &str =
+    "0868176f00c1e5d5da0df34845b1550158b526c62b982871471b1f09c97e2c39  .dlo/run.py";
 
 fn preserve(path: &Path) -> io::Error {
     io::Error::other(format!("Preserving {}", path.display()))

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate as flush } from "node:timers/promises"
-import { preferences } from "../src/adapters/decky/preferences.ts"
+import {
+  accountPreferences,
+  preferences,
+} from "../src/adapters/decky/preferences.ts"
 import { SteamDeckyStoreAdapter } from "../src/adapters/decky/steam.ts"
 
 const info = {
@@ -131,6 +134,51 @@ test("preferences migrate old switches independently and round-trip additional s
     steam: false,
     "steam-non-steam": false,
     future: true,
+  })
+})
+
+test("Decky keeps legacy opt-outs and UI choices while isolating management by Steam account", (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  let raw = JSON.stringify({
+    autoUpdateLaunchOptions: false,
+    autoManageNonSteamLaunchOptions: true,
+  })
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () => raw,
+      setItem: (_, value) => {
+        raw = value
+      },
+    },
+  })
+  t.after(() => {
+    if (descriptor)
+      Object.defineProperty(globalThis, "localStorage", descriptor)
+    else delete globalThis.localStorage
+  })
+  let current = 42
+  const first = accountPreferences(42, () => current === 42)
+  const second = accountPreferences(43, () => current === 43)
+  const original = first.load()
+  assert.deepEqual(original.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": true,
+  })
+  first.save({
+    ...original,
+    showCommands: true,
+    autoManageByScope: { steam: true, "steam-non-steam": false },
+  })
+  current = 43
+  assert.throws(() => first.save(original), /Library changed/)
+  assert.deepEqual(second.load(), { ...original, showCommands: true })
+  second.save({ ...second.load(), useHierarchy: false })
+  current = 42
+  assert.deepEqual(first.load(), {
+    showCommands: true,
+    useHierarchy: false,
+    autoManageByScope: { steam: true, "steam-non-steam": false },
   })
 })
 

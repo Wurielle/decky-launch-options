@@ -312,6 +312,39 @@ test("Windows refuses a mismatched account, divergent migration or stale local s
   expect(host.write).not.toHaveBeenCalled()
 })
 
+test("Windows migrates this account into an existing shared catalog and rejects conflicting profiles", async () => {
+  const profile = { originalLaunchOptions: "-other", state: { log: true } }
+  const local = JSON.stringify({
+    launchOptions: [{ on: "-log", name: "Log", id: "log" }],
+    profiles: { 8: profile },
+  })
+  localStorage.setItem(key, local)
+  const host = native(original, { ...catalog, extra: "shared" })
+  const core = await host.reload()
+  expect(host.save).not.toHaveBeenCalled()
+  core.settings.actions.setAppLaunchOptionState("7", "log", true)
+  await core.flush()
+  expect(host.file()).toMatchObject({
+    extra: "shared",
+    profiles: { 8: profile },
+  })
+  expect(host.save.mock.calls[0][0].expectedSettings).toBe(
+    JSON.stringify({ ...catalog, extra: "shared" }),
+  )
+  expect(localStorage.getItem(key + ".migrated")).toBe("true")
+  localStorage.removeItem(key + ".migrated")
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      ...catalog,
+      profiles: { 8: { ...profile, originalLaunchOptions: "-different" } },
+    }),
+  )
+  await expect(host.reload()).rejects.toThrow(
+    String.raw`\.dlo\stores\steam\42\settings.json`,
+  )
+})
+
 test("Windows keeps the last verified command after a failed save or stale write", async () => {
   const host = native(original)
   const core = await host.reload()

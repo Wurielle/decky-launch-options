@@ -1,4 +1,5 @@
 import { readRunner, type RunnerSnapshot } from "./runner"
+import { isSteamAccount } from "launch-options-core/account-preferences"
 import { convertFileSrc, invoke } from "@tauri-apps/api/core"
 
 export interface InstalledGame {
@@ -38,6 +39,14 @@ interface SaveResult {
 
 export async function getLibrary() {
   const library = await invoke<LibrarySnapshot>("get_library")
+  if (!isSteamAccount(library.activeUser))
+    return {
+      ...library,
+      activeUser: 0,
+      canWrite: false,
+      usesRunner: false,
+      runner: undefined,
+    }
   if (library.usesRunner) library.runner = await readRunner(library.activeUser)
   return library
 }

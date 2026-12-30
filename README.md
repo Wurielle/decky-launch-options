@@ -18,6 +18,7 @@
 ## Table of Contents
 
 - [Installation](#installation)
+    - [Upgrading an existing library](#upgrading-an-existing-library)
     - [Windows x64 desktop](#windows-x64-desktop)
     - [Decky plugin](#decky-plugin)
 - [Recipes](#recipes)
@@ -40,6 +41,32 @@
 
 The [desktop app](#desktop-development) works without Decky Loader or the plugin.
 On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md).
+
+### Upgrading an existing library
+
+**Back up the entire `.dlo` folder in your home directory or Windows
+profile before upgrading.** On Linux, update Decky Launch Options and
+the desktop app together if you use both. Older versions can overwrite
+the new layout. Stop older clients before making changes.
+
+Each OS user now has one catalog of launch options, global defaults and
+environment variable merges. Editing it can affect every Steam account
+on that profile. Each account keeps its own selections, original commands,
+overrides and backup history for games and shortcuts. Check automatic
+management separately in Decky and desktop for each Steam account.
+
+- **Linux and Decky.** Sign in to the account that should inherit the old
+  profiles and history before the first edit. Catalog edits, backup saves
+  and backup deletions all count. Other accounts start with the shared
+  definitions and their own empty profiles.
+- **Windows x64.** Each older account keeps using its own library until
+  migrated. If its definitions differ from the shared catalog, saving
+  stops. Preserve both copies and reconcile the differences before retrying.
+
+Starting the app, reading settings or listing backups does not migrate
+the library. Decky can still apply options automatically from an app page
+or menu. See [account storage and recovery](docs/decky-desktop-parity.md#account-storage)
+for file locations and interrupted upgrades.
 
 ### Windows x64 desktop
 
@@ -750,38 +777,38 @@ Value changes save independently of the common fields.
 
 On **Linux**, the packaged desktop app and the Decky plugin each bundle the same
 [shared launchers](docs/shared-linux-runners.md). At startup, either app can install
-`~/.dlo/run`, its Python files and `~/.dlor/run` offline. You can install the apps in
-either order. Removing the plugin leaves the launchers, settings in `~/.dlo/settings.json`,
-original command history in `~/.dlo/backups/<app-id>/` and recipe cache in `~/.dlor/cache/`
-available to the desktop app and games. Setup preserves custom or newer scripts and
-reports conflicts.
+`~/.dlo/run`, its Python files and `~/.dlor/run` offline. You can install compatible
+versions in either order. Removing the plugin leaves the launchers, library
+and original command history available to the desktop app and games.
+The recipe cache remains in `~/.dlor/cache/`. Setup preserves custom or
+newer scripts and reports conflicts.
 
 On Linux, the native development app (`desktop:tauri-dev`) waits for a managed edit or
 one-time **Apply** to install missing launchers. Opening a page never changes Steam's
 launch options. The managed Steam field is `~/.dlo/run %command%`.
 **Current launch command** previews the combined options. The launcher reads the shared settings at
 game start, so later changes need no rewrite of the Steam field.
-If only an older desktop library exists, the first save imports it and keeps the local copy.
-If both libraries exist and disagree, saving stops to protect both copies.
 
 On **Windows x64**, the [native launcher](docs/decky-desktop-parity.md#windows-x64)
 uses the active Steam account and game ID at launch. Development builds
 wait for a managed game edit or **Apply** to install missing launchers.
-The desktop app and launcher use the following paths under `%USERPROFILE%`.
+
+On both platforms the following paths are relative to the user's home
+directory (`%USERPROFILE%` on Windows). The account ID is the nonzero
+decimal 32-bit Steam account ID used by `userdata`.
 
 | Path | Contents |
 | --- | --- |
-| `.dlo\accounts\<account-id>\settings.json` | Options, selections and saved originals for games and shortcuts on one Steam account |
-| `.dlo\accounts\<account-id>\backups\<app-id>\*.txt` | Original launch options history for that app |
-| `.dlo\debug.log` | Latest game launcher run across accounts |
-| `.dlor\logs\run\` and `.dlor\cache\commands\` | Recipe logs and pinned helper cache |
+| `.dlo/settings.json` | Shared catalog with `_dloVersion` set to `2` |
+| `.dlo/stores/steam/<account-id>/settings.json` | App profiles for one Steam account |
+| `.dlo/stores/steam/<account-id>/backups/<app-id>/*.txt` | Original launch options history for that app |
+| `.dlo/debug.log` | Latest game launcher run across accounts |
+| `.dlor/logs/run/` and `.dlor/cache/commands/` | Recipe logs and pinned helper cache |
 
-The account ID is Steam's decimal 32-bit `ActiveUser`. The first save
-imports an older desktop library for that account if its settings file is
-absent. If the two libraries disagree before import, reconcile them before
-editing. The app keeps the old local copy and shows older backups alongside
-new ones in **Original launch options backups**. Saving the library alone
-doesn't convert existing Steam fields.
+Desktop keeps older local libraries when importing compatible profiles
+and shows older local backups alongside new ones in **Original launch
+options backups**. [Migrating settings](#upgrading-an-existing-library)
+alone doesn't convert existing Steam fields.
 
 In **Advanced**, **Apply** installs the managed command once for an eligible unmanaged app
 even with automatic management on. It leaves that setting unchanged. Disable automatic
@@ -867,7 +894,8 @@ link in a local browser. That private file signs the tab into a loopback-only se
 it private. The first run builds a separate Rust example. Orca is optional.
 
 The preview reads the real Steam library, account, launch options and cached artwork using
-the desktop backend. On Linux it also reads shared `~/.dlo` settings and backup history.
+the desktop backend. On Linux it also reads the shared catalog and the active account's
+profiles and backup history.
 Windows preview simulates direct commands and skips the native launcher and account files.
 **Edits stay in server memory** and survive page reloads. Refresh reads untouched records
 again. The preview cannot write to Steam or your runner, launch games or open folders.

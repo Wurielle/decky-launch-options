@@ -5,7 +5,11 @@ import {
   classifyCommand,
 } from "launch-options-core/dlo-command"
 import { profileFactory, type Settings } from "launch-options-core/shared"
-import { normalizeSettings } from "launch-options-core/utils"
+import {
+  mergeAccountSettings,
+  normalizeSettings,
+} from "launch-options-core/utils"
+import { isSteamAccount } from "launch-options-core/account-preferences"
 import { matchesWindowsDirectCommand, steamCommand } from "./options"
 
 export const runnerCommand = "~/.dlo/run %command%"
@@ -21,18 +25,14 @@ export interface RunnerSnapshot {
 }
 
 function checkAccount(snapshot: RunnerSnapshot, activeUser: number) {
+  // Only legacy Linux snapshots may omit the account.
+  const linux =
+    snapshot.home.startsWith("/") && snapshot.windowsCommand === undefined
   if (
-    snapshot.windowsCommand === undefined &&
-    snapshot.activeUser === undefined &&
-    snapshot.home.startsWith("/")
-  )
-    return
-  if (
-    !snapshot.windowsCommand ||
-    snapshot.activeUser !== activeUser ||
-    !Number.isInteger(activeUser) ||
-    activeUser <= 0 ||
-    activeUser > 0xffffffff
+    !isSteamAccount(activeUser) ||
+    (!linux && !snapshot.windowsCommand) ||
+    (snapshot.activeUser !== activeUser &&
+      !(linux && snapshot.activeUser === undefined))
   )
     throw new Error("Library changed. Reload before editing.")
 }
@@ -80,21 +80,21 @@ function parse(raw: string | null, file: string) {
     typeof value !== "object" ||
     Array.isArray(value) ||
     ("profiles" in value && !value.profiles) ||
-    ("launchOptions" in value && !value.launchOptions)
+    ("launchOptions" in value && !value.launchOptions) ||
+    "_dloVersion" in value
   )
     throw new Error("Invalid " + file + ". Repair the file before editing.")
   return value
 }
 
-// Linux shares a library across Steam accounts. Windows scopes it to one
-// account. Never implicitly merge catalogs with conflicting IDs or defaults.
+// The native snapshot combines the shared catalog and this account's profiles.
 export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   checkAccount(snapshot, account)
   const key = settingsKey(account)
   const { windowsCommand } = snapshot
   const file = windowsCommand
-    ? snapshot.home + "\\.dlo\\accounts\\" + account + "\\settings.json"
-    : "~/.dlo/settings.json"
+    ? snapshot.home + "\\.dlo\\stores\\steam\\" + account + "\\settings.json"
+    : "~/.dlo/stores/steam/" + account + "/settings.json"
   const short = "~/.dlo/run"
   const info = {
     SHORT_SH_COMMAND_PATH: short,
@@ -112,21 +112,20 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   }
   const migrated = key + ".migrated"
   const legacy = localStorage.getItem(key)
-  const pending = legacy !== null && !localStorage.getItem(migrated)
+  const marker = localStorage.getItem(migrated)
+  const pending = legacy !== null && marker !== "true"
   const fromLocal = pending && snapshot.settings === null
-  const raw = parse(fromLocal ? legacy : snapshot.settings, file)
+  let raw = parse(fromLocal ? legacy : snapshot.settings, file)
+  if (pending && !fromLocal) {
+    raw = mergeAccountSettings(raw, parse(legacy, file))
+    if (!raw)
+      throw new Error(
+        "Desktop and " +
+          file +
+          " contain different libraries. Reconcile them before editing. Both copies are unchanged.",
+      )
+  }
   const settings = normalizeSettings(raw)
-  if (
-    pending &&
-    snapshot.settings &&
-    JSON.stringify(normalizeSettings(parse(legacy, file))) !==
-      JSON.stringify(settings)
-  )
-    throw new Error(
-      "Desktop and " +
-        file +
-        " contain different libraries. Reconcile them before editing. Both copies are unchanged.",
-    )
   if (legacy && !pending && !snapshot.settings)
     throw new Error(
       "The shared " + file + " is missing. Restore it before editing.",
@@ -185,9 +184,9 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   }
   function checkMigration() {
     if (
-      windowsCommand &&
       state === snapshot &&
-      localStorage.getItem(key) !== legacy
+      (localStorage.getItem(key) !== legacy ||
+        localStorage.getItem(migrated) !== marker)
     )
       throw new Error("Library changed. Reload before editing.")
   }

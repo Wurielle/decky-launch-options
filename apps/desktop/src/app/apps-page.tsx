@@ -40,6 +40,7 @@ import {
 } from "./desktop-core"
 import { ErrorBanner, StateMessage } from "./state-message"
 import { useStore } from "@tanstack/react-store"
+import { isSteamAccount } from "launch-options-core/account-preferences"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
@@ -85,6 +86,7 @@ const navButton = {
 } as const
 
 function LibrarySettings({
+  account,
   desktop,
   theme,
   runner,
@@ -93,6 +95,7 @@ function LibrarySettings({
   showRedists,
   onChange,
 }: {
+  account?: number
   desktop: DesktopPreferences
   theme: ReturnType<typeof useDesktopTheme>
   runner?: RunnerSnapshot
@@ -101,7 +104,7 @@ function LibrarySettings({
   showRedists: boolean
   onChange: (show: boolean) => void
 }) {
-  const [fallback] = useState(libraryPreferences)
+  const fallback = useMemo(() => libraryPreferences(account), [account])
   const preferences = session?.preferences ?? fallback
   const prefs = useStore(preferences)
   const [failed, setFailed] = useState(false)
@@ -190,6 +193,10 @@ function LibrarySettings({
                   ).map(([key, label]) => (
                     <Switch.Root
                       key={key}
+                      disabled={
+                        (key === "steam" || key === "steam-non-steam") &&
+                        !isSteamAccount(account)
+                      }
                       justifyContent="space-between"
                       checked={
                         key === "steam" || key === "steam-non-steam"
@@ -473,6 +480,7 @@ export function AppsPage({
         </Stack>
         <Stack mt="auto">
           <LibrarySettings
+            account={library?.activeUser}
             desktop={desktop}
             key={game?.appId ?? "home"}
             theme={theme}

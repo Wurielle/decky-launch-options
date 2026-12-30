@@ -1,4 +1,5 @@
 import type { WritableDraft } from "immer"
+import { isEqual } from "es-toolkit"
 import { v4 as uuid } from "uuid"
 import {
   defaultEnvironmentVariableMerges,
@@ -154,6 +155,44 @@ export function normalizeSettings(
     environmentVariableMerges: repairStoredIds(environmentVariableMerges).map(
       (item) => environmentVariableMergeFactory(item),
     ),
+  }
+}
+
+// A shared catalog can be present before this account has migrated any
+// profiles. Accept equivalent catalogs regardless of JSON property order.
+export function mergeAccountSettings(
+  current: StoredSettings,
+  legacy: StoredSettings,
+) {
+  const { profiles, ...catalog } = normalizeSettings(current)
+  const { profiles: imported, ...previous } = normalizeSettings(legacy)
+  const conflict = (
+    existing: Record<string, unknown>,
+    incoming: Record<string, unknown>,
+  ) =>
+    Object.entries(incoming).some(
+      ([key, value]) =>
+        Object.prototype.hasOwnProperty.call(existing, key) &&
+        !isEqual(existing[key], value),
+    )
+  const extras = ({
+    profiles,
+    launchOptions,
+    environmentVariableMerges,
+    envVariableMerges,
+    ...rest
+  }: StoredSettings) => rest
+  if (
+    !isEqual(catalog, previous) ||
+    conflict(profiles, imported) ||
+    conflict(extras(current), extras(legacy))
+  )
+    return
+  return {
+    ...legacy,
+    ...current,
+    ...catalog,
+    profiles: { ...imported, ...profiles },
   }
 }
 

@@ -62,14 +62,22 @@ controls, responsive layouts and tighter spacing within fields.
 
 ## Storage and verification
 
-- On Linux, share Decky’s `~/.dlo/settings.json` and backup history. Managed
-  launch options use the literal `~/.dlo/run %command%`. Preserve valid
-  Decky launchers.
+- Follow the [version 2 storage and migration rules](docs/decky-desktop-parity.md#account-storage).
+  Linux desktop, Decky and native Windows x64 share one catalog per OS user
+  in `~/.dlo/settings.json` (`_dloVersion: 2`). Keep profiles in
+  `~/.dlo/stores/steam/<account-id>/settings.json` and history in that
+  account’s `backups/<app-id>/`. Scope management switches by store and
+  account in each host’s preferences. Keep UI preferences host-local.
+- Never migrate on startup or read. Validate the account and reject stale
+  writes. On Linux the first verified edit, including a backup mutation,
+  claims unscoped profiles and history together. Preserve rollback files,
+  pending journals and conflicting Windows catalogs.
+- On Linux, preserve valid Decky launchers and use the literal managed
+  command `~/.dlo/run %command%`.
 - On native Windows x64, provision the [bundled runtime](docs/windows-python.md)
   offline. Managed Steam games use the exact `windowsCommand` from
   `read_runner`. Only Windows non-Steam shortcuts write the composed command
-  directly. Both use `.dlo/accounts/<activeUser>/settings.json` and history
-  under that account in the Windows profile.
+  directly.
 - On Linux and Windows desktop, keep the composed preview separate from the launcher.
   Preserve original commands. Only switch a game to the launcher on a managed
   edit or explicit **Apply**. Opening a desktop page must never write launch

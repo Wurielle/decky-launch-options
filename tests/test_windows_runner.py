@@ -86,6 +86,61 @@ class WindowsRunner(unittest.TestCase):
         self.open_key.side_effect = PermissionError()
         self.launch()
 
+    def test_scoped_profile_and_pending_commit_precede_legacy(self):
+        catalog = {'_dloVersion': 2, 'launchOptions': [
+            {'id': 'mine', 'on': '-scoped', 'off': ''},
+            {'id': 'shared', 'on': '-global', 'enableGlobally': True},
+        ]}
+        profile = {'profiles': {'42': {'state': {'mine': True}}}}
+        root = self.dlo / 'settings.json'
+        root.write_text(json.dumps(catalog))
+        account = self.dlo / 'stores/steam/4294967295/settings.json'
+        account.parent.mkdir(parents=True)
+        account.write_text(json.dumps(profile))
+        self.settings['launchOptions'] = [{'id': 'old', 'on': '-legacy', 'enableGlobally': True}]
+        self.launch([*self.flags, '-scoped', '-global'])
+        journal = self.dlo / '.settings-pending.json'
+        catalog['launchOptions'][1]['on'] = '-pending'
+        pending = {'store': 'steam', 'accountId': 7, 'global': catalog, 'account': {'profiles': {}}}
+        journal.write_text(json.dumps(pending))
+        self.launch([*self.flags, '-scoped', '-pending'])
+        pending['accountId'] = 4294967295
+        journal.write_text(json.dumps(pending))
+        self.launch([*self.flags, '-pending'])
+        self.assertEqual(json.loads(journal.read_text()), pending)
+        self.assertEqual(json.loads(account.read_text()), profile)
+        self.assertNotEqual(json.loads(root.read_text()), catalog)
+        self.query.return_value = (7, 4)
+        self.launch([*self.flags, '-pending'])
+
+    def test_unmigrated_account_uses_its_own_catalog_and_invalid_files_fail_closed(self):
+        root = self.dlo / 'settings.json'
+        catalog = {'_dloVersion': 2, 'launchOptions': [
+            {'id': 'shared', 'on': '-wrong', 'enableGlobally': True},
+        ]}
+        root.write_text(json.dumps(catalog))
+        self.settings['launchOptions'] = [{'id': 'old', 'on': '-legacy', 'enableGlobally': True}]
+        self.launch([*self.flags, '-legacy'])
+        self.assertFalse((self.dlo / 'stores').exists())
+        account = self.dlo / 'stores/steam/4294967295/settings.json'
+        account.parent.mkdir(parents=True)
+        for bad in (None, [], {'profiles': []}, {'profiles': {}, 'launchOptions': []}):
+            account.write_text(json.dumps(bad))
+            self.launch()
+        account.write_text('{"profiles": {}}')
+        journal = self.dlo / '.settings-pending.json'
+        for bad in (True, 0, '4294967295', 4294967296):
+            journal.write_text(json.dumps({'store': 'steam', 'accountId': bad,
+                                           'global': catalog, 'account': {'profiles': {}}}))
+            self.launch()
+        journal.unlink()
+        for version in (None, True, 2.0, 3):
+            root.write_text(json.dumps({**catalog, '_dloVersion': version}))
+            self.launch()
+        root.write_text(json.dumps(catalog))
+        os.link(account, self.dlo / 'linked')
+        self.launch()
+
     def test_shortcut_and_windows_arguments(self):
         os.environ['SteamAppId'] = '3000000000'
         self.settings['profiles'] = {'3000000000': self.profile}

@@ -54,8 +54,17 @@ executing them. Paths below are relative to the Windows profile.
   makes `.dlo/shared.py` importable with site initialization disabled.
 - `.dlo/run.cmd` and `.dlor/run.cmd` invoke their adjacent `run.py` with
   the same bundled `python.exe -IB`.
-- Account settings, logs, backups and recipe caches are separate from
-  these installer-managed files.
+- The [shared catalog, account profiles and backups](decky-desktop-parity.md#account-storage),
+  logs and recipe caches are separate from these installer-managed files.
+
+Startup can upgrade a recognized launcher without migrating the library.
+The first compatible settings save for an older Steam account copies its
+profiles into `.dlo/stores/steam/<account-id>/settings.json` and uses the
+shared catalog in `.dlo/settings.json`. Keep the old
+`.dlo/accounts/<account-id>/settings.json` for recovery. The account's
+history can move separately, so back up the entire `.dlo` folder before
+upgrading. A [catalog conflict](decky-desktop-parity.md#migration-and-recovery)
+requires reconciling the definitions. Reinstalling Python cannot resolve it.
 
 The installer repairs missing files and preserves custom files. It
 rejects redirected directories, linked files, unexpected files in the
@@ -69,8 +78,9 @@ settings and backups in place.
 Before changing launcher assets or the Python pin, retain the previous
 release's affected lines from `OUT_DIR/windows-assets.sha256` in
 `windows_runtime.rs` under `PREVIOUS`. Each line pairs a SHA-256 digest
-with the exact installed path. The first Windows release has no earlier
-entries. The installer only replaces recognized versions and stages all
+with the exact installed path. Keep the prior `.dlo/run.py` digest so
+existing launchers can read the new storage layout after upgrade.
+The installer only replaces recognized versions and stages all
 changes before publishing the entry points. Interrupted installs can be
 retried.
 

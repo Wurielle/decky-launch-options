@@ -20,7 +20,7 @@ const launchOptionSortOptions: Array<{
 ]
 
 export function PluginSettings() {
-  const { preferences, store, onNotify } = usePlugin()
+  const { preferences, store, onNotify, loading } = usePlugin()
   const save = (update: Parameters<typeof preferences.setState>[0]) => {
     try {
       preferences.setState(update)
@@ -50,6 +50,7 @@ export function PluginSettings() {
         store.autoManageScopes.map((scope) => (
           <PanelSectionRow key={scope.id}>
             <ToggleField
+              disabled={loading}
               checked={autoManageByScope[scope.id]}
               onChange={(value) => {
                 save((state) => {

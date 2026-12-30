@@ -2,7 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import type { StoreAppSnapshot } from "launch-options-core/adapters"
 import { afterEach, expect, test, vi } from "vitest"
 import { openCore, optionCounts, type DesktopCore } from "./desktop-core"
-import type { RunnerSnapshot } from "./runner"
+import { readRunner, runnerLibrary, type RunnerSnapshot } from "./runner"
 
 const command = "~/.dlo/run %command%"
 const key = "dlo.desktop.steam.42"
@@ -21,6 +21,44 @@ afterEach(() => {
   session?.dispose()
   localStorage.clear()
   clearMocks()
+})
+
+test("Linux accepts only matching account snapshots or legacy Linux with a valid library account", async () => {
+  const legacy = { home: "/home/test", settings: null, ready: true }
+  const snapshot = { ...legacy, activeUser: 42 }
+  mockIPC(async () => snapshot)
+  expect(await readRunner(42)).toEqual(snapshot)
+  await expect(readRunner(43)).rejects.toThrow("Library changed")
+  expect(runnerLibrary(legacy, 42).command).toBe(command)
+  for (const id of [0, -1, 0x100000000, 1.5]) {
+    expect(() => runnerLibrary(legacy, id)).toThrow("Library changed")
+    expect(() => runnerLibrary({ ...legacy, activeUser: id }, id)).toThrow(
+      "Library changed",
+    )
+  }
+})
+
+test("a shared catalog accepts matching account-local migration without leaking other profiles or overwriting newer edits", async () => {
+  const snapshot = {
+    home: "/home/test",
+    ready: true,
+    settings: JSON.stringify({ ...catalog, profiles: {} }),
+  }
+  localStorage.setItem(key, JSON.stringify(catalog))
+  const save = vi.fn()
+  mockIPC(save)
+  const account = runnerLibrary({ ...snapshot, activeUser: 42 }, 42)
+  expect(account.settings.profiles).toEqual(catalog.profiles)
+  expect(
+    runnerLibrary({ ...snapshot, activeUser: 43 }, 43).settings.profiles,
+  ).toEqual({})
+  expect(save).not.toHaveBeenCalled()
+  localStorage.setItem(key, "{}")
+  await expect(account.saveCatalog(account.settings)).rejects.toThrow(
+    "Library changed",
+  )
+  expect(save).not.toHaveBeenCalled()
+  expect(localStorage.getItem(key + ".migrated")).toBeNull()
 })
 
 async function setup(

@@ -50,7 +50,8 @@ test("commands, settings and history never forward writes to the native reader",
           ],
         }
       case "read_runner":
-        return { settings: null, ready: false }
+        expect(request.activeUser).toBe(user)
+        return { activeUser: user, settings: null, ready: false }
       case "get_live_launch_options":
         return value
       case "runner_history":
@@ -106,11 +107,54 @@ test("commands, settings and history never forward writes to the native reader",
   await expect(history("list")).rejects.toThrow("Refresh")
 })
 
+test("Linux preview checks the current account before reading or merging a snapshot", async () => {
+  let user = 42
+  let responseUser = user
+  const reads = []
+  const initial =
+    '{"profiles":{},"launchOptions":[],"environmentVariableMerges":[]}'
+  const invoke = preview(async (request) => {
+    if (request.command === "get_library")
+      return { activeUser: user, games: [], usesRunner: true }
+    expect(request).toEqual({ command: "read_runner", activeUser: user })
+    reads.push(request.activeUser)
+    return { activeUser: responseUser, settings: initial, ready: false }
+  })
+  const refresh = () => invoke({ command: "get_library" })
+  const load = (activeUser) => invoke({ command: "read_runner", activeUser })
+  await refresh()
+  for (const invalid of [0, null, "42", 43])
+    await expect(load(invalid)).rejects.toThrow("Library changed")
+  expect(reads).toEqual([])
+  const edited = JSON.stringify({
+    ...JSON.parse(initial),
+    profiles: { 7: { originalLaunchOptions: "private" } },
+  })
+  await invoke({
+    command: "save_runner_catalog",
+    change: {
+      activeUser: 42,
+      expectedSettings:
+        '{ "launchOptions": [], "environmentVariableMerges": [], "profiles": {} }',
+      settings: edited,
+    },
+  })
+  expect((await load(42)).settings).toBe(edited)
+  responseUser = 43
+  await expect(load(42)).rejects.toThrow("Library changed")
+  user = 43
+  await refresh()
+  await expect(load(42)).rejects.toThrow("Library changed")
+  expect((await load(43)).settings).toBe(initial)
+  expect(reads).toEqual([42, 42, 42, 43])
+})
+
 test("the preview accepts catalog changes without an installed game or a native write", async () => {
   const invoke = preview(async ({ command }) => {
     if (command === "get_library")
       return { activeUser: 7, games: [], usesRunner: true }
-    if (command === "read_runner") return { settings: null, ready: false }
+    if (command === "read_runner")
+      return { activeUser: 7, settings: null, ready: false }
     throw new Error("Unexpected native command")
   })
   await invoke({ command: "get_library" })
@@ -130,6 +174,7 @@ test("the preview accepts catalog changes without an installed game or a native 
   await invoke({ command, change })
   await expect(invoke({ command, change })).rejects.toThrow("Library changed")
   expect(await invoke({ command: "read_runner" })).toEqual({
+    activeUser: 7,
     settings: change.settings,
     ready: false,
   })
@@ -190,7 +235,8 @@ test("manual Apply binds commands and backups to the same shortcut, in memory on
           },
         ],
       }
-    if (input.command === "read_runner") return { settings: null, ready: false }
+    if (input.command === "read_runner")
+      return { activeUser: 42, settings: null, ready: false }
     expect(input.shortcutId).toBe(identity)
     if (input.command === "get_live_launch_options") return "-windowed"
     if (input.command === "runner_history") {

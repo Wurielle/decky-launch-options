@@ -60,7 +60,10 @@ export default definePlugin(() => {
   })
   const menuPatches = contextMenuPatch()
   const libraryAppPatchResult = libraryAppPatch()
-  const previousRestoration = window.dloLaunchOptionsRestored
+  const previousRestoration =
+    window.dloRestorationAccount === platformAdapter.account
+      ? window.dloLaunchOptionsRestored
+      : undefined
   const { retiredHandoffs } = launchOptionsLifecycle
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
@@ -222,6 +225,7 @@ export default definePlugin(() => {
       const info = platformAdapter.cachedInfo
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
+      window.dloRestorationAccount = platformAdapter.account
       window.dloLaunchOptionsRestored = Promise.all([
         previousRestoration,
         Promise.allSettled(launchOptionsLifecycle.writes),

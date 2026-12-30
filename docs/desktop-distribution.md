@@ -19,6 +19,11 @@ with [bundled Python and launchers](windows-python.md). The app provisions
 them offline at startup. Managed Steam games switch to the launcher on a
 managed edit or **Apply**. Windows non-Steam shortcuts keep direct commands.
 
+Before the first [version 2 library migration](decky-desktop-parity.md#migration-and-recovery),
+back up the entire `.dlo` directory and update all clients that use it,
+including the Decky plugin on Linux. Reverting an installer alone does
+not restore the old settings layout.
+
 Use one installer type per machine and keep its location across upgrades. The
 AppImage updates in place and login registration targets the image itself. The
 Windows installer keeps the product identity and executable location. All formats

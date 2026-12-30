@@ -40,15 +40,16 @@ export function useLibrary() {
     operation === "idle"
   )
 
-  function update(appId: number, launchOptions: string) {
-    setLibrary(
-      (prev) =>
-        prev && {
-          ...prev,
-          games: prev.games.map((item) =>
-            item.appId === appId ? { ...item, launchOptions } : item,
-          ),
-        },
+  function update(activeUser: number, appId: number, launchOptions: string) {
+    setLibrary((prev) =>
+      prev?.activeUser === activeUser
+        ? {
+            ...prev,
+            games: prev.games.map((item) =>
+              item.appId === appId ? { ...item, launchOptions } : item,
+            ),
+          }
+        : prev,
     )
   }
   async function leave(reload = false) {
@@ -97,7 +98,9 @@ export function useLibrary() {
     const writable = canWrite && !!activeUser && !app?.readOnlyReason
     const events = {
       updateRunner: (runner: RunnerSnapshot) =>
-        setLibrary((prev) => prev && { ...prev, runner }),
+        setLibrary((prev) =>
+          prev?.activeUser === activeUser ? { ...prev, runner } : prev,
+        ),
       synced: () => setNotice(undefined),
       notify: (message: Notification) => {
         if (message.tone === "error" && message.title !== "Copy failed")
@@ -120,13 +123,13 @@ export function useLibrary() {
       if (runner) events.updateRunner(runner)
       let core: DesktopCore | Catalog
       if (typeof target === "number") {
-        update(target, current)
+        update(activeUser, target, current)
         core = await openCore(
           activeUser,
           target,
           current,
           writable,
-          { ...events, updated: (value) => update(target, value) },
+          { ...events, updated: (value) => update(activeUser, target, value) },
           runner,
           app?.shortcutId,
         )

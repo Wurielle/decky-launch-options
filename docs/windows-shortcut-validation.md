@@ -45,7 +45,7 @@ interpreter. The build needs the pinned archive. The launch tests use local
 fixtures, simulated Steam data and mock downloads.
 
 ```sh
-cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- windows_runtime::tests windows_runner:: --test-threads=1
+cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- windows_runtime::tests windows_runner:: runner::storage::tests --test-threads=1
 ```
 
 Check these outcomes separately from the installed window and tray tests.
@@ -57,10 +57,13 @@ Check these outcomes separately from the installed window and tray tests.
    managed game edit or **Apply** preserves Original and writes the native
    launcher. A subsequent edit can update settings alone. Verify the
    copied command, composed preview, **Revert** and **Reset** separately.
-3. Use distinct accounts with the same app ID. Check settings, backups,
-   stale writes and pass-through when the launcher cannot identify the
-   account or app. For shortcuts, verify a direct command and the same
-   per-account backup handling.
+3. Use distinct accounts with the same app ID. Check the [shared catalog
+   and separate profiles and history](decky-desktop-parity.md#account-storage).
+   Include conflicting legacy catalogs, interrupted saves, stale writes and
+   pass-through when the launcher cannot identify the account or app.
+   For shortcuts, verify a direct command and the same per-account backup
+   handling. Use the [storage fixtures](../apps/desktop/src-tauri/src/runner/storage_tests.rs)
+   to check migration independently of the earlier shortcut results below.
 4. Inspect the temporary `.dlo/debug.log` and `.dlor/logs/run/` logs.
    Check helper failure, pinned cache reuse, fresh unpinned downloads,
    argument forwarding and the game's exit status. Use fixture executables

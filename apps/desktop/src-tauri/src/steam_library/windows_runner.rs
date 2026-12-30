@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-const EMPTY: &str = r#"{"profiles":{},"launchOptions":[]}"#;
-const SETTINGS: &str = r#"{"profiles":{"7":{"originalLaunchOptions":"old"}},"launchOptions":[]}"#;
+const EMPTY: &str = r#"{"launchOptions":[],"profiles":{}}"#;
+const SETTINGS: &str = r#"{"launchOptions":[],"profiles":{"7":{"originalLaunchOptions":"old"}}}"#;
 
 fn edit() -> Change {
     serde_json::from_value(json!({
@@ -92,10 +92,12 @@ fn managed_edit_checks_both_snapshots_and_launches_the_exact_windows_command() {
     assert_eq!(snapshot(&library, 42)["ready"], true);
     assert_eq!(snapshot(&library, 42)["settings"], SETTINGS);
     assert_eq!(
-        fs::read_to_string(home.join(".dlo/accounts/42/settings.json")).unwrap(),
-        SETTINGS
+        fs::read_to_string(home.join(".dlo/stores/steam/42/settings.json")).unwrap(),
+        r#"{"profiles":{"7":{"originalLaunchOptions":"old"}}}"#
     );
-    assert!(!home.join(".dlo/settings.json").exists());
+    let global: Value =
+        serde_json::from_slice(&fs::read(home.join(".dlo/settings.json")).unwrap()).unwrap();
+    assert_eq!(global, json!({"_dloVersion":2, "launchOptions":[]}));
     assert!(steam.save_runner_settings(&library, &change).is_err());
     assert!(
         library
@@ -279,7 +281,7 @@ fn catalog_and_history_use_only_the_validated_account_and_reject_stale_writes() 
     let mut change = edit();
     change.expected_settings = Some(EMPTY.into());
     change.managed = false;
-    let backups = dir.path().join(".dlo/accounts/42/backups");
+    let backups = dir.path().join(".dlo/stores/steam/42/backups");
     fs::write(&backups, "conflict").unwrap();
     assert!(steam.save_runner_settings(&library, &change).is_err());
     assert_eq!(snapshot(&library, 42)["settings"], EMPTY);
@@ -321,6 +323,7 @@ fn catalog_and_history_use_only_the_validated_account_and_reject_stale_writes() 
     fs::write(steam.root.join(LOGIN), "users {76561197960265771 {}}").unwrap();
     assert!(steam.validate_runner_user(42, false).is_err());
     catalog.active_user = 43;
+    catalog.expected_settings = Some(EMPTY.into());
     steam.save_runner_catalog(&library, &catalog).unwrap();
     assert_eq!(snapshot(&library, 43)["settings"], EMPTY);
     assert_eq!(snapshot(&library, 42)["settings"], SETTINGS);
@@ -335,8 +338,11 @@ fn rejects_redirected_settings_and_history_and_preserves_unrelated_files() {
         ".dlo",
         ".dlo/accounts",
         ".dlo/accounts/42",
-        ".dlo/accounts/42/backups",
-        ".dlo/accounts/42/backups/7",
+        ".dlo/stores",
+        ".dlo/stores/steam",
+        ".dlo/stores/steam/42",
+        ".dlo/stores/steam/42/backups",
+        ".dlo/stores/steam/42/backups/7",
     ] {
         let (dir, steam) = fixture();
         let library = Library(dir.path().into());
@@ -364,7 +370,7 @@ fn rejects_redirected_settings_and_history_and_preserves_unrelated_files() {
 
     let (dir, steam) = fixture();
     let library = Library(dir.path().into());
-    let account = dir.path().join(".dlo/accounts/42");
+    let account = dir.path().join(".dlo/stores/steam/42");
     let backups = account.join("backups/7");
     fs::create_dir_all(&backups).unwrap();
     let foreign = outside.path().join("foreign");
@@ -393,7 +399,9 @@ fn rejects_redirected_settings_and_history_and_preserves_unrelated_files() {
 fn an_external_edit_or_session_change_during_a_save_aborts_publication() {
     let (dir, steam) = fixture();
     let library = Library(dir.path().into());
-    let settings = dir.path().join(".dlo/accounts/42/settings.json");
+    let legacy = dir.path().join(".dlo/accounts/42");
+    fs::create_dir_all(&legacy).unwrap();
+    let settings = legacy.join("settings.json");
     let change = Change {
         managed: false,
         ..edit()
@@ -432,7 +440,8 @@ fn an_external_edit_or_session_change_during_a_save_aborts_publication() {
     assert!(fs::write(&settings, "foreign").is_err());
     drop(guard);
     steam.save_runner_settings(&library, &change).unwrap();
-    assert_eq!(fs::read_to_string(&settings).unwrap(), SETTINGS);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), EMPTY);
+    assert_eq!(snapshot(&library, 42)["settings"], SETTINGS);
     assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
 }
 
@@ -473,7 +482,7 @@ fn shortcuts_keep_direct_commands_and_use_the_same_account_library() {
     assert_eq!(rows[0]["command"], "-old");
     assert!(rows[0]["id"].as_str().unwrap().ends_with(".txt"));
     assert!(library.history(43, ID, History::List).unwrap().is_empty());
-    assert_eq!(snapshot(&library, 43)["settings"], Value::Null);
+    assert_eq!(snapshot(&library, 43)["settings"], EMPTY);
     let command = "-old -new";
     assert!(library.before_apply(42, None, command, true).is_err());
     let state = snapshot(&library, 42);
@@ -486,6 +495,7 @@ fn shortcuts_keep_direct_commands_and_use_the_same_account_library() {
         .save_target(ID, 42, command, "-old", Some(&token))
         .unwrap();
     assert_eq!(steam.target_options(ID, 42, Some(&token)).unwrap(), command);
+    drop(_guard);
     assert_eq!(snapshot(&library, 42)["settings"], change.settings);
 }
 
@@ -566,4 +576,28 @@ fn shortcut_reopens_literal_placeholder_and_quoted_arguments_offline() {
         fs::read(file.with_extension("vdf.bak")).unwrap(),
         binary_shortcuts(&steam.root, Some(command))
     );
+}
+
+#[test]
+fn catalog_migration_requires_a_compatible_existing_launcher() {
+    let (dir, steam) = fixture();
+    let library = Library(dir.path().into());
+    let root = dir.path().join(".dlo");
+    fs::create_dir_all(root.join("accounts/42")).unwrap();
+    fs::write(root.join("accounts/42/settings.json"), SETTINGS).unwrap();
+    let catalog = CatalogChange {
+        active_user: 42,
+        expected_settings: Some(SETTINGS.into()),
+        settings: SETTINGS.into(),
+    };
+    crate::windows_runtime::provision(dir.path()).unwrap();
+    fs::write(root.join("run.py"), "custom").unwrap();
+    assert!(steam.save_runner_catalog(&library, &catalog).is_err());
+    assert_eq!(fs::read_to_string(root.join("run.py")).unwrap(), "custom");
+    assert!(!root.join("settings.json").exists());
+    fs::remove_file(root.join("run.py")).unwrap();
+    steam.save_runner_catalog(&library, &catalog).unwrap();
+    assert!(crate::windows_runtime::ready(dir.path()));
+    assert_eq!(snapshot(&library, 42)["settings"], SETTINGS);
+    assert!(root.join("stores/steam/42/settings.json").is_file());
 }

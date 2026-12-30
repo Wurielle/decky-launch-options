@@ -103,7 +103,7 @@ enum Request {
     },
     #[cfg(target_os = "linux")]
     ReadRunner {
-        active_user: Option<u32>,
+        active_user: u32,
     },
     #[cfg(target_os = "linux")]
     SaveRunnerCatalog {
@@ -129,7 +129,7 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         Artwork { .. } | ReadStoreJson { .. } => return Err("Invalid request".into()),
         GetLibrary => {
             let mut snapshot = steam.snapshot()?;
-            // Only the Windows native app has a per-account runner. Keep
+            // Only the native Windows app uses its bundled runner. Keep
             // browser edits in the existing direct-command simulation.
             #[cfg(all(windows, target_arch = "x86_64"))]
             {
@@ -162,8 +162,14 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
                 return Err("Library writes disabled".into());
             }
             #[cfg(target_os = "linux")]
-            runner::Library::current()?
-                .before_apply(expected_settings.as_deref(), &launch_options)?;
+            steam.validate_runner_user(active_user, true)?;
+            #[cfg(target_os = "linux")]
+            let _guard = runner::Library::current()?.before_apply(
+                active_user,
+                expected_settings.as_deref(),
+                &launch_options,
+                shortcut_id.is_some(),
+            )?;
             #[cfg(not(target_os = "linux"))]
             let _ = expected_settings;
             json!(steam.save_target(
@@ -176,8 +182,8 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         }
         #[cfg(target_os = "linux")]
         ReadRunner { active_user } => {
-            let _ = active_user; // Linux shares one library across accounts.
-            json!(runner::Library::current()?.snapshot()?)
+            steam.validate_runner_user(active_user, false)?;
+            json!(runner::Library::current()?.snapshot(active_user)?)
         }
         #[cfg(target_os = "linux")]
         SaveRunnerCatalog { change } => {
@@ -211,7 +217,12 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
                 shortcut_id.as_deref(),
                 !matches!(operation, runner::History::List),
             )?;
-            json!(runner::Library::current()?.history(app_id, operation)?)
+            json!(runner::Library::current()?.history_verified(
+                active_user,
+                app_id,
+                operation,
+                || { steam.validate_runner_user(active_user, true) }
+            )?)
         }
     })
 }

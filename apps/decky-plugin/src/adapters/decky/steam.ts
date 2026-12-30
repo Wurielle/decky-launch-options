@@ -20,6 +20,7 @@ const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
 
 export const launchOptionsLifecycle = {
   active: true,
+  isCurrent: (): boolean => true,
   writes: new Set<Promise<void>>(),
   retiredHandoffs: new Set<string>(),
 }
@@ -38,6 +39,8 @@ type AppLaunchOptionsUpdatedEvent = CustomEvent<{
 }>
 
 function setAppLaunchOptions(appid: number, launchOptions: string) {
+  if (!launchOptionsLifecycle.isCurrent())
+    throw new Error("Library changed. Reload before editing.")
   SteamClient.Apps.SetAppLaunchOptions(appid, launchOptions)
   window.dispatchEvent(
     new CustomEvent(appLaunchOptionsUpdatedEventType, {
@@ -186,7 +189,8 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
             void publish(command, loading, fallback)
         })
       }
-      const isAuthoritative = typeof command === "string"
+      const isAuthoritative =
+        typeof command === "string" && launchOptionsLifecycle.isCurrent()
       const currentCommand = command ?? fallback
       onSnapshot({
         appId,
@@ -328,6 +332,7 @@ function updateAppLaunchOptions(
         (details: AppDetails) => {
           if (finished) return
           try {
+            if (!launchOptionsLifecycle.isCurrent()) return finish()
             const isNonSteamApp = typeof details.strShortcutExe !== "undefined"
             const current = isNonSteamApp
               ? details.strShortcutLaunchOptions

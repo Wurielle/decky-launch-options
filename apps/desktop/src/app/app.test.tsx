@@ -580,6 +580,38 @@ test("shows a compact app hint on keyboard focus and dismisses it without naviga
   expect(document.activeElement).toBe(card)
 })
 
+test("refreshing the library switches management preferences while preserving UI preferences", async () => {
+  const api = start()
+  await screen.findByText("Skylight")
+  const management = "Auto-manage launch options"
+  async function check(enabled: boolean, commands: boolean) {
+    fireEvent.click(button("Settings"))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByLabelText<HTMLInputElement>(management).checked).toBe(
+      enabled,
+    )
+    expect(
+      dialog.getByLabelText<HTMLInputElement>("Show commands").checked,
+    ).toBe(commands)
+    return dialog
+  }
+  async function switchTo(activeUser: number) {
+    fireEvent.click(button("Close settings"))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    api.get_library.mockResolvedValueOnce({ ...library, activeUser })
+    fireEvent.click(button("Refresh library"))
+    await screen.findByText("Skylight")
+  }
+  const dialog = await check(true, false)
+  fireEvent.click(dialog.getByText(management))
+  fireEvent.click(dialog.getByText("Show commands"))
+  await switchTo(4321)
+  await check(true, true)
+  await switchTo(library.activeUser)
+  await check(false, true)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("applies Settings immediately and keeps them after closing with Escape or the close icon", async () => {
   start()
   await screen.findByText("Skylight")
@@ -1412,6 +1444,19 @@ test("allows browsing without issuing commands for a missing account", async () 
   expect(editor().readOnly).toBe(true)
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Settings"))
+  const dialog = within(await screen.findByRole("dialog"))
+  for (const label of [
+    "Auto-manage launch options",
+    "Auto-manage Non-Steam App Launch Options",
+  ]) {
+    const input = dialog.getByLabelText<HTMLInputElement>(label)
+    expect(input.disabled).toBe(true)
+    expect(input.checked).toBe(false)
+  }
+  expect(
+    dialog.getByLabelText<HTMLInputElement>("Show commands").disabled,
+  ).toBe(false)
 })
 
 test("uses the current value and account without exposing a badge or manual save", async () => {

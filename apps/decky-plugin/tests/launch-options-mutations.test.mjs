@@ -115,6 +115,7 @@ beforeEach(async () => {
     export const openFilePicker = async (...args) => globalThis.__dloMutationFixture.pick(...args)
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
+      f.calls?.push([method, ...args]);
       if(method==='has_shell_script')return f.hasScript;
       if(method==='get_info' && f.infoRequest)return f.infoRequest();
       if(method==='get_info' && f.infoError)throw f.infoError;
@@ -131,10 +132,19 @@ beforeEach(async () => {
     "./preferences": fileURL("src/adapters/decky/preferences.ts"),
   })
   const adapters = await sourceModule("src/adapters/decky/index.ts", {
+    "./account": fileURL("src/adapters/decky/account.ts"),
     "../../api": api,
     "./platform": platform,
     "./steam": fileURL("src/adapters/decky/steam.ts"),
   })
+  fixture.rebind = () => import(adapters + "#account")
+  fixture.loadStores = async () =>
+    import(
+      await sourceModule("src/stores.ts", {
+        "./adapters/decky": adapters + "#account",
+        "launch-options-core": import.meta.resolve("launch-options-core"),
+      })
+    )
   const { platformAdapter, storeAdapter } = await import(adapters)
   fixture.platform = platformAdapter
   fixture.store = storeAdapter
@@ -162,6 +172,151 @@ beforeEach(async () => {
       "./stores": stores,
     })
   )
+})
+
+async function bindAccount(id, backend = id) {
+  let current = id
+  let change
+  SteamClient.WebChat = { GetCurrentUserAccountID: async () => current }
+  SteamClient.User = {
+    RegisterForCurrentUserChanges: (listener) => {
+      change = listener
+    },
+  }
+  fixture.switchUser = (next) => {
+    current = next
+    change({ strSteamID: String(76561197960265728n + BigInt(next)) })
+  }
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: backend })
+  fixture.calls = []
+  return fixture.rebind()
+}
+
+test("Decky passes the Steam account to settings, backups and shortcut RPCs", async () => {
+  const { platformAdapter: platform } = await bindAccount(42)
+  fixture.release()
+  await platform.loadSettings()
+  await platform.saveSettings(fixture.settings)
+  await platform.listBackups("7")
+  await platform.saveBackup("7", "-original")
+  await platform.deleteBackup("7", "1.txt")
+  await platform.deleteAllBackups("7")
+  await platform.readShortcut("7")
+  assert.deepEqual(fixture.calls, [
+    ["get_info"],
+    ["get_settings", 42],
+    ["set_settings", fixture.settings, 42],
+    ["get_original_launch_options_backups", "7", 42],
+    ["backup_original_launch_options", "7", "-original", 42],
+    ["delete_original_launch_options_backup", "7", "1.txt", 42],
+    ["delete_original_launch_options_backups", "7", 42],
+    ["get_shortcut_launch_options", "7", 42],
+  ])
+})
+
+test("a backend identity mismatch blocks every account operation before dispatch", async () => {
+  const { platformAdapter: platform, storeAdapter: store } = await bindAccount(
+    42,
+    43,
+  )
+  await assert.rejects(platform.loadSettings(), /Library changed/)
+  await assert.rejects(
+    platform.saveSettings(fixture.settings),
+    /Library changed/,
+  )
+  await assert.rejects(platform.deleteAllBackups("7"), /Library changed/)
+  assert.equal(
+    await store.writeAppCommandIfCurrent(
+      "7",
+      "",
+      info.COMMAND,
+      () => true,
+      "steam",
+    ),
+    false,
+  )
+  assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.calls, [["get_info"]])
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await platform.loadSettings()
+  assert.deepEqual(fixture.calls.slice(-2), [
+    ["get_info"],
+    ["get_settings", 42],
+  ])
+})
+
+test("missing Steam identity leaves the new backend and Steam untouched", async () => {
+  const { platformAdapter: platform } = await bindAccount(0, null)
+  await assert.rejects(platform.loadSettings(), /Library changed/)
+  assert.deepEqual(fixture.calls, [["get_info"]])
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("a late current-user callback recovers an unsigned startup and reloads the account opt-outs without saving", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () =>
+        JSON.stringify({
+          showCommands: true,
+          autoManageByAccount: {
+            "steam.42": { steam: false, "steam-non-steam": true },
+          },
+        }),
+      setItem: () => assert.fail("login must not write preferences"),
+    },
+  })
+  t.after(() => {
+    if (descriptor)
+      Object.defineProperty(globalThis, "localStorage", descriptor)
+    else delete globalThis.localStorage
+  })
+  const { platformAdapter: platform } = await bindAccount(0, null)
+  const { preferencesStore, settingsService } = await fixture.loadStores()
+  t.after(() => settingsService.dispose())
+  await assert.rejects(settingsService.load(), /Library changed/)
+  assert.equal(preferencesStore.state.showCommands, true)
+  assert.deepEqual(preferencesStore.state.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": false,
+  })
+  fixture.switchUser(42)
+  SteamClient.WebChat.GetCurrentUserAccountID = async () => 0
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await settingsService.load()
+  assert.equal(platform.account, 42)
+  assert.deepEqual(preferencesStore.state.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": true,
+  })
+  assert.deepEqual(fixture.calls.at(-1), ["get_settings", 42])
+  assert.equal(fixture.saves, 0)
+  fixture.switchUser(43)
+  await assert.rejects(settingsService.load(), /Library changed/)
+  assert.equal(platform.account, 42)
+})
+
+test("Decky rejects an in-flight reply and a delayed Steam callback across a switch", async () => {
+  const { platformAdapter: platform, storeAdapter: store } =
+    await bindAccount(42)
+  await platform.loadSettings()
+  const pending = platform.saveSettings(fixture.settings)
+  await waitForSave()
+  const writing = store.writeAppCommandIfCurrent(
+    "7",
+    "",
+    info.COMMAND,
+    () => true,
+    "steam",
+  )
+  fixture.switchUser(43)
+  fixture.switchUser(42)
+  fixture.release()
+  await assert.rejects(pending, /Library changed/)
+  await assert.rejects(platform.saveBackup("7", "old"), /Library changed/)
+  assert.equal(await writing, false)
+  assert.deepEqual(fixture.writes, [])
 })
 
 test("Decky picks real paths, quotes POSIX arguments and handles cancellation", async () => {

@@ -83,15 +83,7 @@ async fn get_live_launch_options(
     with_steam(move |steam| steam.target_options(app_id, active_user, shortcut_id.as_deref())).await
 }
 
-#[cfg(target_os = "linux")]
-#[tauri::command]
-async fn read_runner() -> Result<runner::Snapshot, String> {
-    tauri::async_runtime::spawn_blocking(|| runner::Library::current()?.snapshot())
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[tauri::command]
 async fn read_runner(active_user: u32) -> Result<runner::Snapshot, String> {
     with_steam(move |steam| {
@@ -128,10 +120,13 @@ async fn runner_history(
             shortcut_id.as_deref(),
             !matches!(operation, runner::History::List),
         )?;
+        let library = runner::Library::current()?;
         #[cfg(target_os = "linux")]
-        return runner::Library::current()?.history(app_id, operation);
+        return library.history_verified(active_user, app_id, operation, || {
+            steam.validate_runner_user(active_user, true)
+        });
         #[cfg(windows)]
-        return runner::Library::current()?.history(active_user, app_id, operation);
+        return library.history(active_user, app_id, operation);
     })
     .await
 }
@@ -146,11 +141,9 @@ async fn save_launch_options(
     shortcut_id: Option<String>,
 ) -> Result<SaveResult, String> {
     with_steam(move |steam| {
-        #[cfg(target_os = "linux")]
-        runner::Library::current()?.before_apply(expected_settings.as_deref(), &launch_options)?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         steam.validate_runner_user(active_user, true)?;
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         let _guard = runner::Library::current()?.before_apply(
             active_user,
             expected_settings.as_deref(),

@@ -1,6 +1,6 @@
 import type { StoreAppSnapshot } from "launch-options-core/adapters"
 import { afterEach, expect, test, vi } from "vitest"
-import { openCore, type DesktopCore } from "./desktop-core"
+import { libraryPreferences, openCore, type DesktopCore } from "./desktop-core"
 import * as steam from "./steam"
 
 let session: DesktopCore | undefined
@@ -9,6 +9,76 @@ afterEach(() => {
   localStorage.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+test("management migrates per account while display preferences remain global", () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByScope: { steam: false, "steam-non-steam": true },
+      showCommands: true,
+    }),
+  )
+  const first = libraryPreferences(42)
+  expect(first.state.autoManageByScope.steam).toBe(false)
+  first.setState((draft) => {
+    draft.autoManageByScope.steam = true
+    draft.autoManageByScope["steam-non-steam"] = false
+    draft.useHierarchy = false
+  })
+  const second = libraryPreferences(43)
+  expect(second.state).toMatchObject({
+    autoManageByScope: { steam: false, "steam-non-steam": true },
+    showCommands: true,
+    useHierarchy: false,
+  })
+  second.setState((draft) => {
+    draft.autoManageByScope["steam-non-steam"] = false
+    draft.launchOptionSort = "local-active"
+  })
+  expect(libraryPreferences(42).state).toMatchObject({
+    autoManageByScope: { steam: true, "steam-non-steam": false },
+    launchOptionSort: "local-active",
+  })
+  expect(libraryPreferences(43).state.autoManageByScope).toEqual({
+    steam: false,
+    "steam-non-steam": false,
+  })
+  expect(libraryPreferences(44).state.autoManageByScope).toEqual({
+    steam: false,
+    "steam-non-steam": true,
+  })
+  expect(libraryPreferences(0).state.autoManageByScope.steam).toBe(false)
+})
+
+test("missing identity cannot open account zero as a writable Windows shortcut", async () => {
+  const events = { updated: vi.fn(), synced: vi.fn(), notify: vi.fn() }
+  session = await openCore(
+    0,
+    3123456789,
+    "%command%",
+    true,
+    events,
+    undefined,
+    "shortcut",
+  )
+  expect(session.windowsShortcut).toBe(false)
+  expect(session.preferences.state.autoManageByScope.steam).toBe(false)
+  await expect(
+    session.platform.saveBackup("3123456789", "-old"),
+  ).rejects.toThrow("read-only")
+  expect(localStorage.length).toBe(0)
+})
+
+test("malformed account switches never re-enable management", () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByAccount: { "steam.42": { steam: "false" } },
+    }),
+  )
+  expect(libraryPreferences(42).state.autoManageByScope.steam).toBe(false)
+  expect(libraryPreferences(43).state.autoManageByScope.steam).toBe(true)
 })
 
 async function setup() {
@@ -233,10 +303,10 @@ test("shortcut management is independent, persists opt-in and writes a direct ov
     undefined,
     "identity",
   )
-  expect(
-    JSON.parse(localStorage.getItem("dlo.desktop.preferences")!)
-      .autoManageByScope,
-  ).toEqual({ steam: false, "steam-non-steam": true })
+  expect(libraryPreferences(42).state.autoManageByScope).toEqual({
+    steam: false,
+    "steam-non-steam": true,
+  })
 })
 
 test("direct Apply after Revert restores the original arguments once", async () => {

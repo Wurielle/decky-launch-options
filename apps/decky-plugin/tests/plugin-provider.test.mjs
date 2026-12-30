@@ -189,6 +189,21 @@ test("settings controls persist the provider's preferences and adapter scopes", 
   })
 })
 
+test("management switches wait for verified settings while display switches stay editable", async (t) => {
+  const { settings, renderProvider, modules } = fixture(t)
+  const { PluginSettings } = component("plugin-settings", modules)
+  renderProvider()
+  const [, scopes, hierarchy, commands] = PluginSettings().props.children
+  for (const row of scopes)
+    assert.equal(row.props.children.props.disabled, true)
+  for (const row of [hierarchy, commands])
+    assert.ok(!row.props.children.props.disabled)
+  await settings.load()
+  renderProvider()
+  for (const row of PluginSettings().props.children[1])
+    assert.equal(row.props.children.props.disabled, false)
+})
+
 test("settings hide all scope toggles when the store cannot auto-manage", async (t) => {
   const { store, settings, renderProvider, modules } = fixture(t)
   await settings.load()

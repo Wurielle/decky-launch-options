@@ -67,6 +67,11 @@ class History {
   }
 }
 
+function sameSettings(actual, expected) {
+  if (actual == null || expected == null) return actual === (expected ?? null)
+  return equal(JSON.parse(actual), JSON.parse(expected))
+}
+
 // Only build read requests to Rust. Never forward a client-supplied mutation.
 export function preview(read) {
   const commands = new Map()
@@ -80,8 +85,17 @@ export function preview(read) {
     return histories.get(key)
   }
 
-  async function settings() {
-    const live = await read({ command: "read_runner" })
+  async function settings(activeUser = user) {
+    if (
+      !Number.isInteger(activeUser) ||
+      activeUser < 1 ||
+      activeUser > 0xffffffff ||
+      activeUser !== user
+    )
+      throw new Error("Library changed. Refresh before editing.")
+    const live = await read({ command: "read_runner", activeUser })
+    if (activeUser !== user || live.activeUser !== activeUser)
+      throw new Error("Library changed. Refresh before editing.")
     if (edited !== undefined)
       edited = refreshSettings(previous, edited, live.settings)
     previous = live.settings
@@ -116,14 +130,17 @@ export function preview(read) {
     }
     if (command === "read_store_json")
       return read({ command, url: request.url })
-    if (command === "read_runner" && runner) return settings()
+    if (command === "read_runner" && runner) return settings(request.activeUser)
 
     if (command === "save_runner_catalog" && runner) {
       const { change } = request
       if (
         !user ||
         change.activeUser !== user ||
-        (await settings()).settings !== (change.expectedSettings ?? null)
+        !sameSettings(
+          (await settings(change.activeUser)).settings,
+          change.expectedSettings,
+        )
       )
         throw new Error("Library changed. Refresh before editing.")
       const next = JSON.parse(change.settings)
@@ -171,10 +188,10 @@ export function preview(read) {
     })
     const current = commands.get(key) ?? live
     if (command === "get_live_launch_options") return current
-    const snapshot = runner && (await settings())
+    const snapshot = runner && (await settings(activeUser))
     if (
       change.expectedValue !== current ||
-      (runner && snapshot.settings !== (change.expectedSettings ?? null))
+      (runner && !sameSettings(snapshot.settings, change.expectedSettings))
     )
       throw new Error("Library changed. Refresh before editing.")
 

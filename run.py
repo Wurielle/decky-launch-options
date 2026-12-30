@@ -1,7 +1,9 @@
 import datetime
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -24,38 +26,297 @@ DEFAULT_ENVIRONMENT_VARIABLE_MERGES = [
 ]
 
 
-def _write_json(file_path, data):
-    path = Path(file_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=4)
+STEAM_ID_BASE = 76561197960265728
+ACCOUNT_ERROR = "Cannot identify the active account. Sign in to the intended account and refresh."
+PENDING = ".settings-pending.json"
 
 
-def _read_json(file_path):
-    path = Path(file_path)
-    if not path.exists():
+def valid_account(value):
+    return type(value) is int and 0 < value <= 0xFFFFFFFF
+
+
+def _parse_account(text, base=0):
+    if text.isascii() and text.isdecimal() and len(text) <= 20:
+        value = int(text) - base
+        if valid_account(value):
+            return value
+    raise ValueError(ACCOUNT_ERROR)
+
+
+def _login_account(contents):
+    # The installed launcher has only the standard library. Parse KeyValues
+    # structurally so a name, comment or nested string cannot impersonate a flag.
+    tokens = re.compile(r'\s+|//[^\n]*|"(?:[^"\\]|\\.)*"|[{}]|[^\s{}"]+')
+    stream = (m[0] for m in tokens.finditer(contents)
+              if not m[0].isspace() and not m[0].startswith("//"))
+
+    def fields(nested):
+        result = {}
+        for key in stream:
+            if key == "}" and nested:
+                return result
+            value = next(stream, None)
+            key = key.strip('"').lower()
+            if key in ("{", "}") or key in result or value in (None, "}"):
+                raise ValueError(ACCOUNT_ERROR)
+            result[key] = fields(True) if value == "{" else value.strip('"')
+        if nested:
+            raise ValueError(ACCOUNT_ERROR)
+        return result
+
+    # Reject unterminated quotes, which finditer would otherwise skip.
+    if tokens.sub("", contents):
+        raise ValueError(ACCOUNT_ERROR)
+    users = fields(False).get("users")
+    if not isinstance(users, dict):
+        raise ValueError(ACCOUNT_ERROR)
+    ids = set()
+    recent = None
+    for key, details in users.items():
+        user = _parse_account(key, STEAM_ID_BASE)
+        if user in ids or not isinstance(details, dict):
+            raise ValueError(ACCOUNT_ERROR)
+        ids.add(user)
+        flag = details.get("mostrecent", "0")
+        if flag == "1" and recent is None:
+            recent = user
+        elif flag != "0":
+            raise ValueError(ACCOUNT_ERROR)
+    if not recent and len(ids) > 1:
+        raise ValueError(ACCOUNT_ERROR)
+    return recent or next(iter(ids), None)
+
+
+def _steam_roots(home):
+    client = os.environ.get("STEAM_COMPAT_CLIENT_INSTALL_PATH")
+    if client and Path(client).is_absolute():
+        yield Path(client)
+        return
+    data = os.environ.get("XDG_DATA_HOME")
+    if data and Path(data).is_absolute():
+        yield Path(data) / "Steam"
+    for name in (".steam/steam", ".steam/root", ".local/share/Steam",
+                 ".steam/debian-installation", "snap/steam/common/.steam/steam"):
+        yield home / name
+    flatpak = home / ".var/app/com.valvesoftware.Steam"
+    for name in (".local/share/Steam", ".steam/steam", "data/Steam", "home/.steam/steam"):
+        yield flatpak / name
+
+
+def _offline_account(root):
+    checked_path(root / "config", directory=True)
+    contents = read_bytes(root / "config/loginusers.vdf")
+    if contents is not None:
+        user = _login_account(contents.decode("utf-8-sig"))
+        if user:
+            return user
+    userdata = root / "userdata"
+    if not checked_path(userdata, directory=True):
         return None
+    ids = [int(d.name) for d in userdata.iterdir() if d.name.isascii() and d.name.isdecimal()
+           and valid_account(int(d.name)) and stat.S_ISDIR(d.lstat().st_mode)]
+    if len(ids) > 1:
+        raise ValueError(ACCOUNT_ERROR)
+    return next(iter(ids), None)
 
+
+def linux_account(home, *, need_path=False):
+    """Return (account, client path). Missing identity permits legacy use only."""
+    users = {_parse_account(os.environ[key], base) for key, base in
+             (("SteamID", STEAM_ID_BASE), ("SteamID64", STEAM_ID_BASE), ("SteamAccountID", 0))
+             if key in os.environ}
+    if len(users) > 1:
+        raise ValueError(ACCOUNT_ERROR)
+    user = next(iter(users), None)
+    if user and not need_path:
+        return user, None
+    roots = set()
+    for root in _steam_roots(home):
+        root = root.resolve()
+        if user:
+            if (root / "userdata" / str(user)).is_dir():
+                roots.add(root)
+        elif (account := _offline_account(root)):
+            users.add(account)
+            roots.add(root)
+    if len(users) > 1 or (need_path and len(roots) > 1):
+        raise ValueError(ACCOUNT_ERROR)
+    if need_path and not roots:
+        raise FileNotFoundError("Steam installation not found")
+    return next(iter(users), None), next(iter(roots), None)
+
+
+def checked_path(path, *, directory=False):
     try:
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError):
+        info = path.lstat()
+    except FileNotFoundError:
         return None
+    if (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (directory and not stat.S_ISDIR(info.st_mode))
+            or (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
+        raise OSError(f"Unsafe launch options path: {path}")
+    return info
+
+
+def account_path(root, user, *, legacy=False):
+    if not valid_account(user):
+        raise ValueError(ACCOUNT_ERROR)
+    for name in (("accounts", str(user)) if legacy else ("stores", "steam", str(user))):
+        root = root / name
+        checked_path(root, directory=True)
+    return root
+
+
+def read_bytes(path):
+    info = checked_path(path)
+    if info is None:
+        return None
+    with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise OSError("Launch options changed while reading.")
+        return stream.read()
+
+
+def _json_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate settings key.")
+    return obj
+
+
+def _invalid_constant(value):
+    raise ValueError(f"Invalid settings number: {value}")
+
+
+def decode_settings(data):
+    result = json.loads(data.decode("utf-8"), object_pairs_hook=_json_object,
+                        parse_constant=_invalid_constant)
+    if not isinstance(result, dict):
+        raise ValueError("Invalid launch options library.")
+    return result
+
+
+def _read_json(path):
+    data = read_bytes(path)
+    return decode_settings(data) if data is not None else None
+
+
+def validate_settings(settings, *, catalog=False):
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid launch options library.")
+    if catalog:
+        if (type(settings.get("_dloVersion")) is not int or settings["_dloVersion"] != 2
+                or "profiles" in settings or "launchOptions" not in settings):
+            raise ValueError("Invalid global launch options library.")
+    elif "_dloVersion" in settings:
+        raise ValueError("Unexpected launch options library version.")
+    for key in ("launchOptions", "environmentVariableMerges"):
+        entries = settings.get(key, [])
+        if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+            raise ValueError("Invalid launch options library.")
+    profiles = settings.get("profiles", {})
+    if not isinstance(profiles, dict):
+        raise ValueError("Invalid launch options profiles.")
+    for profile in profiles.values():
+        if (not isinstance(profile, dict) or not isinstance(profile.get("state", {}), dict)
+                or not all(isinstance(v, bool) for v in profile.get("state", {}).values())
+                or not isinstance(profile.get("originalLaunchOptions", ""), str)
+                or not isinstance(profile.get("overrideCommand", ""), str)
+                or not isinstance(profile.get("overrideCommandEnabled", False), bool)
+                or not isinstance(profile.get("disableAutoManageLaunchOptions", False), bool)):
+            raise ValueError("Invalid launch options profile.")
+
+
+def _validate_account(account):
+    if not isinstance(account, dict) or set(account) != {"profiles"}:
+        raise ValueError("Invalid account settings.")
+    validate_settings(account)
+
+
+def pending_settings(root):
+    pending = _read_json(root / PENDING)
+    if pending is not None:
+        if (set(pending) != {"store", "accountId", "global", "account"}
+                or pending["store"] != "steam" or not valid_account(pending["accountId"])):
+            raise ValueError("Invalid pending settings.")
+        validate_settings(pending["global"], catalog=True)
+        _validate_account(pending["account"])
+    return pending
+
+
+def unversioned_root(root):
+    """Inspect the on-disk root even when a pending save masks it."""
+    catalog = _read_json(root / "settings.json")
+    if catalog is None:
+        return True
+    scoped = "_dloVersion" in catalog
+    validate_settings(catalog, catalog=scoped)
+    return not scoped
+
+
+def read_library(root, user, *, windows=False):
+    """Return an ordinary settings snapshot and whether the root is versioned."""
+    checked_path(root, directory=True)
+    pending = pending_settings(root)
+    catalog = pending["global"] if pending else _read_json(root / "settings.json")
+    scoped = catalog is not None and "_dloVersion" in catalog
+    if scoped:
+        validate_settings(catalog, catalog=True)
+        if user is None:
+            raise ValueError(ACCOUNT_ERROR)
+    elif windows and catalog is not None:
+        raise ValueError("Invalid global launch options library.")
+    if user is not None:
+        folder = account_path(root, user)
+        account = (pending["account"] if pending and pending["accountId"] == user
+                   else _read_json(folder / "settings.json"))
+        if account is not None:
+            _validate_account(account)
+            if not scoped:
+                raise ValueError("Missing global launch options library.")
+        elif windows:
+            # Until this account has migrated, its complete old catalog must
+            # travel with its profiles, even if another user has migrated.
+            legacy = _read_json(account_path(root, user, legacy=True) / "settings.json")
+            if legacy is not None:
+                validate_settings(legacy)
+                return legacy, scoped
+    if scoped:
+        merged = dict(catalog)
+        del merged["_dloVersion"]
+        merged.update(account or {"profiles": {}})
+        return merged, True
+    if windows:
+        return None, False
+    if catalog is not None:
+        validate_settings(catalog)
+        if user is not None:
+            catalog.setdefault("profiles", {})
+            catalog.setdefault("launchOptions", [])
+    return catalog, False
 
 
 def get_settings():
-    if WINDOWS:
-        import winreg
-        try:
+    root = Path(SETTINGS_PATH).parent
+    try:
+        if WINDOWS:
+            import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
                 user, kind = winreg.QueryValueEx(key, 'ActiveUser')
-        except OSError:
-            return None
-        if kind != winreg.REG_DWORD or type(user) is not int or not 0 < user <= 0xFFFFFFFF:
-            return None
-        return _read_json(Path(SETTINGS_FOLDER_PATH) / 'accounts' / str(user) / 'settings.json')
-    return _read_json(SETTINGS_PATH)
+            if kind != winreg.REG_DWORD or not valid_account(user):
+                return None
+        else:
+            user, _ = linux_account(root.parent)
+        # Writers replace the global file last. Retry if a complete save
+        # crossed the read, or if a journal appeared while reading the pair.
+        for _ in range(3):
+            checked_path(root, directory=True)
+            before = checked_path(root / "settings.json"), checked_path(root / PENDING)
+            settings, _ = read_library(root, user, windows=WINDOWS)
+            if before == (checked_path(root / "settings.json"), checked_path(root / PENDING)):
+                return settings
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def get_steam_appid():
@@ -630,6 +891,8 @@ def launch_windows(args, executable_args, applied_env_vars, pre_commands):
 
 def write_logs(appid, args, executable_args, applied_env_vars, skipped_prefixes, pre_commands):
     log_path = Path(LOG_FILE)
+    checked_path(log_path.parent, directory=True)
+    checked_path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(LOG_FILE, "w", encoding="utf-8") as f:

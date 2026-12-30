@@ -1,14 +1,17 @@
-//! Decky and the desktop share one per-home library. Never run any of the
+//! Decky and the desktop share one per-home catalog and account profiles. Never run any of the
 //! commands in it here. Only Steam starts the launcher when the game runs.
 use crate::platform::State;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tempfile::NamedTempFile;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+#[path = "runner/filesystem.rs"]
+mod filesystem;
+#[path = "runner/storage.rs"]
+mod storage;
+use storage::{Account, validate_settings};
 
 const INSTALLER: &str = include_str!("../../../../runner_install.py");
 const PYTHON: &str = include_str!("../../../../run.py");
@@ -29,13 +32,14 @@ pub fn bootstrap() {
     }
 }
 
-const STALE: &str = "~/.dlo/settings.json changed. Refresh before editing.";
 const CONFLICT: &str = "The shared launchers are missing, changed or incomplete. Check ~/.dlo and ~/.dlor before managing launch options.";
 #[path = "runner/flatpak.rs"]
 mod flatpak;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    active_user: u32,
     home: PathBuf,
     settings: Option<String>,
     ready: bool,
@@ -100,26 +104,6 @@ fn exists(path: &Path, directory: bool) -> Result<bool, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(error(e)),
     }
-}
-
-fn directory(path: &Path) -> Result<(), String> {
-    if !exists(path, true)? {
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(path)
-            .map_err(error)?;
-    }
-    Ok(())
-}
-
-fn file(path: &Path, contents: &[u8], mode: u32) -> Result<NamedTempFile, String> {
-    let mut tmp = NamedTempFile::new_in(path.parent().unwrap()).map_err(error)?;
-    tmp.write_all(contents).map_err(error)?;
-    tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(error)?;
-    tmp.as_file().sync_all().map_err(error)?;
-    Ok(tmp)
 }
 
 // Only count regular, user-owned runtime files as ready. Never follow a
@@ -205,28 +189,33 @@ impl Library {
         self.0.parent().unwrap()
     }
 
-    fn settings(&self) -> Result<Option<String>, String> {
-        let path = self.0.join("settings.json");
-        if !exists(&self.0, true)? || !exists(&path, false)? {
-            if self
+    fn check_recovery(&self) -> Result<(), String> {
+        if (!exists(&self.0, true)?
+            || (!exists(&self.0.join("settings.json"), false)?
+                && !exists(&self.0.join(".settings-pending.json"), false)?))
+            && self
                 .home()
                 .join(".dlo.backup/settings.json")
                 .try_exists()
                 .map_err(error)?
-            {
-                return Err(
-                    "Restore your existing ~/.dlo.backup before creating a new library.".into(),
-                );
-            }
-            return Ok(None);
+        {
+            return Err(
+                "Restore your existing ~/.dlo.backup before creating a new library.".into(),
+            );
         }
-        fs::read_to_string(path).map(Some).map_err(error)
+        Ok(())
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot, String> {
-        let settings = self.settings()?;
+    fn account(&self, user: u32, write: bool) -> Result<Account, String> {
+        self.check_recovery()?;
+        Account::open(&self.0, user, write)
+    }
+
+    pub fn snapshot(&self, user: u32) -> Result<Snapshot, String> {
+        let settings = self.account(user, false)?.settings()?;
         let ready = self.installed();
         Ok(Snapshot {
+            active_user: user,
             home: self.home().into(),
             settings,
             ready,
@@ -247,44 +236,28 @@ impl Library {
             && interpreter_available()
     }
 
-    pub fn before_apply(&self, expected: Option<&str>, value: &str) -> Result<(), String> {
-        self.check(expected)?;
-        if value == "~/.dlo/run %command%" {
-            let raw = expected.filter(|_| self.installed()).ok_or(CONFLICT)?;
-            serde_json::from_str::<serde_json::Value>(raw).map_err(|_| "Invalid settings")?;
+    pub fn before_apply(
+        &self,
+        user: u32,
+        expected: Option<&str>,
+        value: &str,
+        _shortcut: bool,
+    ) -> Result<Account, String> {
+        let mut account = self.account(user, true)?;
+        account.pin(expected)?;
+        if value == "~/.dlo/run %command%" && (expected.is_none() || !self.installed()) {
+            return Err(CONFLICT.into());
         }
-        Ok(())
-    }
-
-    pub fn check(&self, expected: Option<&str>) -> Result<(), String> {
-        if self.settings()?.as_deref() != expected {
-            return Err(STALE.into());
-        }
-        Ok(())
+        Ok(account)
     }
 
     #[cfg(any(not(dev), test))]
     #[allow(dead_code)]
     fn provision(&self) -> Result<(), String> {
-        self.settings()?; // respect backup recovery before creating a library
-        let dir = self.lock()?;
+        self.check_recovery()?;
+        let dir = filesystem::directory(&self.0, true)?.unwrap();
+        filesystem::lock(&self.0, &dir, true)?;
         self.install(&dir)
-    }
-
-    fn lock(&self) -> Result<File, String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        directory(&self.0)?;
-        let dir = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(&self.0)
-            .map_err(error)?;
-        if !trusted(&dir.metadata().map_err(error)?) {
-            return Err("Check ownership and permissions on ~/.dlo.".into());
-        }
-        dir.try_lock()
-            .map_err(|_| "Another launch options save is in progress.")?;
-        Ok(dir)
     }
 
     fn install(&self, dir: &File) -> Result<(), String> {
@@ -353,145 +326,126 @@ impl Library {
         Ok(())
     }
 
-    pub fn save(&self, change: &Change, steam: &Path, state: &State) -> Result<(), String> {
-        self.write_settings(
-            change.expected_settings.as_deref(),
-            &change.settings,
-            change.managed,
-            |dir| {
-                if change.managed {
-                    self.install(dir)?;
-                    flatpak::check(
-                        self,
-                        steam,
-                        state,
-                        change.needs_recipe_runner.unwrap_or(true),
-                    )?;
-                }
-                for command in &change.originals {
-                    self.history(
-                        change.app_id,
-                        History::Save {
-                            command: command.clone(),
-                        },
-                    )?;
-                }
-                Ok(())
-            },
-        )
-    }
-
-    pub fn save_catalog(&self, change: &CatalogChange) -> Result<(), String> {
-        self.write_settings(
-            change.expected_settings.as_deref(),
-            &change.settings,
-            false,
-            |_| Ok(()),
-        )
-    }
-
-    fn write_settings(
+    fn prepare(
         &self,
+        user: u32,
         expected: Option<&str>,
         settings: &str,
         managed: bool,
-        prepare: impl FnOnce(&File) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let next: serde_json::Value =
-            serde_json::from_str(settings).map_err(|_| "Invalid settings")?;
-        if !next["profiles"].is_object() || !next["launchOptions"].is_array() {
-            return Err("Invalid launch options library.".into());
+    ) -> Result<Account, String> {
+        let next = validate_settings(settings)?;
+        let account = self.account(user, true)?;
+        account.check(expected)?;
+        // An older official launcher would lose access to per-app profiles
+        // after migration. Upgrade it even on a catalog-only first edit.
+        if managed || (account.migrating()? && exists(&self.0.join("run"), false)?) {
+            self.install(account.dir())?;
         }
-        self.check(expected)?;
-        let dir = self.lock()?;
-        self.check(expected)?;
         self.ensure_opt_in(&next, expected, managed)?;
-        prepare(&dir)?;
-        let path = self.0.join("settings.json");
-        let mode = if expected.is_some() {
-            path.metadata().map_err(error)?.mode() & 0o777
-        } else {
-            0o600
-        };
-        let tmp = file(&path, settings.as_bytes(), mode)?;
-        self.check(expected)?;
-        if expected.is_some() {
-            tmp.persist(&path).map_err(|e| error(e.error))?;
-        } else {
-            tmp.persist_noclobber(&path).map_err(|e| error(e.error))?;
-        }
-        dir.sync_all().map_err(error)?;
-        self.check(Some(settings))
+        Ok(account)
     }
 
-    pub fn history(&self, app: u32, op: History) -> Result<Vec<Backup>, String> {
-        let root = self.0.join("backups");
-        let folder = root.join(app.to_string());
-        if matches!(op, History::Save { .. }) {
-            for path in [&self.0, &root, &folder] {
-                directory(path)?;
-            }
-        } else if !exists(&self.0, true)? || !exists(&root, true)? || !exists(&folder, true)? {
-            return Ok(vec![]);
+    pub fn save_verified(
+        &self,
+        change: &Change,
+        steam: &Path,
+        state: &State,
+        verify: impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let expected = change.expected_settings.as_deref();
+        let account = self.prepare(
+            change.active_user,
+            expected,
+            &change.settings,
+            change.managed,
+        )?;
+        if change.managed {
+            flatpak::check(
+                self,
+                steam,
+                state,
+                change.needs_recipe_runner.unwrap_or(true),
+            )?;
         }
-        let mut rows = vec![];
-        for entry in fs::read_dir(&folder).map_err(error)? {
-            let path = entry.map_err(error)?.path();
-            let Some(stamp) = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.strip_suffix(".txt"))
-            else {
-                continue;
-            };
-            let Ok(date) = OffsetDateTime::parse(stamp, &Rfc3339) else {
-                continue;
-            };
-            if !exists(&path, false)? {
-                continue;
-            }
-            let id = format!("{stamp}.txt");
-            if matches!(op, History::DeleteAll)
-                || matches!(&op, History::Delete{id: target} if *target == id)
-            {
-                fs::remove_file(path).map_err(error)?;
-                continue;
-            }
-            rows.push(Backup {
-                id,
-                date: date.format(&Rfc3339).unwrap(),
-                command: fs::read_to_string(path).map_err(error)?,
-            });
+        if !change.originals.is_empty() && account.migrating()? {
+            account.claim_legacy(expected.ok_or("Missing launch options library.")?, &verify)?;
         }
-        rows.sort_by_key(|row| {
-            std::cmp::Reverse(OffsetDateTime::parse(&row.date, &Rfc3339).unwrap())
-        });
-        if let History::Save { command } = op {
-            if !command.trim().is_empty()
-                && !command.contains(".dlo/run")
-                && !rows.first().is_some_and(|r| r.command == command)
-            {
-                let now = OffsetDateTime::now_utc();
-                let date = now
-                    .replace_nanosecond(now.microsecond() * 1000)
-                    .unwrap()
-                    .format(&Rfc3339)
-                    .unwrap()
-                    .replace('Z', "+00:00");
-                let path = folder.join(format!("{date}.txt"));
-                file(&path, command.as_bytes(), 0o600)?
-                    .persist_noclobber(&path)
-                    .map_err(|e| error(e.error))?;
-            }
+        for command in &change.originals {
+            verify()?;
+            account.history(
+                change.app_id,
+                History::Save {
+                    command: command.clone(),
+                },
+            )?;
         }
-        Ok(rows)
+        account.save(expected, &change.settings, verify)
+    }
+
+    pub fn save_catalog(
+        &self,
+        change: &CatalogChange,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let expected = change.expected_settings.as_deref();
+        let account = self.prepare(change.active_user, expected, &change.settings, false)?;
+        account.save(expected, &change.settings, verify)
+    }
+
+    pub fn history_verified(
+        &self,
+        user: u32,
+        app: u32,
+        op: History,
+        verify: impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<Backup>, String> {
+        let write = !matches!(op, History::List);
+        let account = self.account(user, write)?;
+        if write && account.migrating()? {
+            let previous = account
+                .settings()?
+                .ok_or("Missing launch options library.")?;
+            if exists(&self.0.join("run"), false)? {
+                self.install(account.dir())?;
+            }
+            account.claim_legacy(&previous, &verify)?;
+        }
+        if write {
+            verify()?;
+        }
+        account.history(app, op)
+    }
+
+    #[cfg(test)]
+    pub fn history(&self, user: u32, app: u32, op: History) -> Result<Vec<Backup>, String> {
+        self.history_verified(user, app, op, || Ok(()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn directory(path: &Path) -> Result<(), String> {
+        filesystem::directory(path, true).map(|_| ())
+    }
+
+    impl Library {
+        fn save(&self, change: &Change, steam: &Path, state: &State) -> Result<(), String> {
+            self.save_verified(change, steam, state, || Ok(()))
+        }
+    }
+
+    fn login(home: &Path) {
+        let config = home.join(".steam/steam/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("loginusers.vdf"),
+            r#""users" { "76561197960265770" { "MostRecent" "1" } }"#,
+        )
+        .unwrap();
+    }
     use tempfile::tempdir;
 
     fn change() -> Change {
@@ -512,12 +466,17 @@ mod tests {
     fn snapshot_is_read_only_and_managed_edit_installs_the_packaged_runners() {
         let home = tempdir().unwrap();
         let library = Library(home.path().join(".dlo"));
-        assert!(!library.snapshot().unwrap().ready);
+        assert!(!library.snapshot(42).unwrap().ready);
         assert!(!library.0.exists());
         let next = change();
         library.save(&next, home.path(), &State::Closed).unwrap();
-        assert_eq!(library.settings().unwrap(), Some(next.settings.clone()));
-        assert!(library.snapshot().unwrap().ready);
+        library
+            .account(42, false)
+            .unwrap()
+            .check(Some(&next.settings))
+            .unwrap();
+        login(home.path());
+        assert!(library.snapshot(42).unwrap().ready);
         assert!(library.installed());
         assert_eq!(
             fs::read(library.0.join("run.py")).unwrap(),
@@ -532,18 +491,20 @@ mod tests {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", home.path())
+            .env("SteamID", "76561197960265770")
             .env("SteamAppId", "7")
             .arg("/usr/bin/echo")
             .arg("game")
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&result.stdout), "game -old -new\n");
-        let rows = library.history(7, History::List).unwrap();
+        let rows = library.history(42, 7, History::List).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].command, "-old");
         assert!(
             library
                 .history(
+                    42,
                     7,
                     History::Delete {
                         id: rows[0].id.clone()
@@ -553,12 +514,12 @@ mod tests {
                 .is_empty()
         );
         library
-            .before_apply(Some(&next.settings), "~/.dlo/run %command%")
+            .before_apply(42, Some(&next.settings), "~/.dlo/run %command%", false)
             .unwrap();
         fs::remove_file(library.0.join("run")).unwrap();
         assert!(
             library
-                .before_apply(Some(&next.settings), "~/.dlo/run %command%")
+                .before_apply(42, Some(&next.settings), "~/.dlo/run %command%", false)
                 .is_err()
         );
     }
@@ -571,12 +532,7 @@ mod tests {
         directory(&library.0).unwrap();
         let path = library.0.join("settings.json");
         fs::write(&path, "external").unwrap();
-        assert_eq!(
-            library
-                .save(&next, home.path(), &State::Closed)
-                .unwrap_err(),
-            STALE
-        );
+        assert!(library.save(&next, home.path(), &State::Closed).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "external");
         let run = library.0.join("run");
         assert!(!run.exists());
@@ -586,7 +542,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&run).unwrap(), "unrelated");
         assert!(!path.exists());
         symlink(&run, &path).unwrap();
-        assert!(library.snapshot().is_err());
+        assert!(library.snapshot(42).is_err());
     }
 
     #[test]
@@ -602,12 +558,24 @@ mod tests {
             "#!/bin/bash\nif command -v python &> /dev/null && [ -f \"{path}\" ]; then\n    exec python \"{path}\" \"$@\"\nelse\n    exec \"$@\"\nfi\n"
         );
         let run = library.0.join("run");
+        let settings = change().settings;
+        let catalog = CatalogChange {
+            active_user: 42,
+            expected_settings: Some(settings.clone()),
+            settings: settings.clone(),
+        };
+        fs::write(library.0.join("settings.json"), &settings).unwrap();
+        fs::write(&run, "custom").unwrap();
+        assert!(library.save_catalog(&catalog, || Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&run).unwrap(), "custom");
+        assert_eq!(
+            fs::read_to_string(library.0.join("settings.json")).unwrap(),
+            settings
+        );
         fs::write(&run, script).unwrap();
         let ino = run.metadata().unwrap().ino();
         assert!(!library.installed());
-        library
-            .save(&change(), home.path(), &State::Closed)
-            .unwrap();
+        library.save_catalog(&catalog, || Ok(())).unwrap();
         assert_ne!(run.metadata().unwrap().ino(), ino);
         assert_eq!(fs::read_to_string(&run).unwrap(), SHIM);
         assert_eq!(
@@ -641,7 +609,7 @@ mod tests {
             expected_settings: None,
             settings: next.settings.clone(),
         };
-        library.save_catalog(&catalog).unwrap();
+        library.save_catalog(&catalog, || Ok(())).unwrap();
         assert!(!library.0.join("run").exists());
         let script = home.path().join("run.py");
         fs::write(&script, "# legacy").unwrap();
@@ -656,7 +624,12 @@ mod tests {
         assert!(library.save(&next, home.path(), &State::Closed).is_err());
         assert!(
             library
-                .before_apply(next.expected_settings.as_deref(), "~/.dlo/run %command%")
+                .before_apply(
+                    42,
+                    next.expected_settings.as_deref(),
+                    "~/.dlo/run %command%",
+                    false
+                )
                 .is_err()
         );
         next.settings=r#"{"profiles":{},"launchOptions":[{"id":"choice","valueId":"v","on":"-unsafe","requireExplicitSelection":true}]}"#.into();
@@ -667,7 +640,11 @@ mod tests {
                 .unwrap_err(),
             CONFLICT
         );
-        assert_eq!(library.settings().unwrap(), next.expected_settings);
+        library
+            .account(42, false)
+            .unwrap()
+            .check(next.expected_settings.as_deref())
+            .unwrap();
         next.settings=r#"{"profiles":{},"launchOptions":[{"id":"toggle","on":"-safe","requireExplicitSelection":true}]}"#.into();
         library.save(&next, home.path(), &State::Closed).unwrap();
         assert_eq!(fs::read_to_string(&script).unwrap(), "# legacy");
@@ -684,6 +661,10 @@ mod tests {
     // Exercise the real packaged plugin backend with only the Decky API
     // and VDF dependency stubbed. Neither is available to the game.
     fn plugin(home: &Path) {
+        exercise_plugin(home, "install");
+    }
+
+    fn exercise_plugin(home: &Path, operation: &str) {
         let root = home.join("Launch Options");
         fs::create_dir(&root).unwrap();
         for (name, data) in [
@@ -714,9 +695,28 @@ async def exercise():
     plugin = main.Plugin()
     await plugin._main()
     assert await plugin.has_shell_script()
+    if sys.argv[1] == "edit":
+        settings = await plugin.get_settings(42)
+        assert settings["profiles"]["7"]["originalLaunchOptions"] == "-old"
+        assert settings["future"] == "preserved"
+        assert main.storage.get_settings() == settings
+        rows = await plugin.get_original_launch_options_backups(7, 42)
+        assert [row["command"] for row in rows] == ["-old"]
+        settings["profiles"]["7"]["originalLaunchOptions"] = "-decky"
+        settings["launchOptions"][0]["on"] = "-updated"
+        await plugin.set_settings(settings, 42)
+        await plugin.backup_original_launch_options(7, "-decky", 42)
+        assert main.storage.get_settings() == settings
+        os.environ["SteamID"] = "76561197960265771"
+        other = await plugin.get_settings(43)
+        assert other["profiles"] == {}
+        assert other["launchOptions"] == settings["launchOptions"]
+        assert main.storage.get_settings() == other
+        assert not await plugin.get_original_launch_options_backups(7, 43)
     await plugin._uninstall()
 asyncio.run(exercise())
 "#,
+                operation,
             ])
             .output()
             .unwrap();
@@ -726,6 +726,55 @@ asyncio.run(exercise())
             String::from_utf8_lossy(&result.stderr)
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_migration_decky_edit_and_launcher_share_the_same_account() {
+        let home = tempdir().unwrap();
+        login(home.path());
+        let library = Library(home.path().join(".dlo"));
+        directory(&library.0).unwrap();
+        let original = r#"{"profiles":{},"launchOptions":[],"future":"preserved"}"#;
+        fs::write(library.0.join("settings.json"), original).unwrap();
+        let mut next = change();
+        next.expected_settings = Some(original.into());
+        let mut settings: serde_json::Value = serde_json::from_str(&next.settings).unwrap();
+        settings["future"] = "preserved".into();
+        next.settings = settings.to_string();
+        library.save(&next, home.path(), &State::Closed).unwrap();
+        exercise_plugin(home.path(), "edit");
+        let current = library.snapshot(42).unwrap();
+        assert_eq!(current.active_user, 42);
+        let fresh: serde_json::Value =
+            serde_json::from_str(current.settings.as_ref().unwrap()).unwrap();
+        assert_eq!(fresh["profiles"]["7"]["originalLaunchOptions"], "-decky");
+        assert_eq!(fresh["launchOptions"][0]["on"], "-updated");
+        assert_eq!(
+            library.history(42, 7, History::List).unwrap()[0].command,
+            "-decky"
+        );
+        assert!(library.history(43, 7, History::List).unwrap().is_empty());
+        next.expected_settings = Some(next.settings.clone());
+        assert!(
+            library
+                .save(&next, home.path(), &State::Closed)
+                .unwrap_err()
+                .contains("Refresh")
+        );
+        assert_eq!(library.snapshot(42).unwrap().settings, current.settings);
+        // No SteamID. Resolve account 42 from the disposable loginusers.vdf.
+        let output = Command::new(library.0.join("run"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("SteamAppId", "7")
+            .args(["/usr/bin/echo", "game"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "game -decky -updated\n"
+        );
     }
 
     #[test]
@@ -781,8 +830,13 @@ asyncio.run(exercise())
             library.provision().unwrap();
             plugin(root);
             assert_eq!(inodes(), original);
-            assert_eq!(library.settings().unwrap(), Some(next.settings));
-            assert_eq!(library.history(7, History::List).unwrap().len(), 1);
+            library
+                .account(42, false)
+                .unwrap()
+                .check(Some(&next.settings))
+                .unwrap();
+            login(root);
+            assert_eq!(library.history(42, 7, History::List).unwrap().len(), 1);
             // Block network even if cache selection regresses.
             let curl = root.join("curl");
             fs::write(
@@ -843,7 +897,7 @@ asyncio.run(exercise())
             assert!(!root.join("other").exists());
             assert!(path.is_symlink());
             fs::remove_file(&path).unwrap();
-            let lock = library.lock().unwrap();
+            let lock = library.account(42, true).unwrap();
             assert!(library.provision().is_err());
             drop(lock);
             library.provision().unwrap();

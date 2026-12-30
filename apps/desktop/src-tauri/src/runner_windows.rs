@@ -1,4 +1,4 @@
-//! Windows shares the launcher binaries across accounts, never the settings.
+//! Windows shares the launcher binaries and catalog across accounts.
 //! A settings edit and the subsequent Steam field change are separate commands.
 //! Validate both snapshots on each side of that boundary.
 use crate::{platform::State, steam_library::Steam, windows_runtime};
@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 #[path = "runner_windows/storage.rs"]
+mod filesystem;
+#[path = "runner/storage.rs"]
 mod storage;
-use storage::Account;
+use storage::{Account, validate_settings};
 
 static STARTUP_FAILED: AtomicBool = AtomicBool::new(false);
 const WARNING: &str = "Could not set up the shared launchers. Check the files and permissions in .dlo and .dlor in your user profile, then restart Launch Options.";
@@ -75,14 +77,6 @@ pub enum History {
 
 pub struct Library(pub(crate) PathBuf);
 
-fn validate_settings(raw: &str) -> Result<(), String> {
-    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| "Invalid settings")?;
-    if !value["profiles"].is_object() || !value["launchOptions"].is_array() {
-        return Err("Invalid launch options library.".into());
-    }
-    Ok(())
-}
-
 impl Library {
     pub fn current() -> Result<Self, String> {
         std::env::home_dir()
@@ -107,6 +101,19 @@ impl Library {
     fn provision(&self) -> Result<(), String> {
         self.check_profile()?;
         windows_runtime::provision(&self.0)
+    }
+
+    fn prepare_migration(&self, account: &Account) -> Result<(), String> {
+        if account.migrating()?
+            && self
+                .0
+                .join(".dlo/run.cmd")
+                .try_exists()
+                .map_err(storage::error)?
+        {
+            self.provision()?;
+        }
+        Ok(())
     }
 
     fn command(&self) -> Result<String, String> {
@@ -138,7 +145,7 @@ impl Library {
 
     pub fn snapshot(&self, user: u32) -> Result<Snapshot, String> {
         let windows_command = self.command()?;
-        let settings = Account::open(&self.0, user, false)?.settings()?;
+        let settings = Account::open(&self.0.join(".dlo"), user, false)?.settings()?;
         let profile = self.check_profile();
         let ready = profile.is_ok() && windows_runtime::ready(&self.0);
         Ok(Snapshot {
@@ -154,7 +161,7 @@ impl Library {
     }
 
     pub fn history(&self, user: u32, app: u32, op: History) -> Result<Vec<Backup>, String> {
-        Account::open(&self.0, user, !matches!(op, History::List))?.history(app, op)
+        Account::open(&self.0.join(".dlo"), user, !matches!(op, History::List))?.history(app, op)
     }
 
     // Keep the account locked through save_target, including direct shortcut
@@ -166,7 +173,7 @@ impl Library {
         value: &str,
         shortcut: bool,
     ) -> Result<Account, String> {
-        let mut account = Account::open(&self.0, user, true)?;
+        let mut account = Account::open(&self.0.join(".dlo"), user, true)?;
         account.pin(expected)?;
         if value == self.command()? {
             self.check_profile()?;
@@ -190,7 +197,9 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
     ) -> Result<(), String> {
         self.validate_runner_user(change.active_user, true)?;
         validate_settings(&change.settings)?;
-        let account = Account::open(&library.0, change.active_user, true)?;
+        let account = Account::open(&library.0.join(".dlo"), change.active_user, true)?;
+        account.check(change.expected_settings.as_deref())?;
+        library.prepare_migration(&account)?;
         account.save(
             change.expected_settings.as_deref(),
             &change.settings,
@@ -217,10 +226,12 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         verify()?;
         validate_settings(&change.settings)?;
         let expected = change.expected_settings.as_deref();
-        let account = Account::open(&library.0, change.active_user, true)?;
+        let account = Account::open(&library.0.join(".dlo"), change.active_user, true)?;
         account.check(expected)?;
         if change.managed {
             library.provision()?;
+        } else {
+            library.prepare_migration(&account)?;
         }
         for command in &change.originals {
             account.history(

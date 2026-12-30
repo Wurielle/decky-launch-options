@@ -175,9 +175,9 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         if let Err(message) = self.populate(&mut snapshot) {
             snapshot.ipc_status = format!("Read only. {message}");
         }
-        // A Windows library without a known account still lists installed
+        // A library without a known account still lists installed
         // games, but cannot load an account's settings.
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         {
             snapshot.uses_runner = snapshot.active_user != 0;
         }
@@ -447,7 +447,7 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         }
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     pub fn validate_runner_user(&self, user: u32, write: bool) -> Result<(), String> {
         match (self.inspect)() {
             Ok(State::Closed) => self.validate_user(user),
@@ -455,10 +455,15 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             Err(_) | Ok(State::Running) if !write => self.validate_user(user),
             Err(message) => Err(message),
             Ok(State::Running) => Err(EXIT_STEAM.into()),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Ok(State::Linux(session)) => session.read(&self.root, &[], Some(user)).map(|_| ()),
+            #[cfg(windows)]
             Ok(State::Live { user: active, .. }) if active != user || user == 0 => {
                 Err(CHANGED.into())
             }
+            #[cfg(windows)]
             Ok(State::Live { pid, .. }) if write => with_steam_ipc(pid, user, |_| Ok(())),
+            #[cfg(windows)]
             Ok(State::Live { .. }) => Ok(()),
         }
     }
@@ -471,7 +476,6 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         id: Option<&str>,
         write: bool,
     ) -> Result<(), String> {
-        #[cfg(windows)]
         self.validate_runner_user(user, write)?;
         if let Some(id) = id {
             self.shortcut_value(app, user, id, None, write)?;
@@ -552,16 +556,10 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         library: &crate::runner::Library,
         change: &crate::runner::CatalogChange,
     ) -> Result<(), String> {
-        // A catalog edit has no app, Steam launch field, launcher install or history.
-        match (self.inspect)()? {
-            State::Running => return Err(EXIT_STEAM.into()),
-            State::Closed => self.validate_user(change.active_user)?,
-            #[cfg(target_arch = "x86_64")]
-            State::Linux(session) => {
-                session.read(&self.root, &[], Some(change.active_user))?;
-            }
-        }
-        library.save_catalog(change)
+        self.validate_runner_user(change.active_user, true)?;
+        library.save_catalog(change, || {
+            self.validate_runner_user(change.active_user, true)
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -583,7 +581,9 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             &change.expected_value,
             change.shortcut_id.as_deref(),
         )?;
-        library.save(change, &self.root, &state)
+        library.save_verified(change, &self.root, &state, || {
+            self.validate_runner_user(change.active_user, true)
+        })
     }
 
     #[cfg(test)]

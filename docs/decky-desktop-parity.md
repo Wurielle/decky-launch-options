@@ -221,6 +221,82 @@ Keep **Current launch command** as the composed preview for managed games.
 [Decky's shared settings and history](shared-linux-runners.md) and the
 literal launcher `~/.dlo/run %command%`.
 
+### Account storage
+
+Version 2 uses the same layout on Linux (Decky and desktop) and native
+Windows x64. Paths below are relative to `.dlo` in the OS user's home.
+Linux clients share files on the same machine. The layout does not sync
+files between machines. Use the nonzero decimal 32-bit Steam account ID
+from `userdata`, distinct from the 64-bit SteamID and the app ID.
+
+| File | Scope and contents |
+| --- | --- |
+| `settings.json` | One catalog across stores and accounts. Keep `"_dloVersion": 2`, `launchOptions`, merge rules and other catalog metadata here. Exclude `profiles`. |
+| `stores/steam/<account-id>/settings.json` | Only `profiles`, keyed by app ID. Includes selections, Original, overrides and per-app management opt-outs for games and shortcuts. |
+| `stores/steam/<account-id>/backups/<app-id>/*.txt` | Original command history for that store, account and app. Keep the `.txt` extension on backup IDs. |
+
+Keep UI preferences local to each host. Its [preference adapter](../packages/launch-options-core/src/account-preferences.ts)
+stores the game and shortcut management switches under
+`autoManageByAccount["steam.<account-id>"]`. Older scope preferences
+provide defaults until that account saves its own. Decky and desktop
+can have different switches for the same account.
+
+On Linux and Windows x64, native `get_library` reports `usesRunner: true`
+only with an identified account. Pass `{ activeUser }` to `read_runner`
+and check the returned account. Use `runner_history` with that same
+account for file backups. If `activeUser` is zero, keep games visible
+read-only, disable automatic management and skip the runner read.
+[Decky](../apps/decky-plugin/src/adapters/decky/account.ts) binds its
+session to the signed-in user and checks the backend identity. Refresh
+desktop or reload Decky after switching accounts. Reject stale saves
+and delayed callbacks from a previous account.
+
+Clients and the [launcher](../run.py) remove the version marker from
+the in-memory catalog and add the current account's profiles. A new account starts
+with empty profiles and still inherits global defaults. A missing or
+ambiguous identity must never select another account's data. If the
+launcher cannot resolve a valid version 2 library and account, it passes
+through Steam's command. Keep logs and recipe caches outside account folders.
+
+#### Migration and recovery
+
+Upgrade all writers and the shared launcher together before adopting
+version 2. Older clients expect profiles in the catalog or still write
+the previous account files. Startup, launcher setup, library reads and
+history lists do not migrate legacy settings. A first edit can upgrade a
+recognized installed launcher even when editing only the catalog.
+
+- **Linux.** The first verified settings or catalog save, backup save or
+  backup deletion claims the old profiles and entire history for one
+  account. See [Linux migration](shared-linux-runners.md#library-migration).
+- **Windows.** Until its first compatible settings save, an account with
+  `accounts/<account-id>/settings.json` reads that entire legacy library,
+  even if another account has migrated. Keep the original file. If its
+  catalog conflicts with the shared one, block the save and preserve both.
+  The old account's `backups/` can move independently on a history change.
+- **Earlier desktop local storage.** Import the account's local library
+  on save and retain the local copy. [Combine profiles](../packages/launch-options-core/src/utils/settings.ts)
+  only when normalized catalogs match and overlapping profiles and metadata
+  agree. Stop on conflicts. Keep local history available alongside file backups.
+
+The [desktop storage layer](../apps/desktop/src-tauri/src/runner/storage.rs)
+and [Decky backend](../main.py) serialize writes at the library root.
+Compare the combined settings with the reviewed snapshot. Reject unsafe
+paths, duplicate JSON keys, unknown versions and competing nonempty
+backup trees. Publishing `.settings-pending.json` commits a settings
+change. The journal records `store`, `accountId`, `global` and `account`.
+Readers use the committed catalog and
+only the matching account's pending profiles. The next writer finishes
+the recorded account's save even if another user is now active. Write
+the account file before the catalog and remove the journal last.
+
+If interrupted, keep the journal and both settings files together.
+Resolve permission or file conflicts, refresh and retry with an updated
+client. Never delete a journal to force a retry. For rollback, stop all
+writers, preserve the current tree separately and restore a complete
+matching pre-upgrade backup with compatible clients. A settings file alone
+cannot restore moved history, host preferences or Steam launch fields.
+
 ### Windows x64
 
 The native desktop app installs the [bundled runtime](windows-python.md)
@@ -248,17 +324,8 @@ for **Revert** and **Reset**, report `ready: false` and show the profile warning
 
 > USERPROFILE does not match your Windows profile. Check USERPROFILE and restart Launch Options before applying or copying the DLO command.
 
-- Native Windows `get_library` reports `usesRunner: true` only with an
-  identified account. When `activeUser` is zero, keep games visible
-  read-only and skip `read_runner`. Otherwise pass `{ activeUser }` to
-  `read_runner`, check the returned `activeUser` and use `windowsCommand`
-  verbatim. Linux ignores the account parameter. Keep the Windows browser
-  preview on its in-memory direct command simulation.
-- Use the nonzero decimal Steam account ID (unsigned 32-bit) under the
-  absolute profile directory `home`. Games and shortcuts share
-  `.dlo/accounts/<activeUser>/settings.json`. Use `runner_history` for
-  `backups/<app-id>/*.txt` under the same account. Keep the backup ID's
-  `.txt` extension.
+- Use `windowsCommand` verbatim. Keep the Windows
+  browser preview on its in-memory direct command simulation.
 - Pass `expectedSettings` to `save_runner_catalog`, `save_runner_settings`
   and `save_launch_options`. Persist settings and required backups before
   changing the Steam field. Recheck the account, target and prior command

@@ -554,7 +554,9 @@ fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset(
     steam.save_runner_settings(&library, &change).unwrap();
     assert_eq!(steam.options(7, 42).unwrap(), "old");
     let value = "~/.dlo/run %command%";
-    library.before_apply(Some(&change.settings), value).unwrap();
+    library
+        .before_apply(42, Some(&change.settings), value, false)
+        .unwrap();
     steam.save(7, 42, value, "old").unwrap();
     assert_eq!(steam.options(7, 42).unwrap(), value);
     steam.save(7, 42, "", value).unwrap();
@@ -577,11 +579,14 @@ fn catalog_save_needs_no_installed_app_and_never_touches_steam_or_launcher() {
     change.active_user = 42;
     steam.save_runner_catalog(&library, &change).unwrap();
     assert!(steam.save_runner_catalog(&library, &change).is_err());
+    let global: serde_json::Value =
+        serde_json::from_slice(&fs::read(library.0.join("settings.json")).unwrap()).unwrap();
     assert_eq!(
-        fs::read_to_string(library.0.join("settings.json")).unwrap(),
-        change.settings
+        global,
+        serde_json::json!({"_dloVersion":2, "launchOptions":[], "environmentVariableMerges":[{"name":"A","delimiter":"+"}]})
     );
-    assert_eq!(fs::read_dir(&library.0).unwrap().count(), 1);
+    assert!(library.0.join("stores/steam/42/settings.json").is_file());
+    assert!(!library.0.join("run").exists());
     assert_eq!(fs::read_to_string(dir.path().join(CONFIG)).unwrap(), SOURCE);
 }
 
@@ -839,14 +844,14 @@ fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
     );
     assert_eq!(
         library
-            .history(ID, crate::runner::History::List)
+            .history(42, ID, crate::runner::History::List)
             .unwrap()
             .len(),
         1
     );
     let command = "~/.dlo/run %command%";
     library
-        .before_apply(Some(&change.settings), command)
+        .before_apply(42, Some(&change.settings), command, true)
         .unwrap();
     steam
         .save_target(ID, 42, command, original, Some(&token))
@@ -856,6 +861,7 @@ fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir.path())
+        .env("SteamID", "76561197960265770")
         .env("SteamAppId", ID.to_string())
         .args(["/usr/bin/echo", "unused"])
         .output()
@@ -944,7 +950,7 @@ fn live_shortcuts_use_the_authenticated_client() {
     assert_eq!(check["change"], json!({"expected":"-live","value":"-live"}));
     assert_eq!(
         library
-            .history(ID, crate::runner::History::List)
+            .history(42, ID, crate::runner::History::List)
             .unwrap()
             .len(),
         1

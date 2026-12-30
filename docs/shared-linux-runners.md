@@ -23,14 +23,55 @@ The Bash entry point replaces the old plugin-directory and desktop-only
 delegates. It invokes `/usr/bin/python3 -EsSB` on the shared script, using
 only the standard library and the adjacent helper.
 
-Both clients read and write `~/.dlo/settings.json` and
-`~/.dlo/backups/<app-id>/*.txt`. The current launch log is
+Both clients use the [version 2 catalog and account files](decky-desktop-parity.md#account-storage).
+The shared catalog is `~/.dlo/settings.json`. Each Steam account has its
+own `settings.json` and `backups/<app-id>/*.txt` under
+`~/.dlo/stores/steam/<account-id>/`. The current launch log is
 `~/.dlo/debug.log`. DLOR writes timestamped logs in `~/.dlor/logs/run/`
 and caches pinned recipe helpers under
 `~/.dlor/cache/commands/<key>/{command.sh,sha256}`. The key covers the
 repository, commit, recipe and script. The installer leaves all of these
 data files alone. Steam's live IPC helper, Decky's VDF reader and the
 desktop's store metadata cache are separate from the game launch path.
+
+## Library migration
+
+Back up the entire `~/.dlo` directory, including hidden files. Upgrade
+Decky Launch Options and desktop together before either writes the new
+format. Sign in to the intended Steam account first. Until migration,
+the old unversioned `settings.json` has no account boundary.
+Starting either client, viewing settings, listing backups or launching
+a game does not assign that data. Decky can initiate an automatic edit
+from an app page or menu.
+
+The first authenticated edit assigns the old profiles and history to
+one account. This includes a catalog-only save, a required backup before
+**Apply**, and deleting one or all backups. Migration can therefore
+complete even if the subsequent Steam operation fails.
+
+1. Under the `.dlo` lock, check the account and current settings, ensure
+   the legacy and destination backup directories do not both contain data
+   and check any installed launcher. Preserve the original unversioned
+   settings byte for byte as `~/.dlo/settings.legacy.json`. A different
+   existing rollback copy blocks migration.
+2. Verify the account and settings before publishing the durable
+   `~/.dlo/.settings-pending.json` journal. It records the new catalog
+   and the account that owns both the profiles and old history.
+3. Move `~/.dlo/backups/` into that account's folder, write its
+   `settings.json`, then replace the global `settings.json`. Remove the
+   journal last. A backup edit must wait for the move to finish.
+
+If interrupted after the journal is published, reads honor the recorded
+owner even before the move. The next writer retries the outstanding work.
+Keep the journal intact. The rollback copy contains only the old settings.
+For a full [rollback](decky-desktop-parity.md#migration-and-recovery),
+restore the matching pre-upgrade directory, including history.
+
+At launch, `run.py` checks Steam identity variables (`SteamID`,
+`SteamID64` or `SteamAccountID`). With no such identity it can use
+`loginusers.vdf` or an unambiguous `userdata` directory. Conflicting
+identities or an unavailable account for version 2 cause the launcher
+to pass through Steam's command. Avoid guessing from the app ID.
 
 ## Provisioning and recovery
 
@@ -67,10 +108,12 @@ app or network to apply local options.
   exact prior identities to the migration checks and test both directions
   before shipping. Keep the preset opt-in guards in both Python paths.
 - Removing Decky leaves both active launchers, settings, history and cache
-  usable. Decky still snapshots the library to `~/.dlo.backup`, retaining
-  an earlier snapshot with a `.previous-<id>` suffix. Decky restores a
-  missing library from this backup. Desktop asks for recovery before
-  creating a blank library over a backed-up configuration.
+  usable. Decky snapshots the library to `~/.dlo.backup`, retaining
+  an earlier snapshot with a `.previous-<id>` suffix. Decky restores
+  this snapshot only if the entire `~/.dlo` directory is missing.
+  Desktop asks for recovery before creating a blank library over a
+  backed-up configuration. This uninstall snapshot may already use
+  version 2. Check its contents before using it for recovery.
 
 ## Recipe helpers and offline use
 
@@ -92,7 +135,8 @@ requirements.
 
 The desktop app checks access without changing Flatpak permissions.
 Steam needs to see the same `~/.dlo` as the desktop app, including
-`run`, `run.py`, `shared.py` and the saved settings. Read-only access
+`run`, `run.py`, `shared.py`, the catalog, any pending journal and the
+active account's `stores/steam/<account-id>/settings.json`. Read-only access
 can run local options. Writing the debug log requires write access.
 When the active command uses `~/.dlor/run`, also share `~/.dlor` with
 write access for the recipe cache and logs. An unselected recipe in
@@ -145,6 +189,11 @@ python3 -B main.tests.py
 python3 -B tests.py
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline -j1 --lib runner:: -- --test-threads=1
 ```
+
+Use the [storage fixtures](../apps/desktop/src-tauri/src/runner/storage_tests.rs)
+and [Decky backend tests](../main.tests.py) to check first edits, backup
+deletions, account switches and interrupted history moves. Check that a
+second account cannot claim data already assigned by a pending journal.
 
 The native tests embed the real plugin backend for a temporary flattened
 package, stubbing only host dependencies. They exercise both install orders,

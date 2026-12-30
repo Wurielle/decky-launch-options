@@ -42,6 +42,7 @@ beforeEach(() => {
 // Execute the real entry point and Steam helpers in a fresh bundle context on
 // every reload, sharing only the same browser window and live Steam field.
 function mount({
+  account,
   service,
   shortcut = true,
   settingsReady = Promise.resolve(settings),
@@ -64,6 +65,7 @@ function mount({
       ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: current }
       : { strLaunchOptions: current }
   const platformAdapter = {
+    account,
     observeInfo(notify) {
       let active = true
       infoReady.then((value) => {
@@ -248,6 +250,15 @@ function manualHandoff() {
   })
   current = ""
 }
+
+test("a reload into another account ignores the previous manual restoration", async () => {
+  manualHandoff()
+  window.dloRestorationAccount = 42
+  mount({ account: 43 })
+  await flush()
+  assert.deepEqual(writes, [])
+  assert.equal(current, "")
+})
 
 test("dismount still waits for a Steam write that has already started", async () => {
   manualHandoff()

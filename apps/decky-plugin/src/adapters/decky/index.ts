@@ -1,12 +1,15 @@
-import { get_shortcut_launch_options, has_shell_script } from "../../api"
+import { get_info, has_shell_script } from "../../api"
+import { bindSteamAccount } from "./account"
 import { DeckyPlatformAdapter } from "./platform"
-import { SteamDeckyStoreAdapter } from "./steam"
+import { launchOptionsLifecycle, SteamDeckyStoreAdapter } from "./steam"
 
-export const platformAdapter = new DeckyPlatformAdapter()
+const session = await bindSteamAccount(get_info)
+export const platformAdapter = new DeckyPlatformAdapter(session)
+launchOptionsLifecycle.isCurrent = platformAdapter.isCurrent
 export const storeAdapter = new SteamDeckyStoreAdapter({
   getInfo: platformAdapter.getInfo,
   onInfoReady: platformAdapter.onInfoReady,
   isLauncherReady: has_shell_script,
-  readShortcut: get_shortcut_launch_options,
+  readShortcut: platformAdapter.readShortcut,
 })
 export * from "./steam"
