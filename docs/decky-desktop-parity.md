@@ -105,7 +105,13 @@ Desktop browser previews keep store data in the current tab across reloads.
   Local, Global and groups above Presets and Advanced.
 - **Desktop tools.** Keep Active, group search, cross-group launch option
   search and the composed **Current launch command** preview with Pretty,
-  Inline and copy. Preserve Active in the current plugin too. Desktop
+  Inline and copy. For an empty or whitespace-only preview, **Pretty** shows
+  one **Default** row with `%command%`. **Inline** displays `%command%` and
+  **Copy to clipboard** copies that value. This fallback affects presentation
+  only. Leave the raw command, Original and Steam field unchanged. Report
+  **Copied to clipboard** on success. On failure select the text and show
+  **Copy failed. Use Ctrl+C.**
+  Preserve Active in the current plugin too. Desktop
   Settings places **Theme** immediately after **Show redistributables**
   and before developer options. On runner hosts, desktop places **Copy DLO
   command** first in Settings, above **Sort launch options**. Keep Decky’s

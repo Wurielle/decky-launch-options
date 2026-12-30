@@ -99,17 +99,33 @@ test("emphasizes only the standalone Steam placeholder in Pretty", () => {
   ])
 })
 
-test("remembers only the desktop mode across mounts and keeps the empty state", async () => {
+test.each(["", " \t\r\n "])(
+  "shows and copies the default command for a blank preview %j",
+  async (command) => {
+    const write = setupClipboard()
+    render(view(command))
+    const row = within(preview()).getByRole("listitem")
+    expect(within(row).getByText("Default").dataset.kind).toBe("default")
+    expect(row.querySelector("strong")?.textContent).toBe("%command%")
+    await select("Inline")
+    expect(field().value).toBe("%command%")
+    expect(copy().disabled).toBe(false)
+    fireEvent.click(copy())
+    await screen.findByText("Copied to clipboard")
+    expect(write).toHaveBeenCalledExactlyOnceWith("%command%")
+    await select("Pretty")
+    expect(within(preview()).getByText("%command%")).toBeTruthy()
+  },
+)
+
+test("remembers only the desktop mode across mounts", async () => {
   localStorage.setItem("dlo.desktop.currentCommandExpanded", "true")
   localStorage.setItem("dlo.desktop.currentCommandMode", "unknown")
-  const { unmount } = render(view(""))
-  expect(preview().textContent).toBe("(empty)")
+  const { unmount } = render(view("-first"))
   expect(radio("Pretty").checked).toBe(true)
   await select("Inline")
   expect(localStorage.getItem("dlo.desktop.currentCommandMode")).toBe("inline")
-  expect(field().value).toBe("")
-  expect(field().placeholder).toBe("(empty)")
-  expect(copy().disabled).toBe(true)
+  expect(field().value).toBe("-first")
   unmount()
   render(view("%command% -new"))
   expect(radio("Inline").checked).toBe(true)
@@ -177,9 +193,10 @@ test("copies the exact raw preview even with a partial selection and resets feed
   await screen.findByText("Copied to clipboard")
   expect(write).toHaveBeenLastCalledWith("-new")
   rerender(view(""))
-  expect(copy().disabled).toBe(true)
+  expect(field().value).toBe("%command%")
   fireEvent.click(copy())
-  expect(write).toHaveBeenCalledTimes(2)
+  await screen.findByText("Copied to clipboard")
+  expect(write).toHaveBeenLastCalledWith("%command%")
 })
 
 test("replaces the clipboard toast on each attempt and leaves the copy control unchanged", async () => {

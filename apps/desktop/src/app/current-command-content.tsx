@@ -62,7 +62,6 @@ function InlineCommand({ command }: { command: string }) {
         readOnly
         spellCheck={false}
         value={command}
-        placeholder="(empty)"
         rows={2}
         resize="none"
         flex="1"
@@ -80,7 +79,6 @@ function InlineCommand({ command }: { command: string }) {
           aria-label="Copy to clipboard"
           variant="outline"
           size="sm"
-          disabled={!command}
           onClick={copy}
         >
           <Copy />
@@ -109,7 +107,7 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
   className?: string
 }) {
   const [mode, setMode] = useState(initialMode)
-  const parts = mode === "pretty" ? parseCommandDisplay(command) : []
+  const preview = command.trim() ? command : "%command%"
 
   return (
     <Flex
@@ -149,7 +147,7 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
         />
       </SegmentGroup.Root>
       {mode === "inline" ? (
-        <InlineCommand command={command} />
+        <InlineCommand command={preview} />
       ) : (
         <Box
           role="region"
@@ -165,23 +163,19 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
           pt="1"
           pb="2"
         >
-          {parts.length ? (
-            <ol className={styles.parts}>
-              {parts.map(({ kind, text }, index) => {
-                const isDefault = kind === "command" && text === "%command%"
-                return (
-                  <li key={index}>
-                    <span data-kind={isDefault ? "default" : kind}>
-                      {isDefault ? "Default" : kind}
-                    </span>
-                    <code>{isDefault ? <strong>{text}</strong> : text}</code>
-                  </li>
-                )
-              })}
-            </ol>
-          ) : (
-            command || "(empty)"
-          )}
+          <ol className={styles.parts}>
+            {parseCommandDisplay(preview).map(({ kind, text }, index) => {
+              const isDefault = kind === "command" && text === "%command%"
+              return (
+                <li key={index}>
+                  <span data-kind={isDefault ? "default" : kind}>
+                    {isDefault ? "Default" : kind}
+                  </span>
+                  <code>{isDefault ? <strong>{text}</strong> : text}</code>
+                </li>
+              )
+            })}
+          </ol>
         </Box>
       )}
     </Flex>
