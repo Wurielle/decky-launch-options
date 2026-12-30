@@ -75,6 +75,24 @@ values require explicit selection. Respect global choices, show missing or
 skipped items, block conflicts and let **Apply preset anyway** apply only
 eligible choices. Preserve unrelated selections.
 
+#### Offline checks
+
+The same synthetic stores and network failures exercised desktop and the
+audited `d7a7e5f` query workflows. The following limits apply to both.
+
+| Scenario          | Observed behavior                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cold start        | A failed catalog request shows the host error. **Refetch recipes** retries. Without definitions, a failed preset lookup and a successful empty result both show **No presets found for this app.**                              |
+| Restart           | Saved store order and game and global definitions survive restart in each host. Recipe catalogs and transient errors do not. Global definitions bind to the current app.                                                        |
+| Refresh           | **Refresh presets** retries both scopes. A failed refresh keeps cached definitions. Failed files retain their previous definitions alongside successful downloads. A store with no definitions drops out, including its errors. |
+| Disconnected      | Local restoration works while network queries are paused. A cold request can stay pending until reconnect. A 404 for a preset directory is an empty result.                                                                     |
+| Multiple stores   | Metadata update failure preserves the store and position. Retry can replace its metadata. Preset caches separate store URL, repository, branch and scope.                                                                       |
+| Review and import | Browsing and missing-recipe review share the full in-memory catalog by URL for one minute, independent of search. Without a catalog the preset lists unavailable IDs. Review and cancellation import nothing.                   |
+
+These are per-host caches, separate from shared launcher files. Preset
+definitions become stale after five minutes without expiring from storage.
+Desktop browser previews keep store data in the current tab across reloads.
+
 ## Accepted differences
 
 - **Library and navigation.** Decky uses Steam’s library, app menu, Quick

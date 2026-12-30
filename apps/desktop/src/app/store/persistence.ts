@@ -14,7 +14,8 @@ type PresetStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">
 
 function browserStorage() {
   try {
-    return globalThis.localStorage
+    // The preview maps bare localStorage to sessionStorage, as for store metadata.
+    return localStorage
   } catch {
     return undefined
   }
