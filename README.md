@@ -727,9 +727,11 @@ recipes request a fresh download each time. If the helper fails, the game still 
 On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
 For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
 to run inside the matching Steam instance. The host needs the `flatpak` command and an executable
-per-app cache directory. Flatpak Steam needs Bash, Python 3 and access to the same
-`~/.dlo` and `~/.dlor` directories as the desktop app. Managed edits check access to
-both launchers and the Python files without changing Flatpak permissions.
+per-app cache directory. Managed edits check Bash, Python 3 and access to the same
+`~/.dlo` directory in Steam's launch environment. Only commands using the recipe
+launcher also need `~/.dlor` with write access for its cache. See
+[Flatpak Steam setup](docs/shared-linux-runners.md#flatpak-steam) for the narrow
+folder permissions. Fully exit and restart Steam after changing permissions.
 
 If the status shows **Read-only**, verify that you're signed in to a single Steam client and choose
 **Refresh library**. If IPC remains unavailable, fully exit Steam and refresh again to edit offline.

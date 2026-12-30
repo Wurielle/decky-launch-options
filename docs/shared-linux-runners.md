@@ -85,9 +85,54 @@ enabling them.
 
 Use Bash, system Python 3, GNU coreutils, util-linux `flock`, and `curl`
 with HTTPS support for downloads. Individual recipes can have further
-requirements. Flatpak Steam must see the same two directories and have
-access to the interpreters and scripts. Managed saves check both mounts
-and access without changing sandbox permissions.
+requirements.
+
+## Flatpak Steam
+
+The desktop app checks access without changing Flatpak permissions.
+Steam needs to see the same `~/.dlo` as the desktop app, including
+`run`, `run.py`, `shared.py` and the saved settings. Read-only access
+can run local options. Writing the debug log requires write access.
+When the active command uses `~/.dlor/run`, also share `~/.dlor` with
+write access for the recipe cache and logs. An unselected recipe in
+the catalog does not require that extra permission.
+
+In Flatseal, select **Steam** and add the needed paths under **Filesystem**
+→ **Other files**. You can also use per-user
+[Flatpak overrides](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-override).
+The following commands grant Steam and its games read and write access
+to the named folders. Run only the commands you need. For local options
+without debug logging, use `~/.dlo:ro` in the first command.
+
+```sh
+flatpak override --user --filesystem='~/.dlo' com.valvesoftware.Steam
+# Only for recipe helpers
+flatpak override --user --filesystem='~/.dlor' com.valvesoftware.Steam
+```
+
+Fully exit Steam and restart it so the sandbox picks up the changes.
+Closing the window can leave Steam running. Use **Refresh library** and
+retry. These read-only queries report access for the next start. A live
+session can still have the previous permissions.
+
+```sh
+flatpak info --file-access="$HOME/.dlo" com.valvesoftware.Steam
+flatpak info --file-access="$HOME/.dlor" com.valvesoftware.Steam
+```
+
+Some Steam clients run inside a nested Steam Runtime. Steam passes
+[launch options](https://github.com/ValveSoftware/steam-for-linux/issues/13012)
+through its [launch service](https://github.com/ValveSoftware/steam-for-linux/issues/13031)
+in the outer Steam Flatpak. The desktop app verifies the service's launch
+bus name, user, app ID, parent mounts and library before probing there.
+Direct clients use their own sandbox. With Steam closed, the app runs a
+fixed check in the Steam Flatpak without launching Steam. The check never
+executes game commands or installed launchers.
+
+If the app cannot verify the running launch environment, fully exit Steam
+and refresh the library before retrying. If Bash or Python 3 is missing in
+the verified sandbox, update Flatpak Steam and its runtime. Installing an
+interpreter only on the host does not supply it inside the sandbox.
 
 ## Verification
 
@@ -97,7 +142,7 @@ settings, commands and temporary homes. Keep the live Steam test ignored.
 ```sh
 python3 -B main.tests.py
 python3 -B tests.py
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline -j1 --lib runner::tests:: -- --test-threads=1
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline -j1 --lib runner:: -- --test-threads=1
 ```
 
 The native tests embed the real plugin backend for a temporary flattened
