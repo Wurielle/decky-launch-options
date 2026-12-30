@@ -1,5 +1,15 @@
 mod artwork;
+mod desktop;
 mod desktop_files;
+#[cfg(all(target_os = "linux", dev))]
+mod dev_launcher;
+
+#[cfg(target_os = "linux")]
+const DESKTOP_ID: &str = if cfg!(dev) {
+    "io.github.wurielle.launchoptions.dev"
+} else {
+    env!("CARGO_PKG_NAME")
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_ipc;
 mod offline;
@@ -141,11 +151,16 @@ pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
     {
-        // Match the bundle's Exec, Icon and StartupWMClass even under cargo tauri dev.
-        gtk::glib::set_prgname(Some(env!("CARGO_PKG_NAME")));
+        // Match the development or installed desktop launcher.
+        gtk::glib::set_prgname(Some(DESKTOP_ID));
         gtk::glib::set_application_name(&context.package_info().name);
     }
+    let single =
+        tauri_plugin_single_instance::Builder::new().callback(|app, _, _| desktop::show(app));
+    #[cfg(all(target_os = "linux", dev))]
+    let single = single.dbus_id(DESKTOP_ID);
     tauri::Builder::default()
+        .plugin(single.build())
         .setup(window_state::setup)
         .manage(artwork::Cache::default())
         .manage(desktop_files::LogSelection::default())
@@ -156,6 +171,10 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            desktop::get_desktop_preferences,
+            desktop::set_desktop_preference,
+            desktop::cancel_window_close,
+            desktop::finish_window_close,
             get_library,
             desktop_files::pick_file,
             desktop_files::get_debug_log,

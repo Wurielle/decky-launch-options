@@ -1,0 +1,377 @@
+//! Window lifetime and per-user desktop integration. No Steam or Decky paths.
+mod login;
+#[cfg(test)]
+mod tests;
+mod tray;
+#[cfg(all(target_os = "linux", dev))]
+pub(crate) use login::quote_exec;
+
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+const LOAD: &str = "Unable to load preferences.";
+const SAVE: &str = "Unable to save preferences.";
+const TRAY_ERROR: &str =
+    "The system tray is unavailable. Closing the window will quit Launch Options.";
+const CHANGED: &str = "desktop-preferences-changed";
+
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Options {
+    show_tray_icon: bool,
+    close_to_tray: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            show_tray_icon: true,
+            close_to_tray: true,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    #[serde(flatten)]
+    options: Options,
+    tray_available: bool,
+    tray_error: Option<&'static str>,
+    start_at_login: bool,
+    login_available: bool,
+    login_error: Option<&'static str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Key {
+    ShowTrayIcon,
+    CloseToTray,
+    StartAtLogin,
+}
+
+struct Settings {
+    path: Option<PathBuf>,
+    options: Options,
+}
+
+impl Settings {
+    fn load(app: &AppHandle) -> Result<Self, &'static str> {
+        Self::read(
+            app.path()
+                .app_config_dir()
+                .ok()
+                .map(|dir| dir.join("desktop-preferences.json")),
+        )
+    }
+
+    fn read(path: Option<PathBuf>) -> Result<Self, &'static str> {
+        let file = path.as_deref().ok_or(LOAD)?;
+        let options = match file.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                serde_json::from_slice(&fs::read(file).map_err(|_| LOAD)?).map_err(|_| LOAD)?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Options::default(),
+            _ => return Err(LOAD),
+        };
+        Ok(Self { path, options })
+    }
+
+    fn set(&mut self, next: Options) -> Result<(), &'static str> {
+        let path = self.path.as_deref().ok_or(SAVE)?;
+        let dir = path.parent().ok_or(SAVE)?;
+        fs::create_dir_all(dir).map_err(|_| SAVE)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| SAVE)?;
+        serde_json::to_writer(&mut file, &next).map_err(|_| SAVE)?;
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.permissions().readonly())
+            || Self::read(self.path.clone())?.options != self.options
+        {
+            return Err(SAVE);
+        }
+        file.persist(path).map_err(|_| SAVE)?;
+        self.options = next;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowState {
+    Open,
+    Hidden,
+    Quitting,
+}
+
+pub struct Desktop {
+    settings: Settings,
+    login: Result<login::Login, &'static str>,
+    startup_error: Option<&'static str>,
+    tray: Option<tray::Tray>,
+    last_available: bool,
+    window: WindowState,
+}
+
+impl Desktop {
+    fn available(&self) -> bool {
+        self.tray.as_ref().is_some_and(tray::Tray::available)
+    }
+
+    fn preferences(&self) -> Preferences {
+        let options = self.settings.options;
+        let tray_available = self.available();
+        let login = self
+            .login
+            .as_ref()
+            .map_err(|e| *e)
+            .and_then(login::Login::active);
+        Preferences {
+            options,
+            tray_available,
+            tray_error: (options.show_tray_icon && !tray_available).then_some(TRAY_ERROR),
+            start_at_login: login.unwrap_or(false),
+            login_available: login.is_ok(),
+            login_error: login.err().or_else(|| {
+                if login == Ok(false) {
+                    self.startup_error
+                } else {
+                    None
+                }
+            }),
+        }
+    }
+}
+
+type State<'a> = tauri::State<'a, Mutex<Desktop>>;
+
+#[tauri::command]
+pub fn get_desktop_preferences(
+    app: AppHandle,
+    state: State<'_>,
+) -> Result<Preferences, &'static str> {
+    let mut desktop = state.lock().map_err(|_| LOAD)?;
+    let settings = Settings::load(&app)?;
+    if settings.options.show_tray_icon != desktop.settings.options.show_tray_icon {
+        desktop.tray = settings
+            .options
+            .show_tray_icon
+            .then(|| tray::Tray::create(&app))
+            .flatten();
+    }
+    desktop.settings = settings;
+    let prefs = desktop.preferences();
+    desktop.last_available = prefs.tray_available;
+    drop(desktop);
+    reveal_if_stranded(&app, prefs.tray_available);
+    Ok(prefs)
+}
+
+#[tauri::command]
+pub fn set_desktop_preference(
+    app: AppHandle,
+    state: State<'_>,
+    key: Key,
+    value: bool,
+) -> Result<Preferences, &'static str> {
+    let mut desktop = state.lock().map_err(|_| SAVE)?;
+    let mut next = desktop.settings.options;
+    match key {
+        Key::StartAtLogin => {
+            desktop.login.as_ref().map_err(|e| *e)?.set(value)?;
+            desktop.startup_error = None;
+        }
+        Key::CloseToTray => {
+            next.close_to_tray = value;
+            desktop.settings.set(next)?;
+        }
+        Key::ShowTrayIcon => {
+            next.show_tray_icon = value;
+            desktop.settings.set(next)?;
+            if value && desktop.tray.is_none() {
+                desktop.tray = tray::Tray::create(&app);
+            } else if !value {
+                desktop.tray = None;
+            }
+        }
+    }
+    let prefs = desktop.preferences();
+    desktop.last_available = prefs.tray_available;
+    drop(desktop);
+    reveal_if_stranded(&app, prefs.tray_available);
+    let _ = app.emit(CHANGED, &prefs);
+    Ok(prefs)
+}
+
+pub fn show(app: &AppHandle) {
+    // A second instance can reach us before setup finishes building "main".
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        if let Some(state) = handle.try_state::<Mutex<Desktop>>()
+            && let Ok(mut desktop) = state.lock()
+            && desktop.window == WindowState::Hidden
+        {
+            desktop.window = WindowState::Open;
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(gtk) = window.gtk_window() {
+            use gtk::prelude::*;
+            // Tao queues show/deiconify but checks visibility synchronously
+            // for focus. Present directly on GTK to avoid dropping activation.
+            gtk.show_all();
+            gtk.deiconify();
+            gtk.present();
+            return;
+        }
+        let _ = window.show();
+        if window.is_minimized().unwrap_or(true) {
+            let _ = window.unminimize();
+        }
+        let _ = window.set_focus();
+    });
+}
+
+fn reveal_if_stranded(app: &AppHandle, available: bool) {
+    if !available
+        && app
+            .get_webview_window("main")
+            .is_some_and(|w| !w.is_visible().unwrap_or(false))
+    {
+        show(app);
+    }
+}
+
+fn quit(app: &AppHandle) {
+    // Ask the normal close listener to flush edits. A failed flush must
+    // restore even a hidden window and clear the pending quit intent.
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(state) = app.try_state::<Mutex<Desktop>>() else {
+        return;
+    };
+    let Ok(mut desktop) = state.lock() else {
+        return;
+    };
+    let previous = std::mem::replace(&mut desktop.window, WindowState::Quitting);
+    drop(desktop);
+    // Hidden means either quiet startup or an already successful flush.
+    // Another close request can be ignored while the first IPC reply is
+    // pending in a hidden webview. Only an open editor needs another flush.
+    let result = match previous {
+        WindowState::Hidden => window.destroy(),
+        WindowState::Open => window.close(),
+        WindowState::Quitting => return,
+    };
+    if result.is_err() {
+        cancel_window_close(app.clone(), state);
+    }
+}
+
+#[tauri::command]
+pub fn cancel_window_close(app: AppHandle, state: State<'_>) {
+    if let Ok(mut desktop) = state.lock() {
+        desktop.window = WindowState::Open;
+    }
+    show(&app);
+}
+
+fn should_hide(options: Options, available: bool, quitting: bool) -> bool {
+    !quitting && options.show_tray_icon && options.close_to_tray && available
+}
+
+#[tauri::command]
+pub fn finish_window_close(window: WebviewWindow, state: State<'_>) -> Result<(), String> {
+    let mut desktop = state.lock().map_err(|_| SAVE)?;
+    let hide = should_hide(
+        desktop.settings.options,
+        desktop.available(),
+        desktop.window == WindowState::Quitting,
+    );
+    if hide {
+        desktop.last_available = true;
+        desktop.window = WindowState::Hidden;
+    }
+    drop(desktop);
+    if hide {
+        window.hide()
+    } else {
+        window.destroy()
+    }
+    .map_err(|e| e.to_string())
+}
+
+// Called after the single-instance lock, before constructing the main window.
+pub fn setup(app: &tauri::App) -> bool {
+    let settings = Settings::load(app.handle()).unwrap_or(Settings {
+        path: None,
+        options: Options {
+            show_tray_icon: false,
+            close_to_tray: false,
+        },
+    });
+    let login = login::Login::new(app);
+    let startup_error = login
+        .as_ref()
+        .ok()
+        .and_then(|entry| entry.initialize().err());
+    #[cfg(windows)]
+    tray::menus(app.handle());
+    let tray = settings
+        .options
+        .show_tray_icon
+        .then(|| tray::Tray::create(app.handle()))
+        .flatten();
+    let available = tray.as_ref().is_some_and(tray::Tray::available);
+    let quiet = available
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--autostart");
+    app.manage(Mutex::new(Desktop {
+        settings,
+        login,
+        startup_error,
+        tray,
+        last_available: available,
+        window: if quiet {
+            WindowState::Hidden
+        } else {
+            WindowState::Open
+        },
+    }));
+    quiet
+}
+
+pub fn watch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let state = handle.state::<Mutex<Desktop>>();
+                    let Ok(mut desktop) = state.lock() else {
+                        return;
+                    };
+                    let available = desktop.available();
+                    if available == desktop.last_available {
+                        return;
+                    }
+                    desktop.last_available = available;
+                    let prefs = desktop.preferences();
+                    drop(desktop);
+                    reveal_if_stranded(&handle, available);
+                    let _ = handle.emit(CHANGED, prefs);
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}

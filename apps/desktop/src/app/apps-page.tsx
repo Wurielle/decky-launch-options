@@ -43,6 +43,7 @@ import { useStore } from "@tanstack/react-store"
 import type { LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
+import { DesktopSwitches, type DesktopPreferences } from "./desktop-preferences"
 import { DeveloperOptions } from "./developer-options"
 import { copyRunnerCommand } from "./desktop-platform"
 import { SearchField } from "./search-field"
@@ -84,12 +85,14 @@ const navButton = {
 } as const
 
 function LibrarySettings({
+  desktop,
   theme,
   usesRunner,
   session,
   showRedists,
   onChange,
 }: {
+  desktop: DesktopPreferences
   theme: ReturnType<typeof useDesktopTheme>
   usesRunner: boolean
   session?: DesktopCore
@@ -110,6 +113,9 @@ function LibrarySettings({
   }
   return (
     <Dialog.Root
+      onOpenChange={({ open }) => {
+        if (open && !desktop.saving) void desktop.load()
+      }}
       scrollBehavior="inside"
       placement="center"
       size="sm"
@@ -210,6 +216,7 @@ function LibrarySettings({
                   value={theme.name}
                   onChange={(value) => save(() => theme.select(value))}
                 />
+                <DesktopSwitches desktop={desktop} />
                 <DeveloperOptions usesRunner={usesRunner} />
               </Stack>
             </Dialog.Body>
@@ -230,7 +237,13 @@ function LibrarySettings({
   )
 }
 
-export function AppsPage({ state }: { state: LibraryState }) {
+export function AppsPage({
+  state,
+  desktop,
+}: {
+  state: LibraryState
+  desktop: DesktopPreferences
+}) {
   const { library, game, manager, locked, libraryError, loading } = state
   const theme = useDesktopTheme()
   const [query, setQuery] = useState("")
@@ -451,6 +464,7 @@ export function AppsPage({ state }: { state: LibraryState }) {
         </Stack>
         <Stack mt="auto">
           <LibrarySettings
+            desktop={desktop}
             key={game?.appId ?? "home"}
             theme={theme}
             usesRunner={!!library?.usesRunner}

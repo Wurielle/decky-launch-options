@@ -1,0 +1,68 @@
+use super::*;
+
+#[test]
+fn closing_requires_a_live_icon_and_quit_always_exits() {
+    for show_tray_icon in [false, true] {
+        for close_to_tray in [false, true] {
+            let options = Options {
+                show_tray_icon,
+                close_to_tray,
+            };
+            assert!(!should_hide(options, true, true));
+            assert!(!should_hide(options, false, false));
+            assert_eq!(
+                should_hide(options, true, false),
+                show_tray_icon && close_to_tray
+            );
+        }
+    }
+}
+
+#[test]
+fn tray_preferences_survive_restart_and_refuse_external_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("desktop-preferences.json");
+    let load = || Settings::read(Some(path.clone()));
+    let mut current = load().unwrap();
+    assert!(current.options.show_tray_icon && current.options.close_to_tray);
+    assert!(!path.exists());
+    let off = Options {
+        show_tray_icon: false,
+        close_to_tray: true,
+    };
+    current.set(off).unwrap();
+    let mut reopened = load().unwrap();
+    assert_eq!(reopened.options, off);
+    reopened.set(Options::default()).unwrap();
+    assert_eq!(current.set(off).unwrap_err(), SAVE);
+    assert_eq!(load().unwrap().options, Options::default());
+    fs::write(&path, "{").unwrap();
+    assert!(matches!(load(), Err(LOAD)));
+    assert!(reopened.set(off).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    fs::write(&path, serde_json::to_string(&off).unwrap()).unwrap();
+    assert_eq!(load().unwrap().options, off);
+}
+
+#[test]
+fn keeps_read_only_preferences_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("desktop-preferences.json");
+    let mut settings = Settings::read(Some(path.clone())).unwrap();
+    settings.set(Options::default()).unwrap();
+    let original = path.metadata().unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    let changed = Options {
+        close_to_tray: false,
+        ..Options::default()
+    };
+    assert_eq!(settings.set(changed), Err(SAVE));
+    assert_eq!(settings.options, Options::default());
+    fs::set_permissions(&path, original).unwrap();
+    assert_eq!(
+        Settings::read(Some(path)).unwrap().options,
+        Options::default()
+    );
+}

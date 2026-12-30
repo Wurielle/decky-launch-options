@@ -32,7 +32,33 @@ function pick(accept = "") {
   })
 }
 
+// These switches model an installed desktop in this tab only. Never forward
+// host settings to the preview server, including when using the live library.
+const desktopKeys = ["showTrayIcon", "closeToTray", "startAtLogin"]
+function desktopPreferences() {
+  const values = Object.fromEntries(
+    desktopKeys.map((name) => [
+      name,
+      sessionStorage.getItem("dlo.browser." + name) !== "false",
+    ]),
+  )
+  return {
+    ...values,
+    trayAvailable: values.showTrayIcon,
+    loginAvailable: true,
+    trayError: null,
+    loginError: null,
+  }
+}
+
 export async function invoke(command, args) {
+  if (command === "get_desktop_preferences") return desktopPreferences()
+  if (command === "set_desktop_preference") {
+    if (!desktopKeys.includes(args?.key) || typeof args.value !== "boolean")
+      throw new Error("Unable to save preferences.")
+    sessionStorage.setItem("dlo.browser." + args.key, String(args.value))
+    return desktopPreferences()
+  }
   if (command === "pick_file") {
     const file = await pick()
     if (!file) return null

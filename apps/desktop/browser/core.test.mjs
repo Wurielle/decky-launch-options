@@ -85,3 +85,42 @@ test("preview file pickers stay local and read only the chosen log tail", async 
     else delete HTMLInputElement.prototype.showPicker
   }
 })
+
+test("tray and login switches simulate an installation per tab without calling the host", async () => {
+  vi.stubGlobal("EventSource", class {})
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  const { invoke } = await import("./core.mjs")
+  const read = () => invoke("get_desktop_preferences")
+  const write = (key, value) => invoke("set_desktop_preference", { key, value })
+  const defaults = {
+    showTrayIcon: true,
+    closeToTray: true,
+    startAtLogin: true,
+    trayAvailable: true,
+    loginAvailable: true,
+    trayError: null,
+    loginError: null,
+  }
+  expect(await read()).toEqual(defaults)
+  expect(await write("showTrayIcon", false)).toEqual({
+    ...defaults,
+    showTrayIcon: false,
+    trayAvailable: false,
+  })
+  expect(await write("showTrayIcon", true)).toEqual(defaults)
+  await write("closeToTray", false)
+  await write("startAtLogin", false)
+  await expect(write("trayAvailable", false)).rejects.toThrow()
+  await expect(write("startAtLogin", "true")).rejects.toThrow()
+  vi.resetModules()
+  const reload = await import("./core.mjs")
+  expect(await reload.invoke("get_desktop_preferences")).toEqual({
+    ...defaults,
+    closeToTray: false,
+    startAtLogin: false,
+  })
+  sessionStorage.clear()
+  expect(await read()).toEqual(defaults)
+  expect(fetch).not.toHaveBeenCalled()
+})

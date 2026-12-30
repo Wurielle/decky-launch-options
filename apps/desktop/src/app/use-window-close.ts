@@ -1,13 +1,16 @@
-import { isTauri } from "@tauri-apps/api/core"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { LibraryState } from "./use-library"
 
-export function useWindowClose(state: LibraryState) {
-  const latest = useRef(state)
+export function useWindowClose(
+  state: LibraryState,
+  flushPreferences: () => Promise<unknown> | undefined,
+) {
+  const latest = useRef({ state, flushPreferences })
   const [error, setError] = useState<string>()
   useLayoutEffect(() => {
-    latest.current = state
+    latest.current = { state, flushPreferences }
   })
   useEffect(() => {
     setError(undefined)
@@ -22,16 +25,25 @@ export function useWindowClose(state: LibraryState) {
         if (disposed) return
         const win = getCurrentWindow()
         const stop = await win.onCloseRequested(async (event) => {
-          if (disposed || (!latest.current.session && !latest.current.catalog))
-            return
+          if (disposed) return
           event.preventDefault()
           if (closing) return
           closing = true
+          setError(undefined)
           try {
-            await latest.current.flush()
-            await win.destroy()
+            await Promise.all([
+              latest.current.state.flush(),
+              latest.current.flushPreferences(),
+            ])
+            await invoke("finish_window_close")
           } catch (reason) {
             setError("Could not finish saving. " + String(reason))
+            try {
+              await invoke("cancel_window_close")
+            } catch (cancelError) {
+              setError(String(cancelError))
+            }
+          } finally {
             closing = false
           }
         })

@@ -79,7 +79,7 @@ fn restore(app: &tauri::App, config: &mut tauri::utils::config::WindowConfig, st
 }
 
 fn capture(window: &WebviewWindow, state: &mut State, can_position: bool) -> tauri::Result<()> {
-    if window.is_minimized()? || window.is_fullscreen()? {
+    if !window.is_visible()? || window.is_minimized()? || window.is_fullscreen()? {
         return Ok(());
     }
     state.maximized = window.is_maximized()?;
@@ -116,7 +116,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     let can_position = {
         use gtk::prelude::*;
-        gtk::gdk::set_program_class(env!("CARGO_PKG_NAME"));
+        gtk::gdk::set_program_class(crate::DESKTOP_ID);
         // Wayland compositors own global placement.
         gtk::gdk::Display::default()
             .is_some_and(|display| display.type_().name() == "GdkX11Display")
@@ -139,6 +139,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         state.placement = None;
     }
     restore(app, &mut config, &state);
+    #[cfg(all(target_os = "linux", dev))]
+    if let Err(error) = crate::dev_launcher::register(crate::DESKTOP_ID) {
+        eprintln!("Cannot register Launch Options development launcher: {error}");
+    }
+    if crate::desktop::setup(app) {
+        config.visible = false;
+    }
     let window = WebviewWindowBuilder::from_config(app, &config)?.build()?;
     #[cfg(target_os = "linux")]
     {
@@ -149,6 +156,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             gtk::Window::set_default_icon(&icon);
         }
     }
+    crate::desktop::watch(app.handle());
     let Some(path) = path else { return Ok(()) };
     let state = Mutex::new(state);
     let main = window.clone();
@@ -162,8 +170,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ) {
             let mut state = state.lock().unwrap();
             let _ = capture(&main, &mut state, can_position);
-            // The editor intercepts CloseRequested to flush drafts, then destroys
-            // the window. Read its final geometry before the handle is gone.
+            // The editor flushes before hiding or destroying this window.
+            // Capture geometry on close, never from a hidden tray window.
             if matches!(event, WindowEvent::CloseRequested { .. }) {
                 let _ = save(&path, &state);
             }

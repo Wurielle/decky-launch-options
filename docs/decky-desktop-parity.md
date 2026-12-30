@@ -88,6 +88,17 @@ eligible choices. Preserve unrelated selections.
   Inline and copy. Preserve Active in the current plugin too. Desktop
   Settings places **Theme** immediately after **Show redistributables**
   and before developer options.
+- **Desktop window and startup.** After **Theme**, offer **Show tray icon**,
+  **Close to tray** and **Start at login**. These are local desktop settings,
+  independent of the library, Steam account and Decky preferences. Default
+  all three on in a supported installation and preserve opt-outs. Keep the
+  close preference when the icon is off or unavailable, but disable its
+  control and quit on close. Start a login session in the tray only with a
+  usable icon, otherwise show the window. **Show Launch Options** restores
+  the window. **Quit** exits even with **Close to tray** on. Flush pending
+  edits before either close or quit and keep the window accessible on
+  failure. Development runs disable login registration. Browser preview
+  simulates these preferences in the current tab without OS changes.
 - **Integration and timing.** Decky may automatically apply on a Steam app
   page or context menu. Desktop applies on eligible edits or explicit
   **Apply**. Opening a desktop page must never write launch options.

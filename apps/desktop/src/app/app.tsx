@@ -3,11 +3,13 @@ import { useEffect } from "react"
 import { StoreProvider } from "./store/provider"
 import { AppsPage } from "./apps-page"
 import { useLibrary } from "./use-library"
+import { useDesktopPreferences } from "./desktop-preferences"
 import { useWindowClose } from "./use-window-close"
 
 export default function App() {
   const state = useLibrary()
-  const closeError = useWindowClose(state)
+  const desktop = useDesktopPreferences()
+  const closeError = useWindowClose(state, desktop.flush)
   const { libraryError } = state
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export default function App() {
       )}
 
       <StoreProvider>
-        <AppsPage state={state} />
+        <AppsPage state={state} desktop={desktop} />
       </StoreProvider>
       {state.toast}
     </Flex>

@@ -747,6 +747,16 @@ pnpm exec nx run desktop:tauri-dev
 
 The native app starts Vite on port 1420.
 
+On Linux, the development app registers a hidden, per-user launcher so GNOME
+can identify its windows as **Launch Options** and display the app icon.
+GNOME can take a few seconds to pick up the icon on the first run. The
+development launcher uses the current executable and checkout’s icon and
+leaves the installed launcher alone. Moving the checkout or changing Cargo’s
+target directory updates the entry on the next run. To clean up after development,
+remove `${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.wurielle.launchoptions.dev.desktop`
+if it is the generated file. The app preserves edited or unrelated entries
+and reports conflicts in the terminal.
+
 #### Preview the desktop editor in a browser
 
 Run `pnpm dev:browser` from the repository root and open the printed `file:///…/open.html`

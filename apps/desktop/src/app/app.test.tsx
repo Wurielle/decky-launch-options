@@ -53,7 +53,17 @@ const library: LibrarySnapshot = {
   ],
 }
 
-function start(snapshot = library, native = false) {
+const installed = {
+  showTrayIcon: true,
+  closeToTray: true,
+  startAtLogin: true,
+  trayAvailable: true,
+  loginAvailable: true,
+  trayError: null,
+  loginError: null,
+}
+
+function start(snapshot: LibrarySnapshot | null = library, native = false) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -67,11 +77,30 @@ function start(snapshot = library, native = false) {
     mockWindows("main")
   }
   mockConvertFileSrc("linux")
+  let preferences = { ...installed }
   const commands = {
     run_app: vi.fn().mockResolvedValue(undefined),
     open_app_folder: vi.fn().mockResolvedValue(undefined),
     "plugin:window|destroy": vi.fn(),
-    get_library: vi.fn().mockResolvedValue(snapshot),
+    finish_window_close: vi.fn(),
+    cancel_window_close: vi.fn(),
+    get_desktop_preferences: vi
+      .fn()
+      .mockImplementation(async () => preferences),
+    set_desktop_preference: vi
+      .fn()
+      .mockImplementation(async ({ key, value }) => {
+        preferences = {
+          ...preferences,
+          [key]: value,
+          trayAvailable:
+            key === "showTrayIcon" ? value : preferences.trayAvailable,
+        }
+        return preferences
+      }),
+    get_library: snapshot
+      ? vi.fn().mockResolvedValue(snapshot)
+      : vi.fn().mockRejectedValue("Unavailable"),
     read_runner: vi.fn(),
     read_store_json: vi.fn(),
     pick_file: vi.fn(),
@@ -499,6 +528,9 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   const sort = settings.getByRole("combobox", { name: "Sort launch options" })
   const redists = settings.getByLabelText("Show redistributables")
   const theme = settings.getByRole("combobox", { name: "Theme" })
+  const tray = await settings.findByLabelText("Show tray icon")
+  const close = settings.getByLabelText("Close to tray")
+  const login = settings.getByLabelText("Start at login")
   const developer = settings.getByRole("button", { name: "Developer options" })
   const controls = Array.from(
     screen
@@ -508,7 +540,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
-  ).toEqual([redists, theme, developer])
+  ).toEqual([redists, theme, tray, close, login, developer])
   expect(settings.getAllByText(/steam/i)).toHaveLength(1)
   expect(
     settings.getByLabelText<HTMLInputElement>(
@@ -531,6 +563,181 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   fireEvent.click(button("Close settings"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(screen.getByText("Runtime")).toBeTruthy()
+})
+
+test("desktop switches autosave independently of the library and preserve close preference while hidden", async () => {
+  const api = start(null, true)
+  await screen.findByText("Try again")
+  expect(api.get_desktop_preferences).not.toHaveBeenCalled()
+  fireEvent.click(button("Settings"))
+  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
+  const login = screen.getByLabelText<HTMLInputElement>("Start at login")
+  expect(screen.queryByText(/simulated in this preview/)).toBeNull()
+  expect([tray.checked, close.checked, login.checked]).toEqual([
+    true,
+    true,
+    true,
+  ])
+  expect(api.set_desktop_preference).not.toHaveBeenCalled()
+  fireEvent.click(tray)
+  await waitFor(() => expect(close.disabled).toBe(true))
+  expect(tray.checked).toBe(false)
+  expect(close.checked).toBe(true)
+  fireEvent.click(tray)
+  await waitFor(() => expect(close.disabled).toBe(false))
+  fireEvent.click(close)
+  await waitFor(() => expect(close.checked).toBe(false))
+  fireEvent.click(login)
+  await waitFor(() => expect(login.checked).toBe(false))
+  expect(api.set_desktop_preference.mock.calls.map(([args]) => args)).toEqual([
+    { key: "showTrayIcon", value: false },
+    { key: "showTrayIcon", value: true },
+    { key: "closeToTray", value: false },
+    { key: "startAtLogin", value: false },
+  ])
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button("Settings"))
+  expect(
+    (await screen.findByLabelText<HTMLInputElement>("Start at login")).checked,
+  ).toBe(false)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+})
+
+test("desktop switches reflect changing host support, ignore stale reads and never enable hidden close", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  let resolve!: (value: typeof installed) => void
+  api.get_desktop_preferences.mockImplementationOnce(
+    () => new Promise((r) => (resolve = r)),
+  )
+  fireEvent.click(button("Settings"))
+  await screen.findByText("Loading...")
+  const unavailable = {
+    ...installed,
+    trayAvailable: false,
+    loginAvailable: false,
+    startAtLogin: false,
+    trayError:
+      "The system tray is unavailable. Closing the window will quit Launch Options.",
+    loginError: "Start at login is available in the installed app.",
+  }
+  const changed = (snapshot: object) =>
+    act(async () => emit("desktop-preferences-changed", snapshot))
+  await changed(unavailable)
+  await act(async () => resolve(installed))
+  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
+  const login = screen.getByLabelText<HTMLInputElement>("Start at login")
+  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+    false,
+    true,
+    true,
+  ])
+  expect(close.checked).toBe(true)
+  expect(tray.getAttribute("aria-describedby")).toBe(
+    screen.getByText(unavailable.trayError).id,
+  )
+  expect(login.getAttribute("aria-describedby")).toBe(
+    screen.getByText(unavailable.loginError).id,
+  )
+  fireEvent.click(screen.getByText("Close to tray"))
+  fireEvent.click(screen.getByText("Start at login"))
+  expect(api.set_desktop_preference).not.toHaveBeenCalled()
+  await changed(installed)
+  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+    false,
+    false,
+    false,
+  ])
+  expect(screen.queryByText(unavailable.trayError)).toBeNull()
+})
+
+test("desktop switches retry a failed read and recover a rejected save in place", async () => {
+  const api = start()
+  await screen.findByText("Skylight")
+  api.get_desktop_preferences.mockRejectedValueOnce(
+    "Unable to load preferences.",
+  )
+  fireEvent.click(button("Settings"))
+  await screen.findByText("Unable to load preferences.")
+  expectBannerAction("Reload")
+  fireEvent.click(button("Reload"))
+  const login = await screen.findByLabelText<HTMLInputElement>("Start at login")
+  expect(document.activeElement).toBe(screen.getByLabelText("Show tray icon"))
+  expect(
+    screen.getByText("Tray and login settings are simulated in this preview."),
+  ).toBeTruthy()
+  api.set_desktop_preference.mockRejectedValueOnce(
+    "Could not update the startup entry.",
+  )
+  login.focus()
+  fireEvent.click(login)
+  const alert = await screen.findByRole("alert")
+  expect(alert.textContent).toBe("Could not update the startup entry.")
+  expect(login.getAttribute("aria-describedby")).toBe(alert.id)
+  expect(document.activeElement).toBe(login)
+  expect(login.checked).toBe(true)
+  expect(api.get_desktop_preferences).toHaveBeenCalledTimes(3)
+  fireEvent.click(login)
+  await waitFor(() => expect(login.checked).toBe(false))
+  expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("native close waits for desktop preferences even after dismissing Settings and cancels Quit on failure", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Settings"))
+  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  let reject!: (reason: string) => void
+  api.set_desktop_preference.mockImplementationOnce(
+    () => new Promise((_, r) => (reject = r)),
+  )
+  tray.focus()
+  fireEvent.click(tray)
+  await waitFor(() => expect(tray.getAttribute("aria-disabled")).toBe("true"))
+  expect(document.activeElement).toBe(tray)
+  fireEvent.click(tray)
+  expect(api.set_desktop_preference).toHaveBeenCalledTimes(1)
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await requestClose()
+  await requestClose()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  await act(async () => reject("Unable to save preferences."))
+  expect(api.cancel_window_close).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Unable to save preferences.",
+  )
+  await requestClose()
+  expect(api.finish_window_close).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
+})
+
+test("native close honors repeated tray requests without any library", async () => {
+  const api = start(null, true)
+  await screen.findByText("Try again")
+  await requestClose()
+  await requestClose()
+  expect(api.finish_window_close).toHaveBeenCalledTimes(2)
+  expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
+})
+
+test("native close cancels Quit and keeps the editor on failed save", async () => {
+  const api = start(library, true)
+  await openEditor()
+  api.save_launch_options.mockRejectedValueOnce("Permission denied")
+  change("-keep")
+  await waitForOptions("-keep")
+  await requestClose()
+  await waitFor(() => expect(api.cancel_window_close).toHaveBeenCalledTimes(1))
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
+  expect(screen.getByText(/Could not finish saving/)).toBeTruthy()
+  expect(editor()).toBeTruthy()
 })
 
 function expectBannerAction(name: string) {
@@ -997,17 +1204,16 @@ test("focus leaves the open editor and its draft alone", async () => {
   expect(screen.queryByRole("alertdialog")).toBeNull()
 })
 
-test("native clean close destroys the window once and unmount removes the listener", async () => {
+test("native clean close delegates once to the host and unmount removes the listener", async () => {
   const api = start(library, true)
   await openEditor()
   await requestClose()
   expect(screen.queryByRole("alertdialog")).toBeNull()
-  expect(api["plugin:window|destroy"]).toHaveBeenCalledExactlyOnceWith({
-    label: "main",
-  })
+  expect(api.finish_window_close).toHaveBeenCalledTimes(1)
+  expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
   cleanup()
   await requestClose()
-  expect(api["plugin:window|destroy"]).toHaveBeenCalledTimes(1)
+  expect(api.finish_window_close).toHaveBeenCalledTimes(1)
 })
 
 test("reports scan failures, retries and handles an empty library", async () => {
@@ -1685,11 +1891,9 @@ test("native close waits for the last edit to reach Steam", async () => {
   await waitForOptions("-last")
   await requestClose()
   await waitFor(() => expect(api.save_launch_options).toHaveBeenCalled())
-  expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
   await act(async () => finish())
-  await waitFor(() =>
-    expect(api["plugin:window|destroy"]).toHaveBeenCalledTimes(1),
-  )
+  await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledTimes(1))
 })
 
 test("allows retry after a failed Steam read", async () => {
@@ -2678,7 +2882,7 @@ test.each([false, true])(
     if (confirming) fireEvent.click(button("Save"))
     await requestClose()
     await waitFor(() =>
-      expect(commands["plugin:window|destroy"]).toHaveBeenCalledTimes(1),
+      expect(commands.finish_window_close).toHaveBeenCalledTimes(1),
     )
     expect(savedGroups()).toEqual(["Graphics", "local", "local"])
   },
