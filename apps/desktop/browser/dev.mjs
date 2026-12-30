@@ -7,6 +7,7 @@ import { extname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import react from "@vitejs/plugin-react"
 import { build } from "vite"
+import { grantArtwork } from "./artwork.mjs"
 import { preview } from "./overlay.mjs"
 import { seed } from "./fixture.mjs"
 
@@ -50,7 +51,7 @@ const backend = spawn(
   },
 )
 
-// One length-prefixed response per line sent, including for errors and raw JPEGs.
+// One length-prefixed response per line sent, including for errors and raw images.
 async function* frames() {
   let pending = Buffer.alloc(0)
   for await (const chunk of backend.stdout) {
@@ -75,7 +76,7 @@ async function native(request) {
 }
 const invoke = fixtures ? native : preview(native)
 let pending = Promise.resolve()
-let covers = new Map()
+let artwork = new Map()
 async function dispatch(request) {
   try {
     if (request.command === "artwork")
@@ -83,15 +84,7 @@ async function dispatch(request) {
     const result = await invoke(request)
     if (!fixtures && request.command === "get_library") {
       // Only the authenticated library response grants per-image URLs.
-      const existing = new Map([...covers].map(([url, id]) => [id, url]))
-      covers = new Map(
-        result.games.map((game) => {
-          game.cover =
-            existing.get(game.appId) ??
-            "/cover/" + randomBytes(24).toString("hex")
-          return [game.cover, game.appId]
-        }),
-      )
+      artwork = grantArtwork(result.games, artwork)
     }
     return { Ok: result }
   } catch (error) {
@@ -128,18 +121,18 @@ const server = createServer(async (req, res) => {
     return fail(403)
 
   if (req.method === "GET") {
-    if (covers.has(req.url)) {
+    const asset = artwork.get(req.url)
+    if (asset) {
       if (
         req.headers["sec-fetch-site"] !== "same-origin" ||
         req.headers["sec-fetch-dest"] !== "image"
       )
         return fail(403)
       try {
-        const image = await native({
-          command: "artwork",
-          appId: covers.get(req.url),
-        })
-        res.writeHead(200, { "Content-Type": "image/jpeg" }).end(image)
+        const image = await native({ command: "artwork", ...asset })
+        if (!image.length) return fail(404)
+        const type = asset.logo ? "image/png" : "image/jpeg"
+        res.writeHead(200, { "Content-Type": type }).end(image)
       } catch {
         fail(503)
       }

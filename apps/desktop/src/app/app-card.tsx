@@ -10,7 +10,12 @@ import {
 import { AppWindow, Play, SlidersHorizontal } from "lucide-react"
 import { useState } from "react"
 import { SiSteam } from "react-icons/si"
-import { appSourceLabel, artworkUrl, type InstalledGame } from "./steam"
+import {
+  appSourceLabel,
+  artworkUrl,
+  logoUrl,
+  type InstalledGame,
+} from "./steam"
 import { DesktopTooltip } from "./desktop-tooltip"
 
 export function lastPlayedLabel(timestamp: number, now: number) {
@@ -35,6 +40,11 @@ const gridArtworkHeight = {
   xl: `calc(100cqi * 176 / 230 - ${gridFooterHeight})`,
 }
 
+// Reserve 56px on both sides for the 42px badge, its 8px inset and a gap.
+const gridLogoMaxWidth = "calc(100% - 112px)"
+
+type ImageState = "loading" | "ready" | "missing"
+
 type CardProps = {
   app: InstalledGame
   count: number
@@ -56,7 +66,8 @@ export function AppCard({
   onEdit,
   onRun,
 }: CardProps) {
-  const [image, setImage] = useState<"loading" | "ready" | "missing">("loading")
+  const [image, setImage] = useState<ImageState>("loading")
+  const [logo, setLogo] = useState<ImageState>("loading")
   const src = image === "missing" ? undefined : artworkUrl(app.appId)
   const [overCount, setOverCount] = useState(false)
   const configured = count > 0
@@ -80,6 +91,7 @@ export function AppCard({
       _hover={{ boxShadow: "0 0 0 1px var(--dlo-accent)" }}
     >
       <Flex
+        position="relative"
         align="center"
         justify="center"
         flexShrink="0"
@@ -97,6 +109,7 @@ export function AppCard({
             w="full"
             h="full"
             objectFit="cover"
+            opacity={image === "ready" ? 1 : 0}
             loading="lazy"
             decoding="async"
             onLoad={() => setImage("ready")}
@@ -104,6 +117,25 @@ export function AppCard({
           />
         ) : (
           <AppWindow size={list ? 22 : 36} color="var(--dlo-muted)" />
+        )}
+        {image === "ready" && !app.shortcutId && logo !== "missing" && (
+          <Image
+            src={logoUrl(app.appId)}
+            alt=""
+            position="absolute"
+            inset="0"
+            m="auto"
+            w={list ? "75%" : "60%"}
+            maxW={list ? undefined : gridLogoMaxWidth}
+            h="60%"
+            objectFit="contain"
+            pointerEvents="none"
+            opacity={logo === "ready" ? 1 : 0}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setLogo("ready")}
+            onError={() => setLogo("missing")}
+          />
         )}
       </Flex>
       <Flex

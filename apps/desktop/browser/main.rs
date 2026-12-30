@@ -85,6 +85,8 @@ enum Request {
     },
     Artwork {
         app_id: u32,
+        #[serde(default)]
+        logo: bool,
     },
     GetLiveLaunchOptions {
         app_id: u32,
@@ -214,7 +216,7 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
     })
 }
 
-// Framing lets us return the desktop artwork response as raw JPEG bytes.
+// Framing lets us return the desktop artwork response as raw JPEG or PNG bytes.
 fn main() -> io::Result<()> {
     let cache = artwork::Cache::default();
     let mut out = io::stdout().lock();
@@ -225,7 +227,10 @@ fn main() -> io::Result<()> {
             Ok(Request::ReadStoreJson { url }) => {
                 serde_json::to_vec(&tauri::async_runtime::block_on(store::read(&url)))?
             }
-            Ok(Request::Artwork { app_id }) => cache.response(&format!("/{app_id}")).into_body(),
+            Ok(Request::Artwork { app_id, logo }) => {
+                let prefix = if logo { "logo-" } else { "" };
+                cache.response(&format!("/{prefix}{app_id}")).into_body()
+            }
             other => serde_json::to_vec(&other.and_then(|req| dispatch(&cache, req)))?,
         };
         out.write_all(&(reply.len() as u32).to_be_bytes())?;

@@ -1,10 +1,37 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest"
+import { grantArtwork } from "./artwork.mjs"
 
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.resetModules()
   document.body.replaceChildren()
+})
+
+test("artwork grants are private per image and expire on removal", async () => {
+  vi.stubGlobal("EventSource", class {})
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  const { invoke, convertFileSrc } = await import("./core.mjs")
+  const game = { appId: 1799840 }
+  const grants = grantArtwork([game], new Map())
+  expect(game.cover).toMatch(/^\/cover\/[a-f0-9]{48}$/)
+  expect(game.logo).toMatch(/^\/logo\/[a-f0-9]{48}$/)
+  expect(grants.get(game.cover)).toEqual({ appId: game.appId, logo: false })
+  expect(grants.get(game.logo)).toEqual({ appId: game.appId, logo: true })
+  expect(grants.has("/logo-1799840")).toBe(false)
+  const refreshed = { appId: game.appId }
+  const next = grantArtwork([refreshed], grants)
+  expect(refreshed).toEqual(game)
+  fetch.mockResolvedValueOnce(Response.json({ Ok: { games: [game] } }))
+  await invoke("get_library")
+  expect(convertFileSrc("1799840", "artwork")).toBe(game.cover)
+  expect(convertFileSrc("logo-1799840", "artwork")).toBe(game.logo)
+  expect(convertFileSrc("logo-../1799840", "artwork")).toBe("data:,")
+  expect(grantArtwork([], next).size).toBe(0)
+  fetch.mockResolvedValueOnce(Response.json({ Ok: { games: [] } }))
+  await invoke("get_library")
+  expect(convertFileSrc("logo-1799840", "artwork")).toBe("data:,")
 })
 
 test.each([false, true])(

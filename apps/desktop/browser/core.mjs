@@ -13,8 +13,8 @@ if (banner && !banner.hasAttribute("data-fixtures"))
   banner.textContent = "Browser preview · Edits stay in memory only"
 
 export const isTauri = () => false
-let covers = new Map()
-export const convertFileSrc = (id) => covers.get(id) ?? "data:,"
+let artwork = new Map()
+export const convertFileSrc = (id) => artwork.get(id) ?? "data:,"
 
 // Keep file choices inside this tab. The browser does not disclose a full
 // executable path and the preview never runs it. Only the name is modeled.
@@ -111,7 +111,11 @@ export async function invoke(command, args) {
   if (command === "get_library") {
     const { games } = result.Ok
     windows = !result.Ok.usesRunner
-    covers = new Map(games.map((game) => [String(game.appId), game.cover]))
+    artwork = new Map()
+    for (const game of games) {
+      artwork.set(String(game.appId), game.cover)
+      artwork.set("logo-" + game.appId, game.logo)
+    }
   }
   return result.Ok
 }

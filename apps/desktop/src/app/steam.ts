@@ -45,6 +45,9 @@ export async function getLibrary() {
 export const artworkUrl = (appId: number) =>
   convertFileSrc(String(appId), "artwork")
 
+export const logoUrl = (appId: number) =>
+  convertFileSrc(`logo-${appId}`, "artwork")
+
 function target({ appId, shortcutId }: InstalledGame, activeUser: number) {
   return shortcutId ? { appId, activeUser, shortcutId } : { appId }
 }

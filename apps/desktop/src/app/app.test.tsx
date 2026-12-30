@@ -250,6 +250,62 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
+test("centers a decorative Steam logo over the loaded hero in both library views", async () => {
+  const api = start({ ...library, games: [game] })
+  const card = await screen.findByRole("article")
+  const hero = card.querySelector("img")!
+  const artwork = hero.parentElement!
+  expect(hero.src).toBe("artwork://localhost/100")
+  expect(getComputedStyle(hero).opacity).toBe("0")
+  expect(artwork.querySelectorAll("img")).toHaveLength(1)
+  fireEvent.load(hero)
+  expect(getComputedStyle(hero).opacity).toBe("1")
+  expect(getComputedStyle(hero).objectFit).toBe("cover")
+  const logo = artwork.querySelectorAll("img")[1]
+  expect(logo.src).toBe("artwork://localhost/logo-100")
+  expect(logo.alt).toBe("")
+  expect(getComputedStyle(logo).opacity).toBe("0")
+  fireEvent.load(logo)
+  for (const view of ["Grid view", "List view"]) {
+    fireEvent.click(button(view))
+    expect(artwork.contains(logo)).toBe(true)
+    expect(getComputedStyle(artwork).position).toBe("relative")
+    const style = getComputedStyle(logo)
+    expect(style.position).toBe("absolute")
+    expect(style.inset).toBe("0")
+    expect(style.margin).toBe("auto")
+    expect(style.height).toBe("60%")
+    expect(style.width).toBe(view === "Grid view" ? "60%" : "75%")
+    if (view === "Grid view") expect(style.maxWidth).toBe("calc(100% - 112px)")
+    expect(style.objectFit).toBe("contain")
+    expect(style.pointerEvents).toBe("none")
+    expect(style.opacity).toBe("1")
+    expect(within(card).queryByRole("img")).toBeNull()
+    expect(button("Edit launch options for Skylight").textContent).toBe("1")
+    expect(button("Run Skylight").disabled).toBe(false)
+  }
+  await openEditor()
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("keeps the hero on logo failure and the fallback on hero failure", async () => {
+  start()
+  const [first, second] = await screen.findAllByRole("article")
+  const hero = first.querySelector("img")!
+  fireEvent.load(hero)
+  fireEvent.error(first.querySelectorAll("img")[1])
+  const missing = second.querySelector("img")!
+  const fallback = missing.parentElement!
+  fireEvent.error(missing)
+  for (const view of ["Grid view", "List view"]) {
+    fireEvent.click(button(view))
+    expect(Array.from(first.querySelectorAll("img"))).toEqual([hero])
+    expect(getComputedStyle(hero).opacity).toBe("1")
+    expect(second.querySelector("img")).toBeNull()
+    expect(fallback.querySelector("svg")).toBeTruthy()
+  }
+})
+
 test("offers only Last played and Name in the library grid and Steam list", async () => {
   start()
   await screen.findByText("Skylight")
@@ -3758,8 +3814,11 @@ test("distinguishes dated Steam apps from unplayed shortcuts in the native libra
   )
   const date = new Date(game.lastPlayed * 1000).toLocaleDateString()
   await screen.findByText(name)
+  const card = button(`Edit launch options for ${name}`).closest("article")!
+  fireEvent.load(card.querySelector("img")!)
   for (const view of ["Grid view", "List view"]) {
     fireEvent.click(button(view))
+    expect(card.querySelectorAll("img")).toHaveLength(1)
     expect(screen.getByText(`Steam · ${date}`)).toBeTruthy()
     const metadata = screen.getByText("Shortcut · Never played")
     expect(metadata.parentElement!.querySelector("svg")).toBeNull()
