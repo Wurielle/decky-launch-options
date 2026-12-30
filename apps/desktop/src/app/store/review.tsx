@@ -146,16 +146,16 @@ function RecipeReview({
       <Stack gap="6">
         {!!api.launchOptions.length && (
           <Stack gap="4">
-            <Stack gap="1">
+            <HStack wrap="wrap" gap="2" rowGap="1">
               <Text textStyle="md" fontWeight="semibold">
                 Launch options
               </Text>
               {api.hasGlobalOptions && (
-                <HStack fontSize="sm">
+                <HStack ms="auto" fontSize="sm">
                   <Globe size={16} /> Enabled globally
                 </HStack>
               )}
-            </Stack>
+            </HStack>
             <Stack as="ul" gap="4" aria-label="Launch options to add">
               {api.launchOptions.map((option, i) => (
                 <Stack as="li" key={i} gap="2" overflowWrap="anywhere">

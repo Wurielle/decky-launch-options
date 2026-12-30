@@ -3306,6 +3306,13 @@ test("recipe store review spaces global, empty and populated entries consistentl
   fireEvent.click(await screen.findByText("Renderer pack"))
   const review = await recipeReview()
   const legend = review.getByText("Enabled globally")
+  const heading = review.getByText("Launch options")
+  expect(heading.nextElementSibling).toBe(legend)
+  const row = getComputedStyle(heading.parentElement!)
+  expect(row.flexDirection).toBe("row")
+  expect(row.flexWrap).toBe("wrap")
+  expect(row.alignItems).toBe("center")
+  expect(getComputedStyle(legend).marginInlineStart).toBe("auto")
   const options = review.getByRole("list", { name: "Launch options to add" })
   expect(options.previousElementSibling?.contains(legend)).toBe(true)
   const empty = review.getByText("(Empty)").closest("li")!
