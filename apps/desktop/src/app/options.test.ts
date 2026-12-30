@@ -68,6 +68,61 @@ test("keeps untouched original commands byte-for-byte", () => {
   expect(steamCommand(settings, "1")).toBe(originalLaunchOptions)
 })
 
+test.each([
+  ['%command%  "%command%"\t%command%', ""],
+  ['%command% -before "%command%" -after %command%', "-before -after"],
+  [
+    String.raw`-data "C:\Game Data\資料" %command% "" "A \"B\"" "%command%" -- "two  words"`,
+    String.raw`-data "C:\Game Data\資料" "" "A \"B\"" -- "two  words"`,
+  ],
+  [
+    'prefix%command% %command% "a %command% b" --x="%command%" %command%.txt',
+    'prefix%command% "a %command% b" --x="%command%" %command%.txt',
+  ],
+  ['  "a %command% b"  -old  ', '  "a %command% b"  -old  '],
+])(
+  "only Windows shortcut compositions strip standalone markers in %j",
+  (originalLaunchOptions, expected) => {
+    const shortcut = "3123456789"
+    const data = normalizeSettings({
+      profiles: {
+        [shortcut]: profileFactory({ originalLaunchOptions }),
+        7: profileFactory({ originalLaunchOptions }),
+      },
+    })
+    expect(steamCommand(data, shortcut, true)).toBe(expected)
+    expect(steamCommand(data, shortcut)).toBe(originalLaunchOptions)
+    expect(steamCommand(data, "7", true)).toBe(originalLaunchOptions)
+    expect(data.profiles[shortcut].originalLaunchOptions).toBe(
+      originalLaunchOptions,
+    )
+  },
+)
+
+test("strips generated shortcut markers after ordering wrappers, overrides and arguments", () => {
+  const id = "3123456789"
+  const data = normalizeSettings({
+    profiles: {
+      [id]: profileFactory({
+        originalLaunchOptions: '%command% -old -- "%command%" tail',
+      }),
+    },
+    launchOptions: [
+      launchOptionFactory({
+        enableGlobally: true,
+        on: 'wrapper %command% -new "%command%"',
+      }),
+    ],
+  })
+  expect(steamCommand(data, id, true)).toBe("wrapper -old -new -- tail")
+  data.profiles[id].overrideCommandEnabled = true
+  data.profiles[id].overrideCommand =
+    '"C:\\Games Beta\\日本語.exe" %command% -override'
+  expect(steamCommand(data, id, true)).toBe(
+    'wrapper "C:\\Games Beta\\日本語.exe" -override -old -new -- tail',
+  )
+})
+
 test("uses active options, priorities, variable merge rules and dropdown selection", () => {
   const settings = normalizeSettings({
     profiles: {

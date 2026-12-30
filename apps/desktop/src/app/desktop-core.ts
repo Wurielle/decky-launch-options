@@ -30,7 +30,7 @@ import {
   getDebugLog,
   pickFile,
 } from "./desktop-platform"
-import { steamCommand } from "./options"
+import { matchesWindowsDirectCommand, steamCommand } from "./options"
 import { saveOptions, type InstalledGame } from "./steam"
 
 export const autoManageLabel = "Auto-manage launch options"
@@ -79,7 +79,9 @@ function retainedProfile(
   const profile = settings.profiles[id]
   return profile &&
     (localStorage.getItem(appliedKey) === current ||
-      steamCommand(settings, id) === current)
+      steamCommand(settings, id) === current ||
+      (Number(id) >= 0x80000000 &&
+        matchesWindowsDirectCommand(settings, id, current)))
     ? profile
     : undefined
 }
@@ -214,10 +216,11 @@ export async function openCore(
   // Direct writes have no launcher to distinguish Revert from a previously
   // composed command. Only the former may become Original on another Apply.
   const restoredKey = appliedKey + ".restored"
-  function recordWrite(value: string) {
+  function recordWrite(value: string, applied: boolean) {
     if (!launcher) localStorage.setItem(appliedKey, value)
     else localStorage.removeItem(appliedKey)
     if (
+      !(windowsShortcut && applied) &&
       !automatic(data) &&
       value &&
       value === data.profiles[id]?.originalLaunchOptions
@@ -240,10 +243,12 @@ export async function openCore(
   let current = command
   const shared = runner && runnerLibrary(runner, account)
   const windows = !!runner?.windowsCommand
-  // Windows shortcuts share the account file and history, but Steam's
-  // placeholder expansion for these targets has not been verified.
+  // Windows shortcuts share the account file and history but write direct
+  // arguments. The Windows browser simulation has no runner snapshot.
   const launcher = windows && shortcutId ? undefined : shared
-  const compose = (settings: Settings) => steamCommand(settings, id, windows)
+  const windowsShortcut = !!shortcutId && !launcher
+  const compose = (settings: Settings) =>
+    steamCommand(settings, id, windows || windowsShortcut)
   let data = shared
     ? { ...shared.settings, profiles: { ...shared.settings.profiles } }
     : stored(account)
@@ -266,6 +271,12 @@ export async function openCore(
   const snapshot = (): StoreAppSnapshot => {
     const status = shared?.status(current) ?? "unmanaged"
     const exact = launcher ? launcher.exact(current) : current === compose(data)
+    // Removing only placeholders can leave a confirmed Apply identical to
+    // Original. A later Revert must still allow another explicit Apply.
+    const applied =
+      windowsShortcut &&
+      localStorage.getItem(appliedKey) === current &&
+      localStorage.getItem(restoredKey) !== current
     return {
       appId: id,
       profileKey: id,
@@ -275,14 +286,15 @@ export async function openCore(
         ? status
         : status !== "unmanaged"
           ? "unknown"
-          : current === data.profiles[id]?.originalLaunchOptions || !exact
+          : !exact ||
+              (!applied && current === data.profiles[id]?.originalLaunchOptions)
             ? "unmanaged"
             : "managed",
       isExactManagedCommand: exact,
       isAuthoritative: writable,
     }
   }
-  const store: StoreAdapter = {
+  const store = {
     id: "steam",
     label: "App library",
     autoManageScopes: scopes,
@@ -305,7 +317,7 @@ export async function openCore(
       listener(snapshot())
       return () => listeners.delete(listener)
     },
-    async writeAppCommand(app, value) {
+    async writeAppCommand(app, value, applied = false) {
       if (!writable || app !== id)
         throw new Error("Launch options are read-only.")
       await serialize(async () => {
@@ -319,8 +331,11 @@ export async function openCore(
           throw new Error(
             "Original launch options cannot invoke the DLO runner.",
           )
-        if (!shared && current === value) {
-          recordWrite(current)
+        // The settings save already verified an unchanged shortcut field.
+        if ((!shared || (windowsShortcut && applied)) && current === value) {
+          recordWrite(current, applied)
+          if (windowsShortcut)
+            for (const listener of listeners) listener(snapshot())
           return
         }
         const result =
@@ -340,11 +355,11 @@ export async function openCore(
           )
         current = value
         events.updated(value)
-        if (!launcher || windows) recordWrite(value)
+        if (!launcher || windows) recordWrite(value, applied)
         for (const listener of listeners) listener(snapshot())
       })
     },
-  }
+  } satisfies StoreAdapter
   // Core settings and Steam have separate queues. Serialize native requests
   // so an edit during a verified apply sees its newly confirmed Steam value.
   let writes = Promise.resolve()
@@ -524,7 +539,7 @@ export async function openCore(
           wasDisabled = false
           if (shared && !prepared) await serialize(() => saveShared(data))
           if (disposed || job !== revision || !automatic(data)) return
-          if (!launcher) await store.writeAppCommand(id, compose(data))
+          if (!launcher) await store.writeAppCommand(id, compose(data), true)
           else if (launcher.status(current) === "unmanaged")
             await store.writeAppCommand(id, launcher.command)
         } else {
@@ -614,7 +629,7 @@ export async function openCore(
       else localStorage.setItem(key, JSON.stringify(data))
       verifyApply()
       const value = launcher?.command ?? compose(data)
-      await store.writeAppCommand(id, value)
+      await store.writeAppCommand(id, value, true)
       failure = undefined
       events.synced()
       return {
@@ -630,6 +645,7 @@ export async function openCore(
     ...core,
     sync: { ...core.sync, applyManagedCommand },
     appId: id,
+    windowsShortcut,
     editOriginal: shared ? editOriginal : undefined,
     get rejectedOriginal() {
       return rejectedOriginal?.value
@@ -640,11 +656,29 @@ export async function openCore(
       if (rejectedOriginal) editOriginal(rejectedOriginal.value)
     },
     // Preview the live draft without changing the authoritative Steam snapshot.
-    previewCommand: () =>
-      automatic(core.settings.store.state) ||
-      (launcher && launcher.status(current) === "managed")
-        ? compose(core.settings.store.state)
-        : current,
+    previewCommand() {
+      const draft = core.settings.store.state
+      if (windowsShortcut) {
+        // After Revert, Apply will recapture the restored field. Include
+        // those arguments in the preview without persisting a draft.
+        const profile = draft.profiles[id]
+        if (!profile?.originalLaunchOptions && needsOriginal())
+          return compose({
+            ...draft,
+            profiles: {
+              ...draft.profiles,
+              [id]: profileFactory({
+                ...profile,
+                originalLaunchOptions: current,
+              }),
+            },
+          })
+        return compose(draft)
+      }
+      return automatic(draft) || launcher?.status(current) === "managed"
+        ? compose(draft)
+        : current
+    },
     onNotify: events.notify,
     async flush() {
       // A newer change can arrive while a native write is being verified.

@@ -138,8 +138,9 @@ Desktop browser previews keep store data in the current tab across reloads.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
 - **Desktop tools.** Keep Active, group search, cross-group launch option
   search and the composed **Current launch command** preview with Pretty,
-  Inline and copy. For an empty or whitespace-only preview, **Pretty** shows
-  one **Default** row with `%command%`. **Inline** displays `%command%` and
+  Inline and copy. For an empty or whitespace-only preview, follow the
+  Windows shortcut exception below where applicable. Otherwise **Pretty**
+  shows one **Default** row with `%command%`. **Inline** displays `%command%` and
   **Copy to clipboard** copies that value. This fallback affects presentation
   only. Leave the raw command, Original and Steam field unchanged. Report
   **Copied to clipboard** on success. On failure select the text and show
@@ -172,9 +173,17 @@ Desktop browser previews keep store data in the current tab across reloads.
   Keep the app open on failure and let the user retry. A packaged launcher
   setup warning on Linux or Windows x64 leaves the library and Settings accessible.
 - **Windows shortcuts.** On native Windows x64, only non-Steam shortcuts
-  keep direct writes of the composed command. Steam's expansion of
-  `%command%` for these shortcuts is unverified. Keep the same account
-  settings, backups and recovery as for [Windows games](#windows-x64).
+  keep direct writes of the composed command. In the
+  [Windows recorder test](windows-shortcut-validation.md#windows-shortcut-launches-through-steam),
+  Steam consumed a leading `%command%` and appended the executable path
+  as an extra argument. Other positions and live editing remain unverified.
+  Remove every standalone `%command%` or `"%command%"` from the composed
+  preview, **Apply** and automatic writes, including in browser simulation.
+  Preserve embedded text, explicit executable overrides and the exact
+  Original for backups and **Revert**. When no arguments remain, **Pretty**
+  shows only **Default**, **Inline** is empty and **Copy to clipboard** is
+  disabled. Keep the same account settings, backups and recovery as for
+  [Windows games](#windows-x64).
 - **Integration and timing.** Decky may automatically apply on a Steam app
   page or context menu. Desktop applies on eligible edits or explicit
   **Apply**. Opening a desktop page must never write launch options.
@@ -280,4 +289,4 @@ Use isolated fixtures to check success, cancellation, disabled states and
 recovery. Report unverified behavior separately. In particular, keep
 **Paste from clipboard** in scope even when a host denies clipboard access.
 Distinguish [isolated Windows checks](windows-shortcut-validation.md)
-from live client and controller tests.
+from launches through Steam, live editing and controller tests.

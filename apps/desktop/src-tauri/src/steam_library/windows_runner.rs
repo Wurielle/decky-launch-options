@@ -447,6 +447,11 @@ fn shortcuts_keep_direct_commands_and_use_the_same_account_library() {
         shortcut_id: Some(token.clone()),
         expected_value: "-old".into(),
         originals: vec!["-old".into()],
+        settings: json!({
+            "profiles": {ID.to_string(): {"originalLaunchOptions": "-old"}},
+            "launchOptions": []
+        })
+        .to_string(),
         ..edit()
     };
     assert!(steam.save_runner_settings(&library, &change).is_err());
@@ -463,15 +468,102 @@ fn shortcuts_keep_direct_commands_and_use_the_same_account_library() {
     steam.save_runner_settings(&library, &change).unwrap();
     assert_eq!(fs::read(&file).unwrap(), original);
     assert!(!dir.path().join(".dlo/run.cmd").exists());
-    assert_eq!(library.history(42, ID, History::List).unwrap().len(), 1);
+    let rows = serde_json::to_value(library.history(42, ID, History::List).unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["command"], "-old");
+    assert!(rows[0]["id"].as_str().unwrap().ends_with(".txt"));
+    assert!(library.history(43, ID, History::List).unwrap().is_empty());
+    assert_eq!(snapshot(&library, 43)["settings"], Value::Null);
     let command = "-old -new";
     assert!(library.before_apply(42, None, command, true).is_err());
-    let _guard = library
-        .before_apply(42, Some(SETTINGS), command, true)
-        .unwrap();
+    let state = snapshot(&library, 42);
+    assert_eq!(state["settings"], change.settings);
+    let settings = state["settings"].as_str();
+    let launcher = state["windowsCommand"].as_str().unwrap();
+    assert!(library.before_apply(42, settings, launcher, true).is_err());
+    let _guard = library.before_apply(42, settings, command, true).unwrap();
     steam
         .save_target(ID, 42, command, "-old", Some(&token))
         .unwrap();
     assert_eq!(steam.target_options(ID, 42, Some(&token)).unwrap(), command);
-    assert_eq!(snapshot(&library, 42)["settings"], SETTINGS);
+    assert_eq!(snapshot(&library, 42)["settings"], change.settings);
+}
+
+#[test]
+fn shortcut_read_only_attribute_blocks_offline_edits_until_refresh() {
+    let (_dir, steam) = fixture();
+    let (file, token) = seed_shortcuts(&steam);
+    let original = fs::metadata(&file).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&file, readonly).unwrap();
+    let snapshot = steam.snapshot().unwrap();
+    let save = steam.save_target(ID, 42, "blocked", "-old", Some(&token));
+    fs::set_permissions(&file, original).unwrap();
+    let game = snapshot.games.iter().find(|g| g.app_id == ID).unwrap();
+    assert!(game.read_only_reason.is_some());
+    assert!(save.is_err());
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        binary_shortcuts(&steam.root, Some("-old"))
+    );
+    assert!(!file.with_extension("vdf.bak").exists());
+    let refreshed = steam.snapshot().unwrap();
+    let game = refreshed.games.iter().find(|g| g.app_id == ID).unwrap();
+    assert!(game.read_only_reason.is_none());
+    steam
+        .save_target(ID, 42, "", "-old", game.shortcut_id.as_deref())
+        .unwrap();
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        binary_shortcuts(&steam.root, Some(""))
+    );
+}
+
+#[test]
+fn shortcut_reopens_literal_placeholder_and_quoted_arguments_offline() {
+    let (_dir, steam) = fixture();
+    let (file, token) = seed_shortcuts(&steam);
+    // A pending live edit must fail after the client exits, even if the
+    // identity and previous command still match the offline file.
+    let live = format!("live:123:{token}");
+    assert_eq!(
+        steam
+            .save_target(ID, 42, "lost", "-old", Some(&live))
+            .unwrap_err(),
+        shortcuts::LIVE
+    );
+    assert!(!file.with_extension("vdf.bak").exists());
+    let command = r#"%command% "C:\Game Data\資料" -profile "A B" -log"#;
+    steam
+        .save_target(ID, 42, command, "-old", Some(&token))
+        .unwrap();
+    let reopened = steam.snapshot().unwrap();
+    let game = reopened.games.iter().find(|g| g.app_id == ID).unwrap();
+    assert_eq!(game.launch_options, command);
+    assert_eq!(game.shortcut_id.as_deref(), Some(token.as_str()));
+
+    // Pass the fixture field verbatim to a harmless argv recorder. There is
+    // no Steam or command shell here to substitute the placeholder.
+    let probe = Command::new("node")
+        .args(["-p", "JSON.stringify(process.argv.slice(1))", "--"])
+        .raw_arg(&game.launch_options)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{probe:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.stdout).unwrap(),
+        json!(["%command%", r"C:\Game Data\資料", "-profile", "A B", "-log"])
+    );
+    steam
+        .save_target(ID, 42, "-old", command, game.shortcut_id.as_deref())
+        .unwrap();
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        binary_shortcuts(&steam.root, Some("-old"))
+    );
+    assert_eq!(
+        fs::read(file.with_extension("vdf.bak")).unwrap(),
+        binary_shortcuts(&steam.root, Some(command))
+    );
 }

@@ -79,6 +79,7 @@ function InlineCommand({ command }: { command: string }) {
           aria-label="Copy to clipboard"
           variant="outline"
           size="sm"
+          disabled={!command}
           onClick={copy}
         >
           <Copy />
@@ -102,12 +103,14 @@ function InlineCommand({ command }: { command: string }) {
 export const CurrentCommandContent = memo(function CurrentCommandContent({
   command,
   className,
+  windowsShortcut = false,
 }: {
   command: string
   className?: string
+  windowsShortcut?: boolean
 }) {
   const [mode, setMode] = useState(initialMode)
-  const preview = command.trim() ? command : "%command%"
+  const preview = command.trim() ? command : windowsShortcut ? "" : "%command%"
 
   return (
     <Flex
@@ -164,6 +167,11 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
           pb="2"
         >
           <ol className={styles.parts}>
+            {!preview && (
+              <li>
+                <span data-kind="default">Default</span>
+              </li>
+            )}
             {parseCommandDisplay(preview).map(({ kind, text }, index) => {
               const isDefault = kind === "command" && text === "%command%"
               return (

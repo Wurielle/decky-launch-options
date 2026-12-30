@@ -184,9 +184,15 @@ fn live_shortcut_roundtrip_through_javascript() {
         )
         .0
     };
-    let direct = r#""C:\Games Beta\替代.exe" -profile "A B""#;
+    let placeholder = r#"%command% "C:\Game Data\資料" -profile "A B" -log"#;
+    let direct = r#""C:\Games Beta\替代.exe" "C:\Game Data\資料" -profile "A B" -log"#;
     assert_eq!(request(None).unwrap(), "-initial");
-    assert_eq!(request(Some(("-initial", direct))).unwrap(), direct);
+    assert_eq!(
+        request(Some(("-initial", placeholder))).unwrap(),
+        placeholder
+    );
+    assert_eq!(request(None).unwrap(), placeholder);
+    assert_eq!(request(Some((placeholder, direct))).unwrap(), direct);
     assert_eq!(request(None).unwrap(), direct);
     assert_eq!(request(Some(("-initial", "stale"))).unwrap_err(), STALE);
     assert_eq!(request(None).unwrap(), direct);

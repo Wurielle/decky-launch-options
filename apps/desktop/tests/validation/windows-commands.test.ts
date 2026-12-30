@@ -330,6 +330,51 @@ test("Windows keeps the last verified command after a failed save or stale write
   expect(host.snapshot().currentCommand).toBe(windowsCommand)
 })
 
+test("Windows shortcut browser simulation previews the same direct arguments as Apply", async () => {
+  const raw = String.raw`"%command%" -data "C:\Game Data\資料" %command%`
+  const expected = String.raw`-data "C:\Game Data\資料" -log`
+  const save = vi
+    .spyOn(steam, "saveOptions")
+    .mockImplementation(async (appId, _, savedValue) => ({
+      appId,
+      savedValue,
+      message: "",
+    }))
+  localStorage.setItem(key, JSON.stringify(catalog))
+  const core = await openCore(
+    42,
+    shortcutApp,
+    raw,
+    true,
+    { updated: vi.fn(), synced: vi.fn(), notify: vi.fn() },
+    undefined,
+    shortcutId,
+  )
+  editor = core
+  const id = String(shortcutApp)
+  let live!: StoreAppSnapshot
+  core.store.subscribeApp(id, (value) => {
+    live = value
+  })
+  core.settings.actions.setAppLaunchOptionState(id, "log", true)
+  await core.flush()
+  expect(save).not.toHaveBeenCalled()
+  expect(core.previewCommand()).toBe(expected)
+  await core.sync.applyManagedCommand(live)
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    shortcutApp,
+    42,
+    expected,
+    raw,
+    undefined,
+    shortcutId,
+  )
+  expect((await core.platform.listBackups(id))[0].command).toBe(raw)
+  await core.sync.revertToOriginal(live)
+  await core.flush()
+  expect(live.currentCommand).toBe(raw)
+})
+
 test("Windows shortcuts share settings and backups but only write verified direct commands", async () => {
   const args = String.raw`"C:\Game Data\O'Brien" -opt`
   const host = native(args, catalog, true)
@@ -381,6 +426,152 @@ test("Windows shortcuts share settings and backups but only write verified direc
       ([change]) => change.launchOptions !== windowsCommand,
     ),
   ).toBe(true)
+})
+
+test("Windows shortcut Apply strips the option placeholder and keeps executable overrides", async () => {
+  const args = String.raw`"C:\Game Data\資料" -profile "A B"`
+  const host = native(
+    args,
+    {
+      profiles: {},
+      launchOptions: [{ id: "log", name: "Log", on: '"%command%" -log' }],
+    },
+    true,
+  )
+  const core = await host.reload()
+  core.settings.actions.setAppLaunchOptionState(host.id, "log", true)
+  await core.flush()
+  expect(host.write).not.toHaveBeenCalled()
+  await core.sync.applyManagedCommand(host.snapshot())
+  const direct = args + " -log"
+  expect(host.snapshot().currentCommand).toBe(direct)
+  expect(core.previewCommand()).toBe(direct)
+  const reopened = await host.reload()
+  expect(host.write).toHaveBeenCalledOnce()
+  expect(reopened.settings.actions.getAppOriginalLaunchOptions(host.id)).toBe(
+    args,
+  )
+  const path = reopened.platform.formatExecutablePath(executable)
+  reopened.settings.actions.setAppOverrideCommand(host.id, path)
+  reopened.settings.actions.setAppOverrideCommandEnabled(host.id, true)
+  await reopened.flush()
+  expect(host.write).toHaveBeenCalledOnce()
+  expect(reopened.previewCommand()).toBe(path + " " + args + " -log")
+  await reopened.sync.applyManagedCommand(host.snapshot())
+  expect(host.snapshot().currentCommand).toBe(path + " " + args + " -log")
+  await reopened.sync.revertToOriginal(host.snapshot())
+  await reopened.flush()
+  expect(host.snapshot().currentCommand).toBe(args)
+})
+
+test("Windows shortcut strips markers on automatic edits and restores exact Original after reopening", async () => {
+  const raw = '  "%command%" -name "資料 café" %command%  '
+  const host = native(raw, catalog, true)
+  const core = await host.reload()
+  await core.flush()
+  const { id } = host
+  expect(core.previewCommand()).toBe('-name "資料 café"')
+  expect(host.write).not.toHaveBeenCalled()
+  expect(host.save).not.toHaveBeenCalled()
+  core.preferences.setState((draft) => {
+    draft.autoManageByScope["steam-non-steam"] = true
+  })
+  await core.flush()
+  expect(host.save.mock.calls[0][0].originals).toContain(raw)
+  expect(host.snapshot().currentCommand).toBe(core.previewCommand())
+  core.settings.actions.setAppLaunchOptionState(id, "log", true)
+  await core.flush()
+  expect(host.snapshot().currentCommand).toBe('-name "資料 café" -log')
+  expect(core.previewCommand()).toBe(host.snapshot().currentCommand)
+  expect(host.file().profiles[id].originalLaunchOptions).toBe(raw)
+  const reopened = await host.reload()
+  expect(host.write).toHaveBeenCalledTimes(2)
+  expect(host.snapshot().status).toBe("managed")
+  reopened.preferences.setState((draft) => {
+    draft.autoManageByScope["steam-non-steam"] = false
+  })
+  await reopened.flush()
+  await reopened.sync.revertToOriginal(host.snapshot())
+  await reopened.flush()
+  expect(host.snapshot().currentCommand).toBe(raw)
+  expect(host.snapshot().status).toBe("unmanaged")
+  expect(reopened.previewCommand()).toBe('-name "資料 café" -log')
+  await reopened.sync.applyManagedCommand(host.snapshot())
+  expect(host.snapshot().currentCommand).toBe('-name "資料 café" -log')
+  expect(host.file().profiles[id].originalLaunchOptions).toBe(raw)
+})
+
+test("Windows shortcut upgrade recognizes the previous composition without recapturing arguments", async () => {
+  const host = native(
+    "%command% -old -log",
+    {
+      profiles: {
+        [shortcutApp]: { state: { log: true }, originalLaunchOptions: "-old" },
+      },
+      launchOptions: [{ id: "log", name: "Log", on: '"%command%" -log' }],
+    },
+    true,
+  )
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByScope: { "steam-non-steam": true },
+    }),
+  )
+  const core = await host.reload()
+  await core.flush()
+  expect(host.write).not.toHaveBeenCalled()
+  expect(core.previewCommand()).toBe("-old -log")
+  await core.sync.applyManagedCommand(host.snapshot())
+  expect(host.write.mock.calls[0][0].launchOptions).toBe("-old -log")
+  expect(host.file().profiles[host.id].originalLaunchOptions).toBe("-old")
+  const reopened = await host.reload()
+  expect(host.snapshot().status).toBe("managed")
+  reopened.settings.actions.setAppOverrideCommand(host.id, "disabled")
+  await reopened.flush()
+  expect(host.write).toHaveBeenCalledOnce()
+})
+
+test("Windows shortcut placeholder-only option does not offer Apply again after confirmation", async () => {
+  const host = native(
+    "-old",
+    {
+      profiles: {},
+      launchOptions: [{ id: "marker", name: "Marker", on: "%command%" }],
+    },
+    true,
+  )
+  const core = await host.reload()
+  core.settings.actions.setAppLaunchOptionState(host.id, "marker", true)
+  await core.flush()
+  await core.sync.applyManagedCommand(host.snapshot())
+  expect(host.snapshot()).toMatchObject({
+    status: "managed",
+    currentCommand: "-old",
+  })
+  await host.reload()
+  expect(host.snapshot().status).toBe("managed")
+  expect(host.write).not.toHaveBeenCalled()
+})
+
+test("Windows shortcut Reset clears only the verified direct command with empty Original", async () => {
+  const host = native("", catalog, true)
+  const core = await host.reload()
+  core.settings.actions.setAppLaunchOptionState(host.id, "log", true)
+  await core.flush()
+  await core.sync.applyManagedCommand(host.snapshot())
+  expect(host.snapshot().currentCommand).toBe("-log")
+  const reopened = await host.reload()
+  expect(host.write).toHaveBeenCalledOnce()
+  expect(host.file().profiles[host.id].originalLaunchOptions).toBe("")
+  await reopened.sync.resetToEmpty(host.snapshot())
+  await reopened.flush()
+  expect(host.snapshot().currentCommand).toBe("")
+  expect(host.write.mock.lastCall![0]).toMatchObject({
+    expectedValue: "-log",
+    shortcutId,
+    launchOptions: "",
+  })
 })
 
 test("Windows shortcut settings survive a failed verified direct write", async () => {

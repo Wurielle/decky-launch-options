@@ -6,7 +6,7 @@ import {
 } from "launch-options-core/dlo-command"
 import { profileFactory, type Settings } from "launch-options-core/shared"
 import { normalizeSettings } from "launch-options-core/utils"
-import { steamCommand } from "./options"
+import { matchesWindowsDirectCommand, steamCommand } from "./options"
 
 export const runnerCommand = "~/.dlo/run %command%"
 export const settingsKey = (account: number) => "dlo.desktop.steam." + account
@@ -141,7 +141,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
     if (
       windowsCommand &&
       settings.profiles[id] &&
-      steamCommand(settings, id, true) === current
+      matchesWindowsDirectCommand(settings, id, current)
     )
       return true
     if (!legacy) return false

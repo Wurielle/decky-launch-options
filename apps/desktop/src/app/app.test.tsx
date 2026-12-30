@@ -3879,6 +3879,47 @@ test("filters shortcuts, applies the literal runner once and reopens the saved e
   expect(api.save_launch_options).toHaveBeenCalledOnce()
 }, 15000)
 
+test("Windows shortcut blank composition stays empty in Pretty, Inline and Apply", async () => {
+  const raw = '%command% "%command%"'
+  const api = start({ ...library, usesRunner: true, games: [shortcut] })
+  api.read_runner.mockResolvedValue({
+    home: "C:\\Test",
+    activeUser: library.activeUser,
+    windowsCommand: '"C:\\Test\\.dlo\\run.cmd" %command%',
+    settings: null,
+    ready: false,
+  })
+  api.get_live_launch_options.mockResolvedValue(raw)
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(raw)
+  fireEvent.click(button("Current launch command"))
+  const preview = screen.getByRole("region", { name: "Launch command preview" })
+  expect(preview.textContent).toBe("Default")
+  fireEvent.click(screen.getByRole("radio", { name: "Inline" }))
+  await waitFor(() => expect(inlinePreview().value).toBe(""))
+  expect(button("Copy to clipboard").disabled).toBe(true)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Apply DLO command"))
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      shortcutId: shortcut.shortcutId,
+      expectedValue: raw,
+      launchOptions: "",
+    }),
+  )
+  expect(api.runner_history).toHaveBeenCalledWith(
+    expect.objectContaining({ operation: { action: "save", command: raw } }),
+  )
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+  expect(inlinePreview().value).toBe("")
+})
+
 test("keeps unavailable shortcuts read-only and the ordinary library usable", async () => {
   const readOnlyReason =
     "Live shortcut editing is unavailable. Exit the store client fully and refresh to edit shortcuts."

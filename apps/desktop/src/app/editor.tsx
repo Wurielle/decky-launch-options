@@ -513,6 +513,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             {expanded && (
               <CurrentCommandContent
                 command={session.previewCommand()}
+                windowsShortcut={session.windowsShortcut}
                 className={styles.commandText}
               />
             )}

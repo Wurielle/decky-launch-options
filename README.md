@@ -44,7 +44,10 @@ On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md
 ### Windows x64 desktop
 
 You can [build locally](#test-and-build) or [download a Windows test installer](#download-windows-test-installers).
-The full Windows launcher still needs [verification through Steam](docs/windows-shortcut-validation.md#evidence-and-limits).
+The [Windows shortcut test](docs/windows-shortcut-validation.md#windows-shortcut-launches-through-steam)
+checked arguments at launch after offline configuration. Live shortcut editing
+was unavailable. The full managed game launcher still needs
+[verification through Steam](docs/windows-shortcut-validation.md#managed-windows-games).
 
 For [distribution builds](docs/desktop-distribution.md#choose-an-installer),
 run `Launch-Options-setup.exe` for a current-user installation, or use
@@ -67,9 +70,13 @@ even with the desktop app closed.
   launcher. If you see a profile mismatch warning, check `USERPROFILE`
   and restart Launch Options before applying or copying the DLO command.
   Use **Apply** to have the app handle backups.
-- **Non-Steam shortcuts** still use the combined command directly. Automatic
-  management is off for them by default. Avoid pasting the game launcher
-  into a shortcut. Steam's handling of `%command%` there is unverified.
+- **Non-Steam shortcuts** use the combined command directly. Automatic
+  management is off by default. Enter arguments such as `-log` without a
+  leading `%command%`. In the Windows test, Steam passed the app its own
+  executable path as an extra argument when that marker came first.
+  Launch Options removes standalone `%command%` markers from the shortcut
+  preview and applied command. **Revert** restores the exact original.
+  Keep the game launcher out of shortcut launch options.
 - In **Settings → Developer options**, use **Open run log** for the most
   recent launcher run or **Browse recipe logs** for individual helper runs.
   Review arguments and environment values before sharing a log.

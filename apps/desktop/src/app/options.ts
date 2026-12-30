@@ -25,6 +25,19 @@ function windowsTokens(value: string) {
   return tokens
 }
 
+const windowsPlaceholder = (token: string) =>
+  token === "%command%" || token === '"%command%"'
+
+// In our Windows shortcut test, Steam appended the executable as an extra
+// argument for a leading %command%. Strip standalone markers from the final
+// composition only, so Original, backups and Revert keep their exact text.
+function shortcutArguments(command: string) {
+  if (!command.includes("%command%")) return command
+  const tokens = windowsTokens(command)
+  const args = tokens.filter((token) => !windowsPlaceholder(token))
+  return args.length === tokens.length ? command : args.join(" ")
+}
+
 function parse(value: string, windows: boolean, shortcutArgs = false) {
   const tokens: string[] = windows
     ? windowsTokens(value)
@@ -34,10 +47,9 @@ function parse(value: string, windows: boolean, shortcutArgs = false) {
   // positional values and Flatpak file-forwarding markers.
   const marker = shortcutArgs
     ? -1
-    : tokens.findIndex(
-        (token) =>
-          token === "%command%" || (windows && token === '"%command%"'),
-      )
+    : windows
+      ? tokens.findIndex(windowsPlaceholder)
+      : tokens.indexOf("%command%")
   let boundary = shortcutArgs ? 0 : marker
   if (boundary < 0) boundary = tokens.findIndex((token) => /^[-+]/.test(token))
   if (boundary < 0) boundary = tokens.length
@@ -72,6 +84,27 @@ export function steamCommand(
   appId: string,
   windows = false,
 ) {
+  const command = compose(settings, appId, windows)
+  return windows && Number(appId) >= 0x80000000
+    ? shortcutArguments(command)
+    : command
+}
+
+// Recognize pre-upgrade writes too. Treating one as a new Original would
+// duplicate its arguments on the next managed edit.
+export function matchesWindowsDirectCommand(
+  settings: Settings,
+  appId: string,
+  current: string,
+) {
+  const command = compose(settings, appId, true)
+  return (
+    command === current ||
+    (Number(appId) >= 0x80000000 && shortcutArguments(command) === current)
+  )
+}
+
+function compose(settings: Settings, appId: string, windows: boolean) {
   const profile = settings.profiles[appId]
   const original = profile?.originalLaunchOptions ?? ""
   const { checkedIds, activeOptions } = resolveLaunchOptions(
