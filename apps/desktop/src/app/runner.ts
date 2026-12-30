@@ -14,6 +14,7 @@ export interface RunnerSnapshot {
   home: string
   settings: string | null
   ready: boolean
+  warning?: string
 }
 
 export const readRunner = () => invoke<RunnerSnapshot>("read_runner")
@@ -107,6 +108,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
   let state = snapshot
   function recordSave(serialized: string, managed = false) {
     state = { ...state, settings: serialized, ready: managed || state.ready }
+    if (managed) delete state.warning
     if (pending) localStorage.setItem(migrated, "true")
     return state
   }

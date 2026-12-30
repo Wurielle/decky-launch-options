@@ -32,6 +32,7 @@ async function setup(
     home: "/home/test",
     settings: file && JSON.stringify(file),
     ready: false,
+    warning: "Launcher unavailable",
   }
   const notify = vi.fn()
   const apply = vi.fn()
@@ -95,6 +96,7 @@ test("Linux saves the shared profile before applying only the exact runner, with
   expect(save).not.toHaveBeenCalled()
   expect(apply).not.toHaveBeenCalled()
   await edit()
+  expect(runner().warning).toBeUndefined()
   expect(save.mock.invocationCallOrder[0]).toBeLessThan(
     apply.mock.invocationCallOrder[0],
   )
@@ -146,12 +148,13 @@ test("Linux saves the shared profile before applying only the exact runner, with
 })
 
 test("only resets an exact managed Steam value after opting out and with no Original", async () => {
-  const { core, snapshot, save, apply } = await setup(command)
+  const { core, snapshot, save, apply, runner } = await setup(command)
   expect(core.previewCommand()).toBe("LOG=1 %command%")
   await expect(core.sync.resetToEmpty(snapshot())).rejects.toThrow()
   core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
   await core.flush()
   expect(save.mock.lastCall![0].managed).toBe(false)
+  expect(runner().warning).toBe("Launcher unavailable")
   expect(apply).not.toHaveBeenCalled()
   expect(core.previewCommand()).toBe("LOG=1 %command%")
   await core.sync.resetToEmpty(snapshot())
@@ -294,7 +297,7 @@ test("manual Apply prepares an unmanaged Linux app without enabling automatic ma
 })
 
 test("manual Apply never replaces the live command after a failed Linux preparation", async () => {
-  const { core, apply, snapshot } = await setup(
+  const { core, apply, snapshot, runner } = await setup(
     "-original",
     catalog,
     "Launcher unavailable",
@@ -308,6 +311,7 @@ test("manual Apply never replaces the live command after a failed Linux preparat
   )
   expect(apply).not.toHaveBeenCalled()
   expect(snapshot().currentCommand).toBe("-original")
+  expect(runner().warning).toBe("Launcher unavailable")
 })
 
 test("explicit Apply with auto on rejects a stale second request after one write", async () => {

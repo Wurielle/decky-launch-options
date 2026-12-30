@@ -161,7 +161,11 @@ pub fn run() {
     let single = single.dbus_id(DESKTOP_ID);
     tauri::Builder::default()
         .plugin(single.build())
-        .setup(window_state::setup)
+        .setup(|app| {
+            #[cfg(all(target_os = "linux", not(dev)))]
+            runner::bootstrap();
+            window_state::setup(app)
+        })
         .manage(artwork::Cache::default())
         .manage(desktop_files::LogSelection::default())
         .register_asynchronous_uri_scheme_protocol("artwork", |ctx, request, responder| {

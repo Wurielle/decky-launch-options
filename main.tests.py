@@ -100,7 +100,7 @@ class SettingsFolderBackupTests(unittest.TestCase):
                 "current",
             )
             self.assertIn(
-                f'exec python "{main.PY_LAUNCHER_PATH}" "$@"\n',
+                'exec /usr/bin/python3 -EsSB "$HOME/.dlo/run.py" "$@"\n',
                 (folder_path / "run").read_text(encoding="utf-8"),
             )
 
@@ -113,6 +113,7 @@ class SettingsFolderBackupTests(unittest.TestCase):
             backup_folder_path.mkdir()
             (folder_path / "settings.json").write_text("current", encoding="utf-8")
             (backup_folder_path / "stale.json").write_text("stale", encoding="utf-8")
+            (folder_path / "run").write_text("custom launcher")
 
             plugin = main.Plugin()
             with (
@@ -131,10 +132,102 @@ class SettingsFolderBackupTests(unittest.TestCase):
                 "current",
             )
             self.assertFalse((backup_folder_path / "stale.json").exists())
-            self.assertEqual(
-                (backup_folder_path / "run").read_text(encoding="utf-8"),
-                '#!/bin/bash\nexec "$@"\n',
-            )
+            self.assertEqual((backup_folder_path / "run").read_text(), "custom launcher")
+            self.assertEqual((folder_path / "run").read_text(), "custom launcher")
+            previous = next(home_path.glob(".dlo.backup.previous-*"))
+            self.assertEqual((previous / "stale.json").read_text(), "stale")
+
+
+class SharedRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = self.home = Path(temporary.name)
+        self.folder = folder = home / ".dlo"
+        self.run = folder / "run"
+        self.recipes = home / ".dlor" / "run"
+        self.files = main.runner_install.packaged_files(main.PLUGIN_DIR)
+        self.plugin = main.Plugin()
+        paths = patch.multiple(
+            main, SETTINGS_FOLDER_PATH=str(folder), SETTINGS_PATH=str(folder / "settings.json"),
+            BACKUPS_PATH=str(folder / "backups"), SETTINGS_BACKUP_FOLDER_PATH=str(home / ".dlo.backup"),
+        )
+        paths.start()
+        self.addCleanup(paths.stop)
+
+    def test_partial_failures_restore_previous_files_and_remove_temporary_files(self):
+        self.folder.mkdir()
+        self.run.write_bytes(main.runner_install.OLD_DESKTOP)
+        old_inode = self.run.stat().st_ino
+        real_sync = os.fsync
+
+        def fail(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and self.run.read_bytes() == self.files[-1]:
+                raise OSError("disk full")
+            return real_sync(fd)
+
+        with patch.object(main.os, "fsync", side_effect=fail):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.plugin._install_runner()
+        self.assertEqual(self.run.stat().st_ino, old_inode)
+        self.assertEqual(self.run.read_bytes(), main.runner_install.OLD_DESKTOP)
+        self.assertEqual(list(self.folder.iterdir()), [self.run])
+        self.assertEqual(list(self.recipes.parent.iterdir()), [])
+        self.plugin._install_runner()
+        self.assertEqual(self.run.read_bytes(), self.files[-1])
+
+    def test_uninstaller_and_disappeared_delegates_can_migrate_but_custom_scripts_stay(self):
+        self.folder.mkdir()
+        self.run.write_bytes(main.runner_install.PASSTHROUGH)
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized"):
+            self.plugin._install_runner()
+        asyncio.run(self.plugin._uninstall())
+        self.plugin._install_runner()
+        self.assertEqual(self.run.read_bytes(), self.files[-1])
+        self.run.write_text('#!/bin/bash\nif command -v python &> /dev/null && [ -f "/missing plugin/run.py" ]; then\n    python "/missing plugin/run.py" "$@"\nelse\n    exec "$@"\nfi\n')
+        self.plugin._install_runner()
+        self.assertTrue(asyncio.run(self.plugin.has_shell_script()))
+        self.run.write_bytes(main.runner_install.OLD_DESKTOP)
+        target = self.folder / "desktop"
+        target.mkdir()
+        (target / "run.py").write_text("custom")
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized"):
+            self.plugin._install_runner()
+        self.assertEqual(self.run.read_bytes(), main.runner_install.OLD_DESKTOP)
+        self.assertFalse(asyncio.run(self.plugin.has_shell_script()))
+
+    def test_permissions_conflicts_and_directory_links(self):
+        self.folder.mkdir()
+        outside = self.home / "outside"
+        outside.mkdir()
+        self.recipes.parent.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.plugin._install_runner()
+        self.assertEqual(list(outside.iterdir()), [])
+        self.recipes.parent.unlink()
+        self.plugin._install_runner()
+        self.recipes.chmod(0o600)
+        self.plugin._install_runner()
+        self.assertEqual(self.recipes.stat().st_mode & 0o777, 0o700)
+        self.run.chmod(0o400)
+        with self.assertRaises(PermissionError):
+            self.plugin._install_runner()
+        self.assertEqual(self.run.read_bytes(), self.files[-1])
+
+    def test_rejects_stale_or_locked_cross_host_save(self):
+        self.plugin._install_runner()
+        self.assertIsNone(asyncio.run(self.plugin.get_settings()))
+        settings = self.folder / "settings.json"
+        settings.write_text('{"desktop":1}')
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            asyncio.run(self.plugin.set_settings({}))
+        self.assertEqual(asyncio.run(self.plugin.get_settings()), {"desktop": 1})
+        with main.runner_install.library_lock(self.folder):
+            with self.assertRaises(BlockingIOError):
+                asyncio.run(self.plugin.set_settings({}))
+        self.assertEqual(settings.read_text(), '{"desktop":1}')
+        asyncio.run(self.plugin.set_settings({"decky": 2}))
+        self.assertEqual(asyncio.run(self.plugin.get_settings()), {"decky": 2})
 
 
 class CommandHistoryTests(unittest.IsolatedAsyncioTestCase):

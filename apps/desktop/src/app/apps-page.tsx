@@ -618,6 +618,11 @@ export function AppsPage({
                 ))}
               </Flex>
             </HStack>
+            {library?.runner?.warning && (
+              <Alert.Root status="warning" role="alert">
+                <Alert.Description>{library.runner.warning}</Alert.Description>
+              </Alert.Root>
+            )}
             {library?.shortcutWarning && !steamOnly && (
               <Alert.Root status="warning" role="alert">
                 <Alert.Description>{library.shortcutWarning}</Alert.Description>

@@ -717,6 +717,25 @@ test("native close waits for desktop preferences even after dismissing Settings 
   expect(api["plugin:window|destroy"]).not.toHaveBeenCalled()
 })
 
+test("a launcher warning leaves the library and Settings accessible until recovery", async () => {
+  const api = start({ ...library, usesRunner: true })
+  const runner = { home: "/fixture", settings: null, ready: false }
+  api.read_runner.mockResolvedValue({
+    ...runner,
+    warning: "Could not set up the shared launchers.",
+  })
+  await screen.findByText("Could not set up the shared launchers.")
+  expect(button("Edit launch options for Skylight").disabled).toBe(false)
+  fireEvent.click(button("Settings"))
+  await screen.findByLabelText("Show tray icon")
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  api.read_runner.mockResolvedValue({ ...runner, ready: true })
+  fireEvent.click(button("Refresh library"))
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+})
+
 test("native close honors repeated tray requests without any library", async () => {
   const api = start(null, true)
   await screen.findByText("Try again")

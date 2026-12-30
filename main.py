@@ -20,10 +20,11 @@ if str(PLUGIN_DIR) not in sys.path:
 # and add the `decky-loader/plugin/imports` path to `python.analysis.extraPaths` in `.vscode/settings.json`
 import decky
 from py_modules import vdf
+import runner_install
 
 DECKY_USER_HOME = getattr(decky, "DECKY_USER_HOME", str(Path.home()))
 SETTINGS_FOLDER_NAME = '.dlo'
-SETTINGS_FOLDER_PATH = os.path.join(os.path.expanduser('~'), SETTINGS_FOLDER_NAME)
+SETTINGS_FOLDER_PATH = os.path.join(DECKY_USER_HOME, SETTINGS_FOLDER_NAME)
 SETTINGS_BACKUP_FOLDER_PATH = f"{SETTINGS_FOLDER_PATH}.backup"
 SETTINGS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'settings.json')}"
 DEBUG_LOG_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'debug.log')}"
@@ -31,7 +32,7 @@ BACKUPS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'backups')}"
 JSON_FILE_LOCK = threading.RLock()
 BACKUP_LOCK = threading.Lock()
 
-PY_LAUNCHER_PATH = os.path.join(decky.DECKY_PLUGIN_DIR, "run.py")
+PY_LAUNCHER_PATH = os.path.join(SETTINGS_FOLDER_PATH, "run.py")
 
 SH_COMMAND_NAME = "run"
 SHORT_SH_COMMAND_PATH = os.path.join('~', SETTINGS_FOLDER_NAME, SH_COMMAND_NAME)
@@ -65,40 +66,42 @@ class Plugin:
         if folder_path.exists() or not backup_folder_path.is_dir():
             return
 
-        shutil.copytree(backup_folder_path, folder_path)
+        with runner_install.directory(backup_folder_path):
+            shutil.copytree(backup_folder_path, folder_path, symlinks=True)
 
     def _backup_settings_folder(self):
-        folder_path = Path(SETTINGS_FOLDER_PATH)
-        backup_folder_path = Path(SETTINGS_BACKUP_FOLDER_PATH)
-
-        if not folder_path.is_dir():
+        folder = Path(SETTINGS_FOLDER_PATH)
+        backup = Path(SETTINGS_BACKUP_FOLDER_PATH)
+        if not folder.is_dir():
             return
 
-        if backup_folder_path.exists():
-            shutil.rmtree(backup_folder_path)
+        with runner_install.library_lock(folder):
+            previous = backup.with_name(f"{backup.name}.previous-{uuid.uuid4().hex}")
+            staging = backup.with_name(f"{backup.name}.tmp-{uuid.uuid4().hex}")
+            if backup.is_symlink() or (backup.exists() and not backup.is_dir()):
+                raise RuntimeError(f"Expected a backup directory: {backup}")
+            # Never follow user links, remove an existing backup or change
+            # the active launcher when the plugin is uninstalled.
+            shutil.copytree(folder, staging, symlinks=True)
+            if backup.exists():
+                backup.rename(previous)
+            try:
+                staging.rename(backup)
+            except OSError:
+                if previous.exists() and not backup.exists():
+                    previous.rename(backup)
+                raise
 
-        shutil.copytree(folder_path, backup_folder_path)
+    def _install_runner(self):
+        self._restore_settings_folder_backup()
+        folder = Path(SETTINGS_FOLDER_PATH)
+        with runner_install.library_lock(folder) as info:
+            runner_install.install(folder.parent, runner_install.packaged_files(PLUGIN_DIR),
+                                   (info.st_dev, info.st_ino))
 
     async def prepare(self):
-        self._restore_settings_folder_backup()
-
-        folder_path = Path(SETTINGS_FOLDER_PATH)
-        folder_path.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(self._install_runner)
         await self.backup_existing_original_launch_options()
-
-        try:
-            with open(FULL_SH_COMMAND_PATH, "w") as file:
-                file.write("#!/bin/bash\n")
-                file.write(f"if command -v python &> /dev/null && [ -f \"{PY_LAUNCHER_PATH}\" ]; then\n")
-                file.write(f"    exec python \"{PY_LAUNCHER_PATH}\" \"$@\"\n")
-                file.write("else\n")
-                file.write("    exec \"$@\"\n")
-                file.write("fi\n")
-
-            current_stat = os.stat(FULL_SH_COMMAND_PATH)
-            os.chmod(FULL_SH_COMMAND_PATH, current_stat.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        except (OSError, IOError) as e:
-            raise RuntimeError(f"Failed to create or configure launcher script: {e}")
 
     async def get_steam_path(self) -> Path:
         steam_paths = [
@@ -277,7 +280,11 @@ class Plugin:
 
     def _write_json(self, file_path, data):
         try:
-            with JSON_FILE_LOCK:
+            # Share the desktop directory lock, and never publish a stale
+            # whole-library snapshot over another client's atomic save.
+            with JSON_FILE_LOCK, runner_install.library_lock(Path(file_path).parent):
+                if hasattr(self, "_revision") and self._revision != self._settings_revision():
+                    raise RuntimeError("~/.dlo/settings.json changed. Refresh before editing.")
                 # Replace a symlink's target, preserving the link itself.
                 path = Path(file_path).resolve()
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -300,6 +307,8 @@ class Plugin:
                     # if the caller ignored an earlier read failure.
                     self._read_json(path)
                     os.replace(temporary_path, path)
+                    if hasattr(self, "_revision"):
+                        self._revision = self._settings_revision()
                     self._sync_json_directory(path.parent)
                 finally:
                     with contextlib.suppress(OSError):
@@ -327,7 +336,10 @@ class Plugin:
                 return None
 
     async def has_shell_script(self):
-        return os.path.exists(FULL_SH_COMMAND_PATH)
+        return await asyncio.to_thread(
+            runner_install.ready, Path(SETTINGS_FOLDER_PATH).parent,
+            runner_install.packaged_files(PLUGIN_DIR),
+        )
 
     async def get_debug_log(self):
         path = Path(DEBUG_LOG_PATH)
@@ -344,8 +356,22 @@ class Plugin:
     async def set_settings(self, data):
         return await asyncio.to_thread(self._write_json, SETTINGS_PATH, data)
 
+    def _settings_revision(self):
+        try:
+            meta = Path(SETTINGS_PATH).stat()
+            return meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_size
+        except FileNotFoundError:
+            return None
+
+    def _load_settings(self):
+        with JSON_FILE_LOCK:
+            before = self._settings_revision()
+            result = self._read_json(SETTINGS_PATH)
+            self._revision = before
+            return result
+
     async def get_settings(self):
-        return await asyncio.to_thread(self._read_json, SETTINGS_PATH)
+        return await asyncio.to_thread(self._load_settings)
 
     def _get_backup_folder_path(self, appid):
         appid = str(appid)
@@ -532,25 +558,8 @@ class Plugin:
         await self.cleanup()
 
     async def _uninstall(self):
-        try:
-            folder_path = Path(SETTINGS_FOLDER_PATH)
-            folder_path.mkdir(parents=True, exist_ok=True)
-
-            with open(FULL_SH_COMMAND_PATH, "w") as file:
-                file.write("#!/bin/bash\n")
-                file.write("exec \"$@\"\n")
-
-            current_stat = os.stat(FULL_SH_COMMAND_PATH)
-            os.chmod(FULL_SH_COMMAND_PATH, current_stat.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        except (OSError, IOError, PermissionError) as e:
-            log(f"Failed to update launcher script during uninstall: {e}")
-            raise
-
-        try:
-            self._backup_settings_folder()
-        except (OSError, IOError, PermissionError) as e:
-            log(f"Failed to backup settings during uninstall: {e}")
-            raise
+        # The desktop and games can keep using both launchers without Decky.
+        await asyncio.to_thread(self._backup_settings_folder)
 
     async def _migration(self):
         pass

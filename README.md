@@ -36,6 +36,11 @@
 
 ## Installation
 
+The [desktop app](#desktop-development) works without Decky Loader or the plugin.
+On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md).
+
+**Decky plugin**
+
 > [!IMPORTANT]
 > Decky Plugin Store updates have been [halted until further notice](https://github.com/Wurielle/decky-launch-options/issues/111), please download the plugin from the [releases page](https://github.com/Wurielle/decky-launch-options/releases/latest).
 
@@ -677,11 +682,19 @@ to off. To edit a dropdown, open its **⋮** menu and choose **Edit**. Under **D
 you can change the fallback, reorder values, or edit, duplicate or remove an individual value.
 Value changes save independently of the common fields.
 
-On **Linux**, the desktop and Decky share `~/.dlo/settings.json` and the original command history
-in `~/.dlo/backups/<app-id>/`. Opening a page only reads these files. The first managed edit
-reuses the Decky launcher or installs the bundled Python runner and sets the Steam field to
-`~/.dlo/run %command%`. **Current launch command** previews the combined options. The launcher
-reads the shared settings at game start, so subsequent changes need no rewrite of the library.
+On **Linux**, the packaged desktop app and the Decky plugin each bundle the same
+[shared launchers](docs/shared-linux-runners.md). At startup, either app can install
+`~/.dlo/run`, its Python files and `~/.dlor/run` offline. You can install the apps in
+either order. Removing the plugin leaves the launchers, settings in `~/.dlo/settings.json`,
+original command history in `~/.dlo/backups/<app-id>/` and recipe cache in `~/.dlor/cache/`
+available to the desktop app and games. Setup preserves custom or newer scripts and
+reports conflicts.
+
+The native development app (`desktop:tauri-dev`) waits for a managed edit or
+one-time **Apply** to install missing launchers. Opening a page never changes Steam's
+launch options. The managed Steam field is `~/.dlo/run %command%`.
+**Current launch command** previews the combined options. The launcher reads the shared settings at
+game start, so later changes need no rewrite of the Steam field.
 If only an older desktop library exists, the first save imports it and keeps the local copy.
 If both libraries exist and disagree, saving stops to protect both copies.
 
@@ -706,13 +719,17 @@ The app never enables debugging or overwrites a live `shortcuts.vdf`.
 If verification is unavailable, the shortcut stays read-only even when other apps are editable.
 Fully exit Steam and choose **Refresh library** to edit it offline.
 
+Linux launchers use Bash and system Python 3. Recipe helpers also use GNU coreutils,
+`flock` from util-linux and `curl` for HTTPS downloads. Local options work offline.
+A recipe pinned to a full commit can reuse a verified download offline. Unpinned
+recipes request a fresh download each time. If the helper fails, the game still starts.
+
 On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
 For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
 to run inside the matching Steam instance. The host needs the `flatpak` command and an executable
-per-app cache directory. Managed edits also require Bash, Python 3 and access to the same
-`~/.dlo` directory from inside Steam. If an existing Decky launcher is in use, its Python
-interpreter and scripts must be available there too. The app checks access without changing
-Flatpak permissions.
+per-app cache directory. Flatpak Steam needs Bash, Python 3 and access to the same
+`~/.dlo` and `~/.dlor` directories as the desktop app. Managed edits check access to
+both launchers and the Python files without changing Flatpak permissions.
 
 If the status shows **Read-only**, verify that you're signed in to a single Steam client and choose
 **Refresh library**. If IPC remains unavailable, fully exit Steam and refresh again to edit offline.
@@ -735,7 +752,7 @@ Install Node.js 24, pnpm 10.34.4, stable Rust via rustup and the
   ```sh
   sudo apt-get update
   sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev \
-    libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+    libayatana-appindicator3-dev librsvg2-dev libxdo-dev bash python3 coreutils curl util-linux
   ```
 
 From the repository root in PowerShell or a Linux shell, run
