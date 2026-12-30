@@ -227,22 +227,59 @@ pub fn set_desktop_preference(
     Ok(prefs)
 }
 
-// Tauri single-instance and tray callbacks may arrive during setup. These
-// requests run on the main thread, so setup can drain them without racing.
+// A second launch can reach the socket before GTK creates the window.
+// Record it on the receiving thread, before dispatching to the UI thread.
+// In particular, do not send an initial IconicState to X11 when an explicit
+// Open is already queued. A WM can finish that minimize after the restore.
 #[derive(Default)]
-pub struct PendingOpen(Mutex<Option<String>>);
+pub struct PendingOpen(Mutex<Startup>);
+
+#[derive(Default)]
+enum Startup {
+    #[default]
+    Starting,
+    Requested(String),
+    Ready,
+}
+
+impl Startup {
+    fn request(&mut self, token: Option<String>) -> Option<String> {
+        let token = token.unwrap_or_default();
+        match self {
+            Self::Ready => Some(token),
+            Self::Requested(_) if token.is_empty() => None,
+            _ => {
+                *self = Self::Requested(token);
+                None
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        match std::mem::replace(self, Self::Ready) {
+            Self::Requested(token) => Some(token),
+            _ => None,
+        }
+    }
+}
+
+pub fn finish_startup(app: &AppHandle) -> Option<String> {
+    app.state::<PendingOpen>().0.lock().unwrap().finish()
+}
 
 pub fn show(app: &AppHandle) {
     open(app, None);
 }
 
 pub fn open(app: &AppHandle, token: Option<String>) {
+    let Some(token) = app.state::<PendingOpen>().0.lock().unwrap().request(token) else {
+        return;
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window("main") else {
-            if let Ok(mut pending) = handle.state::<PendingOpen>().0.lock() {
-                *pending = Some(token.unwrap_or_default());
-            }
             return;
         };
         if let Some(state) = handle.try_state::<Mutex<Desktop>>()
@@ -254,6 +291,18 @@ pub fn open(app: &AppHandle, token: Option<String>) {
         #[cfg(target_os = "linux")]
         if let Ok(gtk) = window.gtk_window() {
             use gtk::prelude::*;
+            // An Open can race the first X11 map even after setup. A WM
+            // may still apply the initial IconicState after deiconify.
+            // Withdraw that initial request and map the same native window
+            // normally. Once focused (including from the dock), never
+            // withdraw an already presented window on subsequent opens.
+            if !gtk.gets_focus_on_map()
+                && gtk.is_visible()
+                && gtk.display().type_().name() == "GdkX11Display"
+            {
+                gtk.hide();
+                gtk.deiconify();
+            }
             gtk.set_accept_focus(true);
             gtk.set_focus_on_map(true);
             gtk.show_all();
@@ -268,10 +317,10 @@ pub fn open(app: &AppHandle, token: Option<String>) {
                     gtk.present_with_time(time);
                     return;
                 }
-                if let Some(id) = token.filter(|id| !id.is_empty() && !id.contains('\0')) {
+                if !token.is_empty() && !token.contains('\0') {
                     // GDK consumes this xdg-activation token for the existing
                     // surface. A second present would request an unrelated one.
-                    surface.set_startup_id(&id);
+                    surface.set_startup_id(&token);
                     return;
                 }
             }
@@ -419,15 +468,6 @@ pub fn setup(app: &tauri::App) -> bool {
 }
 
 pub fn watch(app: &AppHandle) {
-    let pending = app
-        .state::<PendingOpen>()
-        .0
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take());
-    if let Some(token) = pending {
-        open(app, Some(token));
-    }
     updates::watch(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

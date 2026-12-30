@@ -181,11 +181,11 @@ pub fn run() {
     }
     builder
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            instance::listen(app.handle(), socket)?;
             #[cfg(all(target_os = "linux", not(dev)))]
             runner::bootstrap();
             window_state::setup(app)?;
-            #[cfg(target_os = "linux")]
-            instance::listen(app.handle(), socket)?;
             Ok(())
         })
         .manage(artwork::Cache::default())

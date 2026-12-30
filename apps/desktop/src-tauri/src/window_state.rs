@@ -265,7 +265,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    if !quiet {
+    if let Some(token) = crate::desktop::finish_startup(app.handle()) {
+        crate::desktop::open(app.handle(), Some(token));
+    } else if !quiet {
         start_minimized(&window)?;
     }
     crate::desktop::watch(app.handle());
@@ -283,6 +285,12 @@ fn start_minimized(window: &WebviewWindow) -> tauri::Result<()> {
         gtk.show_all();
         gtk.iconify();
     } else {
+        // The taskbar can restore the window independently of our Open
+        // handler. Retire the startup-only focus policy on that path too.
+        gtk.connect_focus_in_event(|window, _| {
+            window.set_focus_on_map(true);
+            gtk::glib::Propagation::Proceed
+        });
         gtk.iconify();
         gtk.show_all();
     }

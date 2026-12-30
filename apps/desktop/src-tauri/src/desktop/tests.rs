@@ -97,3 +97,22 @@ fn existing_settings_default_to_checks_and_preserve_an_opt_out() {
             .automatic_updates
     );
 }
+
+#[test]
+fn startup_opens_override_minimization_once_and_keep_the_latest_activation_token() {
+    let mut normal = Startup::default();
+    assert_eq!(normal.finish(), None);
+    assert_eq!(normal.request(None).as_deref(), Some(""));
+
+    let mut early = Startup::default();
+    assert_eq!(early.request(None), None);
+    assert_eq!(early.finish().as_deref(), Some(""));
+    assert_eq!(early.finish(), None);
+
+    let mut burst = Startup::default();
+    assert_eq!(burst.request(Some("first".into())), None);
+    assert_eq!(burst.request(Some("second".into())), None);
+    assert_eq!(burst.request(Some(String::new())), None);
+    assert_eq!(burst.finish().as_deref(), Some("second"));
+    assert_eq!(burst.request(Some("late".into())).as_deref(), Some("late"));
+}
