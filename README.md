@@ -805,7 +805,9 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 The Tauri build runs `tsc --noEmit` and Vite before compiling the native executable into
 `apps/desktop/src-tauri/target/debug/`. Use `pnpm exec nx build desktop` to check and build only the frontend
 into `apps/desktop/dist/`. To build release installers locally, run `pnpm exec nx run desktop:tauri-build`.
-CI skips packaging and publishing. The Windows build and tests need a Windows runner. On Linux x86-64,
+Regular CI skips packaging. The [desktop release workflow](docs/desktop-distribution.md)
+builds installers and signed updates for desktop tags. Publishing is manual.
+The Windows build and tests need a Windows runner. On Linux x86-64,
 the tests compile a mock Steam library with `cc` to exercise live saves and clears. To check discovery
 and reads against a running, signed-in native or Flatpak Steam client, run this optional test locally.
 

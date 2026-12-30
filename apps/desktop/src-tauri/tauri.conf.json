@@ -27,6 +27,19 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "publisher": "Wurielle",
+    "linux": {
+      "deb": {
+        "depends": ["bash", "python3", "coreutils", "curl", "util-linux", "libssl3"]
+      },
+      "rpm": {
+        "depends": ["bash", "python3", "coreutils", "curl", "util-linux", "openssl-libs"]
+      }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    },
     "icon": [
       "icons/128x128.png",
       "icons/32x32.png",

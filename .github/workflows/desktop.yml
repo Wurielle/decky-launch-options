@@ -4,6 +4,14 @@ on:
   pull_request:
     paths: &desktop-paths
       - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop-release.yml"
+      - "packages/launch-options-core/**"
+      - "main.py"
+      - "run.py"
+      - "shared.py"
+      - "runner_install.py"
+      - "defaults/dlo-run.sh"
+      - "defaults/dlor-run.sh"
       - "apps/desktop/**"
       - "nx.json"
       - "package.json"
@@ -41,6 +49,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --test apps/desktop/release/artifacts.test.mjs
       - name: Run desktop UI tests
         run: pnpm exec nx test desktop --output-style=static
 
@@ -61,3 +70,7 @@ jobs:
         run: pnpm exec nx run desktop:tauri-build --output-style=static --args="--debug --no-bundle -- --locked"
       - name: Run native tests
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Reject unsigned, corrupt or version-mismatched updates
+        run: >-
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          --lib verifies_and_installs_only_the_signed_fixture -- --ignored
