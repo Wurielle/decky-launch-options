@@ -18,6 +18,8 @@
 ## Table of Contents
 
 - [Installation](#installation)
+    - [Windows x64 desktop](#windows-x64-desktop)
+    - [Decky plugin](#decky-plugin)
 - [Recipes](#recipes)
 - [How to use](#how-to-use)
     - [Add a new tab](#add-a-new-tab)
@@ -39,7 +41,40 @@
 The [desktop app](#desktop-development) works without Decky Loader or the plugin.
 On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md).
 
-**Decky plugin**
+### Windows x64 desktop
+
+These instructions describe [builds from this checkout](#test-and-build).
+The full Windows launcher still needs [verification through Steam](docs/windows-shortcut-validation.md#evidence-and-limits).
+
+For [distribution builds](docs/desktop-distribution.md#choose-an-installer),
+run `Launch-Options-setup.exe` for a current-user installation, or use
+`Launch-Options.msi` for managed deployment. Open **Launch
+Options** from the taskbar or tray after it starts minimized. The app uses
+WebView2 and sets up its [bundled Python and launchers](docs/windows-python.md)
+in your Windows profile at startup. Launcher setup and local launch options
+work offline. You don't need to install Python, PowerShell, Bash or another shell.
+
+Select a Steam game and edit its options with automatic management on, or
+choose **Advanced → Apply** for a one-time change. Viewing a game's page leaves
+its Steam launch options alone. On the first managed edit or **Apply**, the
+app replaces the previous direct command with a launcher and keeps your
+original options. The launcher reads your selections each time you play,
+even with the desktop app closed.
+
+- **Current launch command** previews the combined options. **Settings →
+  Copy DLO command** copies the launcher for your PC. Leave `%command%`
+  intact. Only profile paths containing `%` use `%USERPROFILE%` in the
+  launcher. If you see a profile mismatch warning, check `USERPROFILE`
+  and restart Launch Options before applying or copying the DLO command.
+  Use **Apply** to have the app handle backups.
+- **Non-Steam shortcuts** still use the combined command directly. Automatic
+  management is off for them by default. Avoid pasting the game launcher
+  into a shortcut. Steam's handling of `%command%` there is unverified.
+- In **Settings → Developer options**, use **Open run log** for the most
+  recent launcher run or **Browse recipe logs** for individual helper runs.
+  Review arguments and environment values before sharing a log.
+
+### Decky plugin
 
 > [!IMPORTANT]
 > Decky Plugin Store updates have been [halted until further notice](https://github.com/Wurielle/decky-launch-options/issues/111), please download the plugin from the [releases page](https://github.com/Wurielle/decky-launch-options/releases/latest).
@@ -60,6 +95,18 @@ launch options to quickstart your use of this plugin or create your own
 collection that you can share with others, I recommend checking out
 the [Decky Launch Options Recipes](https://github.com/Wurielle/decky-launch-options-recipes)
 plugin or downloading the version with the recipe store on the [releases page](https://github.com/Wurielle/decky-launch-options/releases/latest).
+
+On Windows x64, a managed Steam game's recipe option can use
+`~/.dlor/run <recipe> <script> [commit] -- %command%`. The launcher resolves
+this shorthand inside the option. Keep it out of Steam's launcher field.
+Supply the script name without an extension. The recipe must provide
+`recipes/<recipe>/scripts/<script>.cmd` for Windows. The Bash examples below
+apply to Linux and SteamOS.
+
+Only use trusted recipes. A full 40-digit lowercase hexadecimal commit hash lets the helper reuse
+a verified cached download offline after the first successful fetch.
+Omitting the commit requests the `dev` branch on each launch.
+If the helper fails, the launcher continues with the game.
 
 ## How to use
 
@@ -702,7 +749,7 @@ original command history in `~/.dlo/backups/<app-id>/` and recipe cache in `~/.d
 available to the desktop app and games. Setup preserves custom or newer scripts and
 reports conflicts.
 
-The native development app (`desktop:tauri-dev`) waits for a managed edit or
+On Linux, the native development app (`desktop:tauri-dev`) waits for a managed edit or
 one-time **Apply** to install missing launchers. Opening a page never changes Steam's
 launch options. The managed Steam field is `~/.dlo/run %command%`.
 **Current launch command** previews the combined options. The launcher reads the shared settings at
@@ -710,8 +757,24 @@ game start, so later changes need no rewrite of the Steam field.
 If only an older desktop library exists, the first save imports it and keeps the local copy.
 If both libraries exist and disagree, saving stops to protect both copies.
 
-On **Windows**, the desktop still stores profiles and backups locally per Steam account and
-writes the combined command directly to Steam.
+On **Windows x64**, the [native launcher](docs/decky-desktop-parity.md#windows-x64)
+uses the active Steam account and game ID at launch. Development builds
+wait for a managed game edit or **Apply** to install missing launchers.
+The desktop app and launcher use the following paths under `%USERPROFILE%`.
+
+| Path | Contents |
+| --- | --- |
+| `.dlo\accounts\<account-id>\settings.json` | Options, selections and saved originals for games and shortcuts on one Steam account |
+| `.dlo\accounts\<account-id>\backups\<app-id>\*.txt` | Original launch options history for that app |
+| `.dlo\debug.log` | Latest game launcher run across accounts |
+| `.dlor\logs\run\` and `.dlor\cache\commands\` | Recipe logs and pinned helper cache |
+
+The account ID is Steam's decimal 32-bit `ActiveUser`. The first save
+imports an older desktop library for that account if its settings file is
+absent. If the two libraries disagree before import, reconcile them before
+editing. The app keeps the old local copy and shows older backups alongside
+new ones in **Original launch options backups**. Saving the library alone
+doesn't convert existing Steam fields.
 
 In **Advanced**, **Apply** installs the managed command once for an eligible unmanaged app
 even with automatic management on. It leaves that setting unchanged. Disable automatic
@@ -760,7 +823,9 @@ Install Node.js 24, pnpm 10.34.4, stable Rust via rustup and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 - **Windows x64** requires the MSVC Rust toolchain, Visual Studio Build Tools with **Desktop development with C++**,
-  the Windows SDK and the Microsoft Edge WebView2 Runtime.
+  the Windows SDK and the Microsoft Edge WebView2 Runtime. Cargo fetches and verifies
+  the pinned Python archive at build time. For an offline build, set
+  [`DLO_WINDOWS_PYTHON_ZIP`](docs/windows-python.md#build) to a local copy.
 - **Linux** requires WebKitGTK 4.1 and the native build dependencies. On Ubuntu 24.04, run
 
   ```sh
@@ -796,6 +861,7 @@ it private. The first run builds a separate Rust example. Orca is optional.
 
 The preview reads the real Steam library, account, launch options and cached artwork using
 the desktop backend. On Linux it also reads shared `~/.dlo` settings and backup history.
+Windows preview simulates direct commands and skips the native launcher and account files.
 **Edits stay in server memory** and survive page reloads. Refresh reads untouched records
 again. The preview cannot write to Steam or your runner, launch games or open folders.
 Browser preferences are tab-local. To use only sample data and temporary files, run
@@ -821,7 +887,9 @@ The Tauri build runs `tsc --noEmit` and Vite before compiling the native executa
 into `apps/desktop/dist/`. To build release installers locally, run `pnpm exec nx run desktop:tauri-build`.
 Regular CI skips packaging. The [desktop release workflow](docs/desktop-distribution.md)
 builds installers and signed updates for desktop tags. Publishing is manual.
-The Windows build and tests need a Windows runner. On Linux x86-64,
+On Windows x64, `cargo test` runs both the game launcher and recipe helper
+suites with bundled Python. See the [isolated launcher and shortcut checks](docs/windows-shortcut-validation.md).
+On Linux x86-64,
 the tests compile a mock Steam library with `cc` to exercise live saves and clears. To check discovery
 and reads against a running, signed-in native or Flatpak Steam client, run this optional test locally.
 

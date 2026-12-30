@@ -63,11 +63,18 @@ controls, responsive layouts and tighter spacing within fields.
 ## Storage and verification
 
 - On Linux, share Decky’s `~/.dlo/settings.json` and backup history. Managed
-  launch options use the literal `~/.dlo/run %command%`. The composed command
-  is a preview. Preserve original commands and valid Decky launchers. Opening
-  a desktop page must not write launch options. Windows retains direct command
-  writes. Never overwrite a running Steam client’s `shortcuts.vdf`.
+  launch options use the literal `~/.dlo/run %command%`. Preserve valid
+  Decky launchers.
+- On native Windows x64, provision the [bundled runtime](docs/windows-python.md)
+  offline. Managed Steam games use the exact `windowsCommand` from
+  `read_runner`. Only Windows non-Steam shortcuts write the composed command
+  directly. Both use `.dlo/accounts/<activeUser>/settings.json` and history
+  under that account in the Windows profile.
+- On Linux and Windows desktop, keep the composed preview separate from the launcher.
+  Preserve original commands. Only switch a game to the launcher on a managed
+  edit or explicit **Apply**. Opening a desktop page must never write launch
+  options. Never overwrite a running Steam client’s `shortcuts.vdf`.
 - Run `pnpm dev:browser` from the root for browser testing. It reads the live
   library and keeps edits in memory. Use `pnpm dev:browser --fixtures` for
-  sample data and temporary files. Never mutate real Steam, `~/.dlo` or
-  user data during verification.
+  sample data and temporary files. Never mutate real Steam, `~/.dlo`, `~/.dlor`
+  or user data during verification.

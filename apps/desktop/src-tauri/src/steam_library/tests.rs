@@ -1,3 +1,7 @@
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "windows_runner.rs"]
+mod windows_runner;
+
 use super::*;
 use std::cell::Cell;
 use tempfile::{TempDir, tempdir};
@@ -735,7 +739,7 @@ fn shortcuts_reject_live_and_mid_save_client_start_or_concurrent_edits() {
         steam.save_target(ID, 42, "new", "-old", id).unwrap_err(),
         shortcuts::LIVE
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     assert!(steam.validate_history(ID, 42, id, true).is_err());
     let started = Cell::new(false);
     let changing = Steam {

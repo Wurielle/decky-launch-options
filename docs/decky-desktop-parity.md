@@ -130,8 +130,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   show **Check for updates automatically** after **Start at login**. It
   defaults on. **Check for updates** also works after opt-out. Only
   **Install and restart** installs the offered version, after edits flush.
-  Keep the app open on failure and let the user retry. A packaged Linux
-  launcher setup warning leaves the library and Settings accessible.
+  Keep the app open on failure and let the user retry. A packaged launcher
+  setup warning on Linux or Windows x64 leaves the library and Settings accessible.
+- **Windows shortcuts.** On native Windows x64, only non-Steam shortcuts
+  keep direct writes of the composed command. Steam's expansion of
+  `%command%` for these shortcuts is unverified. Keep the same account
+  settings, backups and recovery as for [Windows games](#windows-x64).
 - **Integration and timing.** Decky may automatically apply on a Steam app
   page or context menu. Desktop applies on eligible edits or explicit
   **Apply**. Opening a desktop page must never write launch options.
@@ -161,10 +165,68 @@ equivalent text by default.
 
 ## Host capabilities and verification
 
-Linux shares Decky settings and history. Preserve the literal launcher
-`~/.dlo/run %command%` separately from the composed preview. Windows writes
-the composed command directly. Keep launcher copy and run logs on runner
-hosts.
+Keep **Current launch command** as the composed preview for managed games.
+**Copy DLO command** copies the host's launcher. Keep **Open run log** and
+**Browse recipe logs** under **Developer options**. On Linux, preserve
+[Decky's shared settings and history](shared-linux-runners.md) and the
+literal launcher `~/.dlo/run %command%`.
+
+### Windows x64
+
+The native desktop app installs the [bundled runtime](windows-python.md)
+at packaged startup and checks it on a managed game edit or **Apply**.
+Development startup skips installation. Neither installation nor reading
+a page converts existing direct commands. Preserve the saved Original
+when converting a previously composed command. Never capture the launcher
+as Original or wrap it again. Keep one-time **Apply** independent of the
+automatic management preference.
+
+Use the [native launcher](../apps/desktop/src-tauri/src/runner_windows.rs)
+as the source of the Steam field. It quotes the system `cmd.exe` and the
+launcher path. Explicit `run.cmd` prevents another `run` executable
+from taking precedence. For example, a profile with spaces produces
+
+```text
+"C:\Windows\System32\cmd.exe" /d /v:off /s /c ""C:\Users\Alex Smith\.dlo\run.cmd" %command%"
+```
+
+Use the literal absolute profile path unless it contains `%`. Only then use
+`"%USERPROFILE%\.dlo\run.cmd"` so `cmd.exe` expands the path once. Before
+provisioning or applying this form, require `USERPROFILE` to match `home`
+exactly. A mismatch blocks both operations. Keep the command recognizable
+for **Revert** and **Reset**, report `ready: false` and show the profile warning.
+
+> USERPROFILE does not match your Windows profile. Check USERPROFILE and restart Launch Options before applying or copying the DLO command.
+
+- Native Windows `get_library` reports `usesRunner: true` only with an
+  identified account. When `activeUser` is zero, keep games visible
+  read-only and skip `read_runner`. Otherwise pass `{ activeUser }` to
+  `read_runner`, check the returned `activeUser` and use `windowsCommand`
+  verbatim. Linux ignores the account parameter. Keep the Windows browser
+  preview on its in-memory direct command simulation.
+- Use the nonzero decimal Steam account ID (unsigned 32-bit) under the
+  absolute profile directory `home`. Games and shortcuts share
+  `.dlo/accounts/<activeUser>/settings.json`. Use `runner_history` for
+  `backups/<app-id>/*.txt` under the same account. Keep the backup ID's
+  `.txt` extension.
+- Pass `expectedSettings` to `save_runner_catalog`, `save_runner_settings`
+  and `save_launch_options`. Persist settings and required backups before
+  changing the Steam field. Recheck the account, target and prior command
+  and reject stale edits. For Windows shortcuts pass `managed: false` to
+  `save_runner_settings`, then use `save_launch_options` for any direct
+  write with the newly saved settings as the expected value.
+- At launch, `.dlo/run.cmd` runs `.dlo/run.py` with `.dlo/python/python.exe -IB`
+  and the adjacent `shared.py`. The runner reads Steam's `ActiveUser` from
+  `HKCU\Software\Valve\Steam\ActiveProcess` and `SteamAppId` from the process
+  environment. If either is unavailable, pass through Steam's command.
+  Keep the latest run log in `.dlo/debug.log` under the Windows profile.
+- Resolve `~/.dlor/run` inside recipe options to the bundled interpreter
+  and `.dlor/run.py`. The standalone `.dlor/run.cmd` uses that same
+  interpreter. The [recipe helper](../defaults/dlor-run.py) passes the
+  install directory to the recipe's `.cmd` script and starts the game
+  separately, even when the script fails.
+
+### Live shortcuts and verification
 
 Desktop live shortcut editing on x64 Linux and Windows requires verified
 Steam IPC and an existing local `SharedJSContext` owned by the same Steam
@@ -178,4 +240,5 @@ file edit.
 Use isolated fixtures to check success, cancellation, disabled states and
 recovery. Report unverified behavior separately. In particular, keep
 **Paste from clipboard** in scope even when a host denies clipboard access.
-Distinguish simulated checks from live client and controller tests.
+Distinguish [isolated Windows checks](windows-shortcut-validation.md)
+from live client and controller tests.

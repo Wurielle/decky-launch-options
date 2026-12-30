@@ -4,14 +4,40 @@ import {
   resolveLaunchOptions,
 } from "launch-options-core/utils"
 
-// Steam accepts one command string. Keep quoting, escaped characters and
-// Windows paths intact when splitting the wrappers from the app arguments.
-function parse(value: string, shortcutArgs = false) {
-  const tokens: string[] =
-    value.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|["'\\])+/g) ?? []
+// Keep the source spelling for previews and direct writes. On Windows only
+// double quotes group arguments. Backslashes escape a quote in odd runs,
+// never a space or apostrophe in a path.
+function windowsTokens(value: string) {
+  const tokens: string[] = []
+  let start = 0
+  let quoted = false
+  let slashes = 0
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]
+    if (char === '"' && slashes % 2 === 0) quoted = !quoted
+    slashes = char === "\\" ? slashes + 1 : 0
+    if (!quoted && /\s/.test(char)) {
+      if (i > start) tokens.push(value.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (start < value.length) tokens.push(value.slice(start))
+  return tokens
+}
+
+function parse(value: string, windows: boolean, shortcutArgs = false) {
+  const tokens: string[] = windows
+    ? windowsTokens(value)
+    : (value.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|["'\\])+/g) ??
+      [])
   // run.py keeps the entire shortcut Original as arguments, including
   // positional values and Flatpak file-forwarding markers.
-  const marker = shortcutArgs ? -1 : tokens.indexOf("%command%")
+  const marker = shortcutArgs
+    ? -1
+    : tokens.findIndex(
+        (token) =>
+          token === "%command%" || (windows && token === '"%command%"'),
+      )
   let boundary = shortcutArgs ? 0 : marker
   if (boundary < 0) boundary = tokens.findIndex((token) => /^[-+]/.test(token))
   if (boundary < 0) boundary = tokens.length
@@ -22,9 +48,14 @@ function parse(value: string, shortcutArgs = false) {
   const chain = before.lastIndexOf("&&") + 1
   for (let i = chain; i < before.length; i++) {
     const token = before[i]
-    const assignment = /^([A-Za-z_][A-Za-z_0-9]*)=(.*)$/.exec(token)
+    const assignment = (
+      windows ? /^([A-Za-z_][\w.-]*)=(.*)$/ : /^([A-Za-z_][A-Za-z_0-9]*)=(.*)$/
+    ).exec(token)
     if (assignment && before[i - 1] !== "-c")
-      variables.set(assignment[1], assignment[2])
+      variables.set(
+        windows ? assignment[1].toUpperCase() : assignment[1],
+        assignment[2],
+      )
     else prefix.push(token)
   }
   return {
@@ -36,7 +67,11 @@ function parse(value: string, shortcutArgs = false) {
   }
 }
 
-export function steamCommand(settings: Settings, appId: string) {
+export function steamCommand(
+  settings: Settings,
+  appId: string,
+  windows = false,
+) {
   const profile = settings.profiles[appId]
   const original = profile?.originalLaunchOptions ?? ""
   const { checkedIds, activeOptions } = resolveLaunchOptions(
@@ -44,7 +79,10 @@ export function steamCommand(settings: Settings, appId: string) {
     profile,
   )
   const enabled = activeOptions.map((option) => ({
-    ...parse(effectiveLaunchOptionCommand(option, checkedIds.has(option.id))),
+    ...parse(
+      effectiveLaunchOptionCommand(option, checkedIds.has(option.id)),
+      windows,
+    ),
     priority: option.priority,
   }))
   const override =
@@ -53,11 +91,11 @@ export function steamCommand(settings: Settings, appId: string) {
 
   // Match run.py. Higher-priority variables win, while higher-priority
   // wrappers go first. Both sorts retain definition order for ties.
-  const base = parse(original, Number(appId) >= 0x80000000)
+  const base = parse(original, windows, Number(appId) >= 0x80000000)
   // run.py indexes trimmed names in definition order, so the last rule wins.
   const delimiters = new Map(
     settings.environmentVariableMerges.map(({ name, delimiter }) => [
-      String(name).trim(),
+      windows ? String(name).trim().toUpperCase() : String(name).trim(),
       delimiter,
     ]),
   )

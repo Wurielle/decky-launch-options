@@ -39,7 +39,7 @@ pub struct LibrarySnapshot {
     pub can_write: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut_warning: Option<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     pub uses_runner: bool,
 }
 
@@ -168,12 +168,18 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             ipc_status: String::new(),
             can_write: false,
             shortcut_warning: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             uses_runner: true,
             games: games(&self.root)?,
         };
         if let Err(message) = self.populate(&mut snapshot) {
             snapshot.ipc_status = format!("Read only. {message}");
+        }
+        // A Windows library without a known account still lists installed
+        // games, but cannot load an account's settings.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            snapshot.uses_runner = snapshot.active_user != 0;
         }
         // Use the file for discovery. A live editor additionally requires
         // a matching shortcut from this client's own app details API.
@@ -441,7 +447,23 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub fn validate_runner_user(&self, user: u32, write: bool) -> Result<(), String> {
+        match (self.inspect)() {
+            Ok(State::Closed) => self.validate_user(user),
+            // Match populate's read-only fallback for unverified sessions.
+            Err(_) | Ok(State::Running) if !write => self.validate_user(user),
+            Err(message) => Err(message),
+            Ok(State::Running) => Err(EXIT_STEAM.into()),
+            Ok(State::Live { user: active, .. }) if active != user || user == 0 => {
+                Err(CHANGED.into())
+            }
+            Ok(State::Live { pid, .. }) if write => with_steam_ipc(pid, user, |_| Ok(())),
+            Ok(State::Live { .. }) => Ok(()),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     pub fn validate_history(
         &self,
         app: u32,
@@ -449,6 +471,8 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         id: Option<&str>,
         write: bool,
     ) -> Result<(), String> {
+        #[cfg(windows)]
+        self.validate_runner_user(user, write)?;
         if let Some(id) = id {
             self.shortcut_value(app, user, id, None, write)?;
         } else {

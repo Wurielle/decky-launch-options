@@ -9,7 +9,9 @@ name = "launch_options_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+sha2 = "0.11"
 tauri-build = { version = "2", features = [] }
+tempfile = "3"
 
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn"] }
@@ -42,7 +44,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
 tauri = { version = "2", features = ["tray-icon"] }
-windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]

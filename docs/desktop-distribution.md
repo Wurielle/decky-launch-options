@@ -12,8 +12,12 @@
 Keep the AppImage executable at a stable, user-writable path. It needs a compatible
 Linux runtime and FUSE for normal mounting. Linux also requires Bash, Python 3,
 coreutils, curl and util-linux. The bundled [shared launchers](shared-linux-runners.md)
-work without Decky. The installed app provisions them at startup. Windows uses
-WebView2 and writes commands directly.
+work without Decky. The installed app provisions them at startup.
+
+Windows x64 uses WebView2. Both installers ship the same desktop executable
+with [bundled Python and launchers](windows-python.md). The app provisions
+them offline at startup. Managed Steam games switch to the launcher on a
+managed edit or **Apply**. Windows non-Steam shortcuts keep direct commands.
 
 Use one installer type per machine and keep its location across upgrades. The
 AppImage updates in place and login registration targets the image itself. The

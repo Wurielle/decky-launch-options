@@ -100,7 +100,9 @@ enum Request {
         expected_settings: Option<String>,
     },
     #[cfg(target_os = "linux")]
-    ReadRunner,
+    ReadRunner {
+        active_user: Option<u32>,
+    },
     #[cfg(target_os = "linux")]
     SaveRunnerCatalog {
         change: runner::CatalogChange,
@@ -125,6 +127,12 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
         Artwork { .. } | ReadStoreJson { .. } => return Err("Invalid request".into()),
         GetLibrary => {
             let mut snapshot = steam.snapshot()?;
+            // Only the Windows native app has a per-account runner. Keep
+            // browser edits in the existing direct-command simulation.
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                snapshot.uses_runner = false;
+            }
             cache.set_root(&snapshot.steam_path);
             if !platform::fixtures() {
                 snapshot.steam_path.clear();
@@ -165,7 +173,10 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
             )?)
         }
         #[cfg(target_os = "linux")]
-        ReadRunner => json!(runner::Library::current()?.snapshot()?),
+        ReadRunner { active_user } => {
+            let _ = active_user; // Linux shares one library across accounts.
+            json!(runner::Library::current()?.snapshot()?)
+        }
         #[cfg(target_os = "linux")]
         SaveRunnerCatalog { change } => {
             if !platform::fixtures() {

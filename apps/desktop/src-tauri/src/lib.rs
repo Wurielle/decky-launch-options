@@ -18,6 +18,9 @@ mod offline;
 mod platform;
 #[cfg(target_os = "linux")]
 mod runner;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "runner_windows.rs"]
+mod runner;
 mod shortcuts;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod steam_ipc;
@@ -25,6 +28,8 @@ mod steam_library;
 mod store;
 mod vdf;
 mod window_state;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_runtime;
 
 use steam_library::{LibrarySnapshot, SaveResult, Steam};
 use tauri::Manager;
@@ -86,19 +91,29 @@ async fn read_runner() -> Result<runner::Snapshot, String> {
         .map_err(|e| e.to_string())?
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tauri::command]
+async fn read_runner(active_user: u32) -> Result<runner::Snapshot, String> {
+    with_steam(move |steam| {
+        steam.validate_runner_user(active_user, false)?;
+        runner::Library::current()?.snapshot(active_user)
+    })
+    .await
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[tauri::command]
 async fn save_runner_catalog(change: runner::CatalogChange) -> Result<(), String> {
     with_steam(move |steam| steam.save_runner_catalog(&runner::Library::current()?, &change)).await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[tauri::command]
 async fn save_runner_settings(change: runner::Change) -> Result<(), String> {
     with_steam(move |steam| steam.save_runner_settings(&runner::Library::current()?, &change)).await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 #[tauri::command]
 async fn runner_history(
     app_id: u32,
@@ -113,7 +128,10 @@ async fn runner_history(
             shortcut_id.as_deref(),
             !matches!(operation, runner::History::List),
         )?;
-        runner::Library::current()?.history(app_id, operation)
+        #[cfg(target_os = "linux")]
+        return runner::Library::current()?.history(app_id, operation);
+        #[cfg(windows)]
+        return runner::Library::current()?.history(active_user, app_id, operation);
     })
     .await
 }
@@ -130,7 +148,16 @@ async fn save_launch_options(
     with_steam(move |steam| {
         #[cfg(target_os = "linux")]
         runner::Library::current()?.before_apply(expected_settings.as_deref(), &launch_options)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        steam.validate_runner_user(active_user, true)?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let _guard = runner::Library::current()?.before_apply(
+            active_user,
+            expected_settings.as_deref(),
+            &launch_options,
+            shortcut_id.is_some(),
+        )?;
+        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let _ = expected_settings;
         steam.save_target(
             app_id,
@@ -183,7 +210,10 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(target_os = "linux")]
             instance::listen(app.handle(), socket)?;
-            #[cfg(all(target_os = "linux", not(dev)))]
+            #[cfg(all(
+                not(dev),
+                any(target_os = "linux", all(windows, target_arch = "x86_64"))
+            ))]
             runner::bootstrap();
             window_state::setup(app)?;
             Ok(())
@@ -212,13 +242,13 @@ pub fn run() {
             run_app,
             open_app_folder,
             get_live_launch_options,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             read_runner,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             save_runner_catalog,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             save_runner_settings,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             runner_history,
             save_launch_options
         ])

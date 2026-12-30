@@ -2,8 +2,8 @@
 
 A Linux desktop installation can manage games without Decky. Both apps use
 the same files for the same OS user. The Steam launch field remains exactly
-`~/.dlo/run %command%`. The composed command is a preview. Windows keeps its
-direct-write workflow.
+`~/.dlo/run %command%`. The composed command is a preview. For Windows x64,
+see the [Windows launcher and shortcut exception](decky-desktop-parity.md#windows-x64).
 
 ## Files and provenance
 
@@ -17,7 +17,8 @@ direct-write workflow.
 The DLOR script is the project's MIT-licensed `defaults/dlor-run.sh` from
 `origin/with-store` at `d7a7e5f1b61db00a689de1d40abb6f6914c0c1e3`. Its
 SHA-256 is `4f97e9bab59092dbb096ae7a454e3322fb52deb6b30989f5bb866aaff9e8618b`.
-The two Python sources also match that revision. See [LICENSE](../LICENSE).
+The shared [run.py](../run.py) now also handles Windows launches.
+See [LICENSE](../LICENSE).
 The Bash entry point replaces the old plugin-directory and desktop-only
 delegates. It invokes `/usr/bin/python3 -EsSB` on the shared script, using
 only the standard library and the adjacent helper.

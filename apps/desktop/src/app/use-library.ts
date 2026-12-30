@@ -113,7 +113,9 @@ export function useLibrary() {
             ? await readOptions(target, activeUser, app?.shortcutId)
             : app!.launchOptions
       if (id !== request.current) return
-      const runner = snapshot.usesRunner ? await readRunner() : undefined
+      const runner = snapshot.usesRunner
+        ? await readRunner(activeUser)
+        : undefined
       if (id !== request.current) return
       if (runner) events.updateRunner(runner)
       let core: DesktopCore | Catalog

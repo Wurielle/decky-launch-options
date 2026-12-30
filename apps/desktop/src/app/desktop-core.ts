@@ -18,7 +18,12 @@ import {
   normalizeSettings,
   resolveLaunchOptions,
 } from "launch-options-core/utils"
-import { runnerLibrary, runnerHistory, type RunnerSnapshot } from "./runner"
+import {
+  runnerLibrary,
+  runnerHistory,
+  settingsKey,
+  type RunnerSnapshot,
+} from "./runner"
 import {
   copyToClipboard,
   formatExecutablePath,
@@ -55,7 +60,6 @@ const preferences: PlatformAdapter["preferences"] = {
 }
 export const libraryPreferences = () =>
   createPreferencesStore({ preferences }, scopes)
-const settingsKey = (account: number) => "dlo.desktop.steam." + account
 const appliedCommandKey = (account: number, id: string) =>
   settingsKey(account) + ".applied." + id
 function stored(account: number): Settings {
@@ -87,7 +91,7 @@ export function optionCounts(
 ) {
   const counts = new Map<number, number>()
   try {
-    const shared = runner && runnerLibrary(runner, settingsKey(account))
+    const shared = runner && runnerLibrary(runner, account)
     const settings = shared?.settings ?? stored(account)
     const enabled = libraryPreferences().state.autoManageByScope
     const count = (profile?: Profile) =>
@@ -141,7 +145,7 @@ export async function openCatalog(
   runner?: RunnerSnapshot,
 ) {
   const key = settingsKey(account)
-  const shared = runner && runnerLibrary(runner, key)
+  const shared = runner && runnerLibrary(runner, account)
   let expected = localStorage.getItem(key)
   let data = shared?.settings ?? stored(account)
   async function noProfile(): Promise<never> {
@@ -154,7 +158,7 @@ export async function openCatalog(
     loadSettings: async () => data,
     async saveSettings(next) {
       if (!writable) throw new Error("Launch options are read-only.")
-      if (shared) events.updateRunner(await shared.saveCatalog(account, next))
+      if (shared) events.updateRunner(await shared.saveCatalog(next))
       else {
         if (localStorage.getItem(key) !== expected)
           throw new Error("Library changed. Reload before editing.")
@@ -210,8 +214,9 @@ export async function openCore(
   // Direct writes have no launcher to distinguish Revert from a previously
   // composed command. Only the former may become Original on another Apply.
   const restoredKey = appliedKey + ".restored"
-  function recordDirectWrite(value: string) {
-    localStorage.setItem(appliedKey, value)
+  function recordWrite(value: string) {
+    if (!launcher) localStorage.setItem(appliedKey, value)
+    else localStorage.removeItem(appliedKey)
     if (
       !automatic(data) &&
       value &&
@@ -221,20 +226,24 @@ export async function openCore(
     else localStorage.removeItem(restoredKey)
   }
   function needsOriginal() {
-    return (
-      current &&
-      !data.profiles[id]?.originalLaunchOptions &&
-      (shared
-        ? shared.status(current) === "unmanaged" &&
-          localStorage.getItem(appliedKey) !== current
-        : localStorage.getItem(restoredKey) === current)
-    )
+    if (!current || data.profiles[id]?.originalLaunchOptions) return false
+    const restored = localStorage.getItem(restoredKey) === current
+    if (!shared) return restored
+    if (shared.status(current) !== "unmanaged") return false
+    return windows
+      ? restored || !shared.wasDirect(id, current, appliedKey)
+      : localStorage.getItem(appliedKey) !== current
   }
   const backupKey = key + ".backups." + id
   const backups = (): OriginalLaunchOptionsBackup[] =>
     JSON.parse(localStorage.getItem(backupKey) ?? "[]")
   let current = command
-  const shared = runner && runnerLibrary(runner, key)
+  const shared = runner && runnerLibrary(runner, account)
+  const windows = !!runner?.windowsCommand
+  // Windows shortcuts share the account file and history, but Steam's
+  // placeholder expansion for these targets has not been verified.
+  const launcher = windows && shortcutId ? undefined : shared
+  const compose = (settings: Settings) => steamCommand(settings, id, windows)
   let data = shared
     ? { ...shared.settings, profiles: { ...shared.settings.profiles } }
     : stored(account)
@@ -255,19 +264,20 @@ export async function openCore(
   }
   const listeners = new Set<(snapshot: StoreAppSnapshot) => void>()
   const snapshot = (): StoreAppSnapshot => {
-    const exact = shared
-      ? shared.exact(current)
-      : current === steamCommand(data, id)
+    const status = shared?.status(current) ?? "unmanaged"
+    const exact = launcher ? launcher.exact(current) : current === compose(data)
     return {
       appId: id,
       profileKey: id,
       autoManageScopeId: scope,
       currentCommand: current,
-      status: shared
-        ? shared.status(current)
-        : current === data.profiles[id]?.originalLaunchOptions || !exact
-          ? "unmanaged"
-          : "managed",
+      status: launcher
+        ? status
+        : status !== "unmanaged"
+          ? "unknown"
+          : current === data.profiles[id]?.originalLaunchOptions || !exact
+            ? "unmanaged"
+            : "managed",
       isExactManagedCommand: exact,
       isAuthoritative: writable,
     }
@@ -288,8 +298,8 @@ export async function openCore(
       listApps: false,
     },
     toProfileKey: (app) => app,
-    isLauncherReady: async () => shared?.snapshot().ready ?? false,
-    getManagedCommand: async () => shared?.command ?? null,
+    isLauncherReady: async () => launcher?.snapshot().ready ?? false,
+    getManagedCommand: async () => launcher?.command ?? null,
     subscribeApp(_, listener) {
       listeners.add(listener)
       listener(snapshot())
@@ -299,8 +309,18 @@ export async function openCore(
       if (!writable || app !== id)
         throw new Error("Launch options are read-only.")
       await serialize(async () => {
+        if (
+          windows &&
+          shared &&
+          shared.status(value) !== "unmanaged" &&
+          (value !== launcher?.command ||
+            value === data.profiles[id]?.originalLaunchOptions)
+        )
+          throw new Error(
+            "Original launch options cannot invoke the DLO runner.",
+          )
         if (!shared && current === value) {
-          recordDirectWrite(current)
+          recordWrite(current)
           return
         }
         const result =
@@ -320,7 +340,7 @@ export async function openCore(
           )
         current = value
         events.updated(value)
-        if (!shared) recordDirectWrite(value)
+        if (!launcher || windows) recordWrite(value)
         for (const listener of listeners) listener(snapshot())
       })
     },
@@ -337,21 +357,15 @@ export async function openCore(
   let prepared = false
   async function saveShared(next: Settings, enabled = automatic(next)) {
     if (!shared) return
-    const result = await shared.save(
-      account,
-      appId,
-      current,
-      next,
-      enabled,
-      shortcutId,
-    )
+    const result = await shared.save(appId, current, next, enabled, shortcutId)
     prepared = enabled
     events.updateRunner?.(result)
   }
   let lastOriginal = data.profiles[id]?.originalLaunchOptions
   const platform: PlatformAdapter = {
     preferences,
-    formatExecutablePath: (path) => formatExecutablePath(path, !!shared),
+    formatExecutablePath: (path) =>
+      formatExecutablePath(path, !!shared && !windows),
     pickFile,
     copyToClipboard,
     getDebugLog,
@@ -367,7 +381,7 @@ export async function openCore(
         next.profiles[id]?.overrideCommand !==
         data.profiles[id]?.overrideCommand
       data = next
-      if (!shared) for (const listener of listeners) listener(snapshot())
+      if (!launcher) for (const listener of listeners) listener(snapshot())
       schedule(originalChanged || overrideChanged)
     },
     listBackups: async () =>
@@ -510,9 +524,9 @@ export async function openCore(
           wasDisabled = false
           if (shared && !prepared) await serialize(() => saveShared(data))
           if (disposed || job !== revision || !automatic(data)) return
-          if (!shared) await store.writeAppCommand(id, steamCommand(data, id))
-          else if (shared.status(current) === "unmanaged")
-            await store.writeAppCommand(id, shared.command)
+          if (!launcher) await store.writeAppCommand(id, compose(data))
+          else if (launcher.status(current) === "unmanaged")
+            await store.writeAppCommand(id, launcher.command)
         } else {
           wasDisabled = true
           if (!shared) localStorage.setItem(appliedKey, current)
@@ -545,7 +559,7 @@ export async function openCore(
       schedule()
   })
   // Desktop already captured Original when opening this profile. Preserve any
-  // edits to it. Installing the Linux runner and writing a direct command both
+  // edits to it. Installing the runner and writing a direct command both
   // require a durable profile before the native compare-and-set.
   function applyManagedCommand(reviewed: StoreAppSnapshot) {
     return core.sync.runForProfile(id, async () => {
@@ -599,13 +613,15 @@ export async function openCore(
         })
       else localStorage.setItem(key, JSON.stringify(data))
       verifyApply()
-      const value = shared?.command ?? steamCommand(data, id)
+      const value = launcher?.command ?? compose(data)
       await store.writeAppCommand(id, value)
       failure = undefined
       events.synced()
       return {
         currentLaunchOptions: value,
-        originalLaunchOptions: original,
+        originalLaunchOptions: windows
+          ? (data.profiles[id]?.originalLaunchOptions ?? "")
+          : original,
         launcherReady: true,
       }
     })
@@ -626,8 +642,8 @@ export async function openCore(
     // Preview the live draft without changing the authoritative Steam snapshot.
     previewCommand: () =>
       automatic(core.settings.store.state) ||
-      (shared && shared.status(current) === "managed")
-        ? steamCommand(core.settings.store.state, id)
+      (launcher && launcher.status(current) === "managed")
+        ? compose(core.settings.store.state)
         : current,
     onNotify: events.notify,
     async flush() {

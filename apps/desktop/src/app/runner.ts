@@ -9,15 +9,51 @@ import { normalizeSettings } from "launch-options-core/utils"
 import { steamCommand } from "./options"
 
 export const runnerCommand = "~/.dlo/run %command%"
+export const settingsKey = (account: number) => "dlo.desktop.steam." + account
 
 export interface RunnerSnapshot {
   home: string
   settings: string | null
   ready: boolean
   warning?: string
+  windowsCommand?: string
+  activeUser?: number
 }
 
-export const readRunner = () => invoke<RunnerSnapshot>("read_runner")
+function checkAccount(snapshot: RunnerSnapshot, activeUser: number) {
+  if (
+    snapshot.windowsCommand === undefined &&
+    snapshot.activeUser === undefined &&
+    snapshot.home.startsWith("/")
+  )
+    return
+  if (
+    !snapshot.windowsCommand ||
+    snapshot.activeUser !== activeUser ||
+    !Number.isInteger(activeUser) ||
+    activeUser <= 0 ||
+    activeUser > 0xffffffff
+  )
+    throw new Error("Library changed. Reload before editing.")
+}
+
+export async function readRunner(activeUser: number) {
+  const snapshot = await invoke<RunnerSnapshot>("read_runner", { activeUser })
+  checkAccount(snapshot, activeUser)
+  return snapshot
+}
+
+// Only the native command authorizes Reset. Other spellings, shell wrappers
+// and references to the Python entry point must never become Original.
+function windowsStatus(command: string, launcher: string) {
+  if (command === launcher) return "managed"
+  const path = command.replace(/["^]/g, "").replace(/\\/g, "/")
+  return /(?:^|[/\s=&|()'])\.dlo\/+(?:\.\/+)*run(?:\.cmd|\.py)?(?=$|[\s'&|()<>;,])/i.test(
+    path,
+  )
+    ? "unknown"
+    : "unmanaged"
+}
 
 export function runnerHistory(
   activeUser: number,
@@ -36,7 +72,7 @@ export function runnerHistory(
   })
 }
 
-function parse(raw: string | null) {
+function parse(raw: string | null, file: string) {
   if (raw === null) return {}
   const value = JSON.parse(raw)
   if (
@@ -46,22 +82,29 @@ function parse(raw: string | null) {
     ("profiles" in value && !value.profiles) ||
     ("launchOptions" in value && !value.launchOptions)
   )
-    throw new Error(
-      "Invalid ~/.dlo/settings.json. Repair the file before editing.",
-    )
+    throw new Error("Invalid " + file + ". Repair the file before editing.")
   return value
 }
 
-// One Linux user library is shared across devices and Steam accounts. Never
-// merge two different catalogs implicitly: IDs and global defaults can collide.
-export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
+// Linux shares a library across Steam accounts. Windows scopes it to one
+// account. Never implicitly merge catalogs with conflicting IDs or defaults.
+export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
+  checkAccount(snapshot, account)
+  const key = settingsKey(account)
+  const { windowsCommand } = snapshot
+  const file = windowsCommand
+    ? snapshot.home + "\\.dlo\\accounts\\" + account + "\\settings.json"
+    : "~/.dlo/settings.json"
   const short = "~/.dlo/run"
   const info = {
     SHORT_SH_COMMAND_PATH: short,
     FULL_SH_COMMAND_PATH: snapshot.home + "/.dlo/run",
-    COMMAND: runnerCommand,
+    COMMAND: windowsCommand ?? runnerCommand,
   }
-  const status = (command: string) => classifyCommand(command, info)
+  const status = (command: string) =>
+    windowsCommand
+      ? windowsStatus(command, windowsCommand)
+      : classifyCommand(command, info)
   const recipeLauncher = {
     SHORT_SH_COMMAND_PATH: "~/.dlor/run",
     FULL_SH_COMMAND_PATH: snapshot.home + "/.dlor/run",
@@ -69,23 +112,44 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
   }
   const migrated = key + ".migrated"
   const legacy = localStorage.getItem(key)
-  const pending = legacy && !localStorage.getItem(migrated)
-  const raw = parse(snapshot.settings)
-  const fromLocal = pending && !snapshot.settings
-  const settings = normalizeSettings(fromLocal ? parse(legacy) : raw)
+  const pending = legacy !== null && !localStorage.getItem(migrated)
+  const fromLocal = pending && snapshot.settings === null
+  const raw = parse(fromLocal ? legacy : snapshot.settings, file)
+  const settings = normalizeSettings(raw)
   if (
     pending &&
     snapshot.settings &&
-    JSON.stringify(normalizeSettings(parse(legacy))) !==
+    JSON.stringify(normalizeSettings(parse(legacy, file))) !==
       JSON.stringify(settings)
   )
     throw new Error(
-      "Desktop and ~/.dlo/settings.json contain different libraries. Reconcile them before editing. Both copies are unchanged.",
+      "Desktop and " +
+        file +
+        " contain different libraries. Reconcile them before editing. Both copies are unchanged.",
     )
   if (legacy && !pending && !snapshot.settings)
     throw new Error(
-      "The shared ~/.dlo/settings.json is missing. Restore it before editing.",
+      "The shared " + file + " is missing. Restore it before editing.",
     )
+
+  // A catalog edit can migrate every profile before its individual Steam
+  // field changes. Compare against the old definitions as well as the last
+  // confirmed direct write, even if Original was empty.
+  let previous: Settings | undefined
+  function wasDirect(id: string, current: string, appliedKey: string) {
+    if (localStorage.getItem(appliedKey) === current) return true
+    if (
+      windowsCommand &&
+      settings.profiles[id] &&
+      steamCommand(settings, id, true) === current
+    )
+      return true
+    if (!legacy) return false
+    if (steamCommand(settings, id) === current) return true
+    if (!windowsCommand || pending) return false
+    previous ??= normalizeSettings(parse(legacy, file))
+    return !!previous.profiles[id] && steamCommand(previous, id) === current
+  }
 
   function profile(
     id: string,
@@ -100,11 +164,13 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     if (
       !current ||
       status(current) !== "unmanaged" ||
+      (windowsCommand &&
+        !saved &&
+        localStorage.getItem(appliedKey) === current) ||
       (saved &&
         (!scopeEnabled ||
           saved.disableAutoManageLaunchOptions ||
-          localStorage.getItem(appliedKey) === current ||
-          (legacy && steamCommand(settings, id) === current)))
+          wasDirect(id, current, appliedKey)))
     )
       return saved
     return profileFactory({ ...saved, originalLaunchOptions: current })
@@ -117,11 +183,20 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     if (pending) localStorage.setItem(migrated, "true")
     return state
   }
-  async function saveCatalog(activeUser: number, next: Settings) {
+  function checkMigration() {
+    if (
+      windowsCommand &&
+      state === snapshot &&
+      localStorage.getItem(key) !== legacy
+    )
+      throw new Error("Library changed. Reload before editing.")
+  }
+  async function saveCatalog(next: Settings) {
+    checkMigration()
     const serialized = JSON.stringify({ ...raw, ...next })
     await invoke("save_runner_catalog", {
       change: {
-        activeUser,
+        activeUser: account,
         expectedSettings: state.settings,
         settings: serialized,
       },
@@ -129,21 +204,30 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     return recordSave(serialized)
   }
   async function save(
-    activeUser: number,
     appId: number,
     expectedValue: string,
     next: Settings,
-    managed: boolean,
+    apply: boolean,
     shortcutId?: string,
   ) {
+    checkMigration()
+    const managed = apply && !(windowsCommand && shortcutId)
     const id = String(appId)
-    if (managed && status(expectedValue) === "unknown")
+    const existing = status(expectedValue)
+    if (
+      apply &&
+      (existing === "unknown" || (!managed && existing === "managed"))
+    )
       throw new Error(
-        "Cannot safely identify the existing ~/.dlo/run invocation. Check the app’s launch options before applying.",
+        "Cannot safely identify the existing " +
+          (windowsCommand ? "DLO runner" : "~/.dlo/run") +
+          " invocation. Check the app’s launch options before applying.",
       )
     const original = next.profiles[id]?.originalLaunchOptions ?? ""
     if (status(original) !== "unmanaged")
       throw new Error("Original launch options cannot invoke the DLO runner.")
+    if (windowsCommand && status(steamCommand(next, id, true)) !== "unmanaged")
+      throw new Error("Launch options cannot invoke the DLO runner.")
     const saved = settings.profiles[id]?.originalLaunchOptions
     const originals = [...new Set([saved, expectedValue, original])].filter(
       (value): value is string =>
@@ -152,7 +236,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     const serialized = JSON.stringify({ ...raw, ...next })
     await invoke("save_runner_settings", {
       change: {
-        activeUser,
+        activeUser: account,
         appId,
         expectedValue,
         expectedSettings: state.settings,
@@ -162,6 +246,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
         // expansion or wrapper may still need the recipe launcher.
         needsRecipeRunner:
           managed &&
+          !windowsCommand &&
           classifyCommand(steamCommand(next, id), recipeLauncher) !==
             "unmanaged",
         ...(shortcutId && { shortcutId }),
@@ -175,10 +260,14 @@ export function runnerLibrary(snapshot: RunnerSnapshot, key: string) {
     settings,
     status,
     profile,
+    wasDirect,
     save,
     saveCatalog,
     snapshot: () => state,
-    exact: (value: string) => appLaunchOptionsIsDloCommand(value, info),
+    exact: (value: string) =>
+      windowsCommand
+        ? value === windowsCommand
+        : appLaunchOptionsIsDloCommand(value, info),
     command: info.COMMAND,
   }
 }

@@ -34,7 +34,7 @@ interface SaveResult {
 
 export async function getLibrary() {
   const library = await invoke<LibrarySnapshot>("get_library")
-  if (library.usesRunner) library.runner = await readRunner()
+  if (library.usesRunner) library.runner = await readRunner(library.activeUser)
   return library
 }
 

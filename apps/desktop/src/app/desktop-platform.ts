@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { copyCommand } from "launch-options-core/clipboard"
-import { runnerCommand } from "./runner"
+import { runnerCommand, type RunnerSnapshot } from "./runner"
 
 export const getDebugLog = () => invoke<string | null>("get_debug_log")
 export const pickFile = () => invoke<string | null>("pick_file")
@@ -13,8 +13,12 @@ export const readLogFile = (path: string) =>
 
 export const copyToClipboard = (text: string) =>
   navigator.clipboard.writeText(text)
-export const copyRunnerCommand = () =>
-  copyCommand({ copyToClipboard }, { copyCommand: true }, runnerCommand)
+export const copyRunnerCommand = (runner: RunnerSnapshot) =>
+  copyCommand(
+    { copyToClipboard },
+    { copyCommand: true },
+    runner.windowsCommand ?? runnerCommand,
+  )
 
 export function formatExecutablePath(path: string, linux: boolean) {
   if (!linux) return /\s/.test(path) ? `"${path}"` : path

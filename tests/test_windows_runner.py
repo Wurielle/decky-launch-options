@@ -1,0 +1,200 @@
+"""Run with python.exe -IB tests/test_windows_runner.py on Windows."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import run
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'requires Windows')
+class WindowsRunner(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "User's profile & 雪"
+        self.dlo = self.home / '.dlo'
+        self.dlo.mkdir(parents=True)
+        self.log = self.dlo / 'debug.log'
+        self.trace = self.home / 'launches'
+        self.game = self.home / 'my game.py'
+        self.game.write_text(
+            'import json, os, sys\n'
+            'with open(os.environ["DLO_TRACE"], "a") as out:\n'
+            '    print(json.dumps([sys.argv[1:], os.getenv("DLO_TEST")]), file=out)\n'
+            'sys.exit(int(os.environ.get("DLO_TEST_EXIT", "37")))\n'
+        )
+        self.flags = ['--AppId=999', 'two words', '雪', 'C:\\Game Files\\', '', r'a\b\c']
+        self.args = [sys.executable, '-IB', str(self.game), *self.flags]
+        self.profile = {'state': {}}
+        self.settings = {'profiles': {'42': self.profile}, 'launchOptions': []}
+        self.account = self.dlo / 'accounts' / '4294967295' / 'settings.json'
+        self.account.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, USERPROFILE=str(self.home), HOME=str(self.home),
+                                     SteamAppId='42', STEAM_COMPAT_APP_ID='999', DLO_TRACE=str(self.trace)))
+        os.environ.pop('DLO_TEST', None)
+        os.environ.pop('DLO_TEST_EXIT', None)
+        self.enterContext(patch.multiple(run, SETTINGS_FOLDER_PATH=str(self.dlo),
+                                         SETTINGS_PATH=str(self.dlo / 'settings.json'),
+                                         DLO_COMMAND_PATH=str(self.dlo / 'run'), LOG_FILE=str(self.log)))
+        self.enterContext(patch.object(sys, 'argv', ['run.py', *self.args]))
+        self.open_key = self.enterContext(patch('winreg.OpenKey'))
+        self.query = self.enterContext(patch('winreg.QueryValueEx', return_value=(4294967295, 4)))
+
+    def launch(self, flags=None, env=None):
+        self.account.write_text(json.dumps(self.settings), encoding='utf-8')
+        self.trace.unlink(missing_ok=True)
+        self.assertEqual(run.main(), 37)
+        self.assertEqual(json.loads(self.trace.read_text()), [self.flags if flags is None else flags, env])
+        self.assertNotIn('DLO_TEST', os.environ)
+
+    def test_account_options_and_log(self):
+        import winreg
+        self.profile.update(state={'mine': True}, originalLaunchOptions='DLO_TEST=base %command% -old')
+        self.settings['environmentVariableMerges'] = [{'name': 'DLO_TEST', 'delimiter': ';'}]
+        self.settings['launchOptions'] = [
+            {'id': 'low', 'on': 'DLO_TEST=low %command% -low', 'enableGlobally': True},
+            {'id': 'mine', 'on': 'DLO_TEST="high value" %command% -high', 'valueId': 'group', 'priority': 10},
+            {'id': 'other', 'on': '-wrong', 'valueId': 'group', 'enableGlobally': True},
+            {'id': 'restricted', 'requireExplicitSelection': True, 'off': '-wrong'},
+        ]
+        self.launch([*self.flags, '-old', '-high', '-low'], 'base;low;high value')
+        self.open_key.assert_called_once_with(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam\ActiveProcess')
+        self.query.assert_called_once_with(self.open_key.return_value.__enter__.return_value, 'ActiveUser')
+        log = self.log.read_text(encoding='utf-8')
+        self.assertIn('AppID: 42', log)
+        self.assertIn('DLO_TEST=base;low;high value', log)
+        self.assertIn('雪', log)
+
+    def test_invalid_context_never_guesses_an_account_or_app(self):
+        self.settings['launchOptions'] = [{'id': 'global', 'on': '-wrong', 'enableGlobally': True}]
+        (self.dlo / 'settings.json').write_text(json.dumps(self.settings))
+        for value in ('', '0', '-1', '+42', '٤٢', '4294967296', '42 '):
+            with patch.dict(os.environ, SteamAppId=value):
+                self.launch()
+        self.open_key.assert_not_called()
+        for user in [(0, 4), (-1, 4), (4294967296, 4), ('4294967295', 1), (4294967295, 11), (7, 4)]:
+            self.query.return_value = user
+            self.launch()
+        self.open_key.side_effect = PermissionError()
+        self.launch()
+
+    def test_shortcut_and_windows_arguments(self):
+        os.environ['SteamAppId'] = '3000000000'
+        self.settings['profiles'] = {'3000000000': self.profile}
+        extra = [r'C:\path=1\game', '--', 'space & 雪', 'C:\\Folder Name\\', 'a"b', '%PATH%', '']
+        self.profile['originalLaunchOptions'] = subprocess.list2cmdline(extra)
+        self.launch([*self.flags, *extra])
+
+    def test_override_and_failed_start_restore_the_original(self):
+        self.profile.update(overrideCommandEnabled=True,
+                            overrideCommand=subprocess.list2cmdline([*self.args[:3], 'replacement']))
+        self.settings['launchOptions'] = [{'id': 'global', 'on': 'DLO_TEST=yes %command% -new', 'enableGlobally': True}]
+        self.launch(['replacement', '-new'], 'yes')
+        self.profile['overrideCommand'] = f'"{self.home}\\missing game.exe"'
+        self.launch()
+        self.profile['overrideCommand'] = f'"{self.home}\\missing wrapper.cmd"'
+        self.launch()
+
+    def test_bad_settings_or_unwritable_log_still_launch(self):
+        self.settings['profiles'] = []
+        self.launch()
+        self.log.unlink()
+        self.log.mkdir()
+        self.settings['profiles'] = {'42': {'originalLaunchOptions': '%command% --ok'}}
+        self.launch([*self.flags, '--ok'])
+
+    def test_no_retry_after_spawn(self):
+        with patch.object(subprocess, 'Popen') as spawn:
+            spawn.return_value.wait.side_effect = OSError()
+            with self.assertRaises(OSError):
+                run.launch_windows(self.args, ['override.exe'], {}, [])
+            spawn.assert_called_once()
+
+    def test_batch_wrapper_forwards_remaining_arguments(self):
+        wrapper = self.home / 'my wrapper.cmd'
+        wrapper.write_bytes(b'@echo off\r\n%*\r\nexit /b %errorlevel%\r\n')
+        self.profile['originalLaunchOptions'] = f'"{wrapper}" %command% "a&b" "%PATH%"'
+        self.launch([*self.flags, 'a&b', '%PATH%'])
+
+    def test_pre_commands_and_failed_chain(self):
+        self.profile['originalLaunchOptions'] = (
+            'cd /d "%USERPROFILE%" && echo "a && b" > launches.pre && '
+            'set "DLO_TEST=setup" && %command% "a&b" "%PATH%"'
+        )
+        self.launch([*self.flags, 'a&b', '%PATH%'], 'setup')
+        self.assertEqual(Path(str(self.trace) + '.pre').read_text().strip(), '"a && b"')
+        self.assertIn('[Pre-launch Shell Commands]', self.log.read_text(encoding='utf-8'))
+        self.trace.unlink()
+        self.profile['originalLaunchOptions'] = 'exit /b 19 && %command%'
+        self.account.write_text(json.dumps(self.settings))
+        self.assertEqual(run.main(), 19)
+        self.assertFalse(self.trace.exists())
+
+    def test_recursion_guards_and_missing_recipe(self):
+        self.settings['launchOptions'] = [{'id': 'recipe', 'on': '~/.dlor/run mod install -- %command% -new',
+                                           'enableGlobally': True}]
+        for command in ('~/.dlo/run %command%', r'"%USERPROFILE%\.DLO\RUN.CMD" %command%',
+                        f'cmd.exe /d /s /c ""{self.dlo}\\run.cmd" %command%"'):
+            self.profile.update(originalLaunchOptions=command, overrideCommandEnabled=True, overrideCommand=command)
+            self.launch([*self.flags, '-new'])
+            self.assertIn('[Skipped Wrappers', self.log.read_text(encoding='utf-8'))
+        self.profile['originalLaunchOptions'] = f'"{self.dlo}\\run.cmd" %command% -old'
+        self.launch([*self.flags, '-old', '-new'])
+
+    def test_recipe_uses_same_interpreter_without_a_shell(self):
+        dlor = self.home / '.dlor'
+        dlor.mkdir()
+        (dlor / 'run.py').write_text(
+            'import sys, subprocess\n'
+            'assert sys.flags.isolated and sys.flags.dont_write_bytecode\n'
+            'assert sys.argv[1:5] == ["mod", "install", "a" * 40, "--"]\n'
+            'sys.exit(subprocess.call(sys.argv[5:]))\n'
+        )
+        self.profile['originalLaunchOptions'] = '~/.dlor/run mod install ' + 'a' * 40 + ' -- %command% -new'
+        with patch.object(run, 'windows_shell', side_effect=AssertionError):
+            self.launch([*self.flags, '-new'])
+
+    def test_shim_offline_without_path_or_registry(self):
+        python = Path(sys.executable).parent
+        if not list(python.glob('python*._pth')):
+            self.skipTest('requires embedded CPython')
+        (self.dlo / 'python').mkdir()
+        for pattern in ('python.exe', '*.dll', 'python*.zip', 'python*._pth', '*.pyd'):
+            for path in python.glob(pattern):
+                shutil.copyfile(path, self.dlo / 'python' / path.name)
+        for name in ('run.py', 'shared.py'):
+            shutil.copyfile(ROOT / name, self.dlo / name)
+        shim = self.dlo / 'run.cmd'
+        shutil.copyfile(ROOT / 'defaults' / 'dlo-run.cmd', shim)
+        env = os.environ.copy()
+        env.pop('STEAMAPPID')
+        env['PATH'] = ''
+        env['DLO_TEST_EXIT'] = '-1'
+        cmd = Path(env['SYSTEMROOT']) / 'System32' / 'cmd.exe'
+        for missing in (None, 'shared.py', 'run.py', 'python/python.exe'):
+            if missing:
+                (self.dlo / missing).unlink()
+            self.trace.unlink(missing_ok=True)
+            self.log.unlink(missing_ok=True)
+            result = subprocess.run(f'"{cmd}" /d /s /c ""{shim}" {subprocess.list2cmdline(self.args)}"',
+                                    executable=cmd, cwd=self.home, env=env, timeout=15)
+            self.assertEqual(result.returncode, 0xFFFFFFFF)
+            self.assertEqual(json.loads(self.trace.read_text()), [self.flags, None])
+            if not missing:
+                self.assertIn('AppID: None', self.log.read_text(encoding='utf-8'))
+            else:
+                self.assertFalse(self.log.exists())
+                shutil.copyfile(python / 'python.exe' if missing.startswith('python/') else ROOT / missing,
+                                self.dlo / missing)
+
+
+if __name__ == '__main__':
+    unittest.main()

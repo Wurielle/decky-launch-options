@@ -1,6 +1,14 @@
 use std::{env, path::PathBuf, process::Command};
 
+mod windows_python;
+
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        windows_python::prepare()
+            .expect("prepare bundled Windows Python (see docs/windows-python.md)");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
     {

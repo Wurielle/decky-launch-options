@@ -46,6 +46,7 @@ import { DesktopSelect } from "./desktop-select"
 import { DesktopSwitches, type DesktopPreferences } from "./desktop-preferences"
 import { DeveloperOptions } from "./developer-options"
 import { copyRunnerCommand } from "./desktop-platform"
+import type { RunnerSnapshot } from "./runner"
 import { SearchField } from "./search-field"
 import { RecipeStore } from "./store/recipe-store"
 import { Management } from "./management"
@@ -87,7 +88,7 @@ const navButton = {
 function LibrarySettings({
   desktop,
   theme,
-  usesRunner,
+  runner,
   notify,
   session,
   showRedists,
@@ -95,7 +96,7 @@ function LibrarySettings({
 }: {
   desktop: DesktopPreferences
   theme: ReturnType<typeof useDesktopTheme>
-  usesRunner: boolean
+  runner?: RunnerSnapshot
   notify: LibraryState["notify"]
   session?: DesktopCore
   showRedists: boolean
@@ -141,10 +142,12 @@ function LibrarySettings({
             <Dialog.Body>
               <Stack gap="5" minW="0" asChild>
                 <fieldset disabled={desktop.installing}>
-                  {usesRunner && (
+                  {runner && (
                     <Button
                       variant="outline"
-                      onClick={() => void copyRunnerCommand().then(notify)}
+                      onClick={() =>
+                        void copyRunnerCommand(runner).then(notify)
+                      }
                     >
                       <Copy /> Copy DLO command
                     </Button>
@@ -230,7 +233,7 @@ function LibrarySettings({
                     onChange={(value) => save(() => theme.select(value))}
                   />
                   <DesktopSwitches desktop={desktop} />
-                  <DeveloperOptions usesRunner={usesRunner} />
+                  <DeveloperOptions usesRunner={!!runner} />
                 </fieldset>
               </Stack>
             </Dialog.Body>
@@ -474,7 +477,7 @@ export function AppsPage({
             desktop={desktop}
             key={game?.appId ?? "home"}
             theme={theme}
-            usesRunner={!!library?.usesRunner}
+            runner={library?.runner}
             notify={state.notify}
             session={state.session}
             showRedists={showRedists}

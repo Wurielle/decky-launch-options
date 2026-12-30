@@ -5,6 +5,11 @@ import shutil
 import sys
 from pathlib import Path
 
+WINDOWS = sys.platform == 'win32'
+if WINDOWS:
+    # Isolated embedded Python does not put the script directory on sys.path.
+    sys.path.append(str(Path(__file__).resolve().parent))
+
 from shared import SETTINGS_FOLDER_PATH, SETTINGS_PATH
 
 LOG_FILE = os.path.join(SETTINGS_FOLDER_PATH, 'debug.log')
@@ -17,9 +22,6 @@ DEFAULT_ENVIRONMENT_VARIABLE_MERGES = [
     {"name": "DXVK_HUD", "delimiter": ","},
     {"name": "RADV_PERFTEST", "delimiter": ","},
 ]
-
-executable = sys.argv[1] if len(sys.argv) > 1 else None
-args = sys.argv[1:]
 
 
 def _write_json(file_path, data):
@@ -43,10 +45,27 @@ def _read_json(file_path):
 
 
 def get_settings():
+    if WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
+                user, kind = winreg.QueryValueEx(key, 'ActiveUser')
+        except OSError:
+            return None
+        if kind != winreg.REG_DWORD or type(user) is not int or not 0 < user <= 0xFFFFFFFF:
+            return None
+        return _read_json(Path(SETTINGS_FOLDER_PATH) / 'accounts' / str(user) / 'settings.json')
     return _read_json(SETTINGS_PATH)
 
 
 def get_steam_appid():
+    if WINDOWS:
+        value = os.environ.get('SteamAppId', '')
+        if (len(value) <= 10 and value.isascii() and value.isdecimal()
+                and 0 < int(value) <= 0xFFFFFFFF):
+            return str(int(value))
+        return None
+
     appid_arg = next((arg for arg in sys.argv if "AppId=" in arg), None)
 
     if appid_arg:
@@ -74,10 +93,31 @@ def is_env_assignment(part):
     # Looser than the shell on purpose: names like OptiScaler_V-Sync_X are
     # valid for execve and already used in recipes. A / in the key means a path.
     key, separator, _ = part.partition('=')
-    return bool(key and separator) and not part.startswith('-') and '/' not in key
+    return (bool(key and separator) and not part.startswith('-') and '/' not in key
+            and not (WINDOWS and '\\' in key))
 
 
 def split_command_args(raw_command):
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        # argv[0] has special quoting rules. Parse every option as an argument.
+        split = ctypes.windll.shell32.CommandLineToArgvW
+        split.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        split.restype = ctypes.POINTER(wintypes.LPWSTR)
+        free = ctypes.windll.kernel32.LocalFree
+        free.argtypes = [wintypes.HLOCAL]
+        free.restype = wintypes.HLOCAL
+        count = ctypes.c_int()
+        argv = split('dlo ' + raw_command, ctypes.byref(count))
+        if not argv:
+            raise ctypes.WinError()
+        try:
+            return argv[1:count.value]
+        finally:
+            free(argv)
+
     try:
         import shlex
         return shlex.split(raw_command)
@@ -101,7 +141,8 @@ def split_unquoted_and_chain(raw_command):
             index += 1
             continue
 
-        if char == '\\' and quote != "'":
+        if (WINDOWS and char == '^' and not quote) or (
+                not WINDOWS and char == '\\' and quote != "'"):
             escaped = True
             index += 1
             continue
@@ -112,7 +153,7 @@ def split_unquoted_and_chain(raw_command):
             index += 1
             continue
 
-        if char in ("'", '"'):
+        if char == '"' or (not WINDOWS and char == "'"):
             quote = char
             index += 1
             continue
@@ -151,7 +192,19 @@ def split_pre_commands(raw_command):
 
 def is_dlo_command(part):
     """True for DLO's own ~/.dlo/run, however the path is written."""
+    if WINDOWS:
+        path = Path(os.path.expanduser(os.path.expandvars(part)))
+        runner = Path(DLO_COMMAND_PATH)
+        return path in (runner, runner.with_suffix('.cmd'), runner.with_suffix('.py'))
     return os.path.realpath(os.path.expanduser(part)) == os.path.realpath(DLO_COMMAND_PATH)
+
+
+def is_windows_runner(command):
+    # Also catch cmd.exe /d /s /c ""...\.dlo\run.cmd" %command%" where
+    # CommandLineToArgvW alone cannot recover the inner quoted path.
+    import re
+    prefix = command.partition('%command%')[0]
+    return bool(re.search(r'(?i)(?:^|[/\\])\.dlo[/\\]run(?:\.cmd|\.py)?(?=["\s]|$)', prefix))
 
 
 def parse_launch_option(raw_command):
@@ -174,12 +227,18 @@ def parse_launch_option(raw_command):
         }
 
     pre_commands, launch_command = split_pre_commands(raw_command)
-
-    import shlex
-    try:
-        parts = shlex.split(launch_command)
-    except ValueError:
-        parts = launch_command.split()
+    parts = split_command_args(launch_command)
+    if WINDOWS:
+        pre_commands = [cmd for cmd in pre_commands if not is_windows_runner(cmd)]
+        if is_windows_runner(launch_command):
+            # Preserve other options around a directly invoked launcher.
+            # A nested cmd.exe invocation must be skipped as a unit.
+            if parts and is_dlo_command(parts[0]):
+                parts = parts[1:]
+            elif '%command%' in parts:
+                parts = parts[parts.index('%command%'):]
+            else:
+                parts = []
 
     # Find %command% position
     try:
@@ -246,12 +305,14 @@ def get_environment_variable_merge_rules(settings):
         delimiter = rule.get("delimiter")
         if not name or delimiter is None:
             continue
-        rules[name] = str(delimiter)
+        rules[name.upper() if WINDOWS else name] = str(delimiter)
     return rules
 
 
 def add_env_vars(env_var_values, merge_rules, env_vars):
     for key, value in env_vars.items():
+        if WINDOWS:
+            key = key.upper()
         if key in merge_rules:
             env_var_values.setdefault(key, []).append(value)
         else:
@@ -330,7 +391,7 @@ def get_shell_command_log_details(executable_args):
     }
 
 
-def get_final_args_details(settings, appid, skipped_prefixes=None):
+def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=None):
     base_args = sys.argv[1:]
 
     # Safely access settings structure
@@ -345,6 +406,7 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
         profile.get("overrideCommandEnabled") is True
         and isinstance(override_command, str)
         and override_command.strip()
+        and not (WINDOWS and is_windows_runner(override_command))
     ):
         base_args = split_command_args(override_command)
     is_non_steam_app = is_non_steam_appid(appid)
@@ -362,7 +424,7 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
             # Keep shortcut arguments together as a suffix group so tokens such
             # as Flatpak's @@u/@@ remain intact during separator merging.
             protected_original_args = split_command_args(profile_original_launch_options)
-            if protected_original_args:
+            if protected_original_args and not (WINDOWS and is_windows_runner(profile_original_launch_options)):
                 all_suffix_groups.append(protected_original_args)
         else:
             parsed = parse_launch_option(profile_original_launch_options)
@@ -462,9 +524,10 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
 
     all_env_vars = finalize_env_vars(all_env_var_values, environment_merge_rules)
 
-    # Apply all environment variables
-    for key, value in all_env_vars.items():
-        os.environ[key] = value
+    # On Windows pass a separate child environment so a failed override
+    # cannot change the fallback command's environment.
+    if not WINDOWS:
+        os.environ.update(all_env_vars)
 
     # Build final command: prefixes + base_args + suffixes
     final_args = []
@@ -477,6 +540,15 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
         # Check if the command/executable exists
         if expanded_prefix:
             first_part = expanded_prefix[0]
+            if WINDOWS:
+                recipe = Path(SETTINGS_FOLDER_PATH).parent / '.dlor' / 'run'
+                if Path(first_part) in (recipe, recipe.with_suffix('.cmd')):
+                    script = recipe.with_suffix('.py')
+                    if script.is_file():
+                        final_args.extend([sys.executable, '-IB', str(script), *expanded_prefix[1:]])
+                    elif skipped_prefixes is not None:
+                        skipped_prefixes.append(expanded_prefix)
+                    continue
             # Check if it's an executable in PATH or an existing file
             if shutil.which(first_part) or os.path.isfile(first_part):
                 final_args.extend(expanded_prefix)
@@ -494,6 +566,10 @@ def get_final_args_details(settings, appid, skipped_prefixes=None):
     # separated args stay after it.
     final_args.extend(merge_suffix_args(all_suffix_groups))
 
+    if WINDOWS:
+        if pre_commands is not None:
+            pre_commands.extend(all_pre_commands)
+        return final_args, all_env_vars
     return wrap_pre_commands(all_pre_commands, final_args), all_env_vars
 
 
@@ -502,96 +578,155 @@ def get_final_args(settings, appid):
     return final_args
 
 
-if __name__ == "__main__":
-    # Ensure we always have fallback values
-    if not executable:
-        # If no executable provided, just exit
-        sys.exit(1)
+def windows_shell(command, env):
+    import subprocess
+    cmd = os.path.join(os.environ['SystemRoot'], 'System32', 'cmd.exe')
+    return subprocess.Popen(f'"{cmd}" /d /v:off /s /c "{command}"', executable=cmd, env=env)
 
+
+def windows_spawn(argv, env):
+    import subprocess
+    if Path(argv[0]).suffix.lower() in ('.cmd', '.bat'):
+        if not (os.path.isfile(argv[0]) or shutil.which(argv[0])):
+            raise FileNotFoundError(argv[0])
+        # Expand once inside quotes. Do not interpolate game arguments as
+        # commands, or expand literal %NAME% sequences in them.
+        env = env.copy()
+        words = []
+        for index, value in enumerate(argv):
+            if any(char in value for char in '"\r\n'):
+                raise ValueError('Unsafe batch argument')
+            key = f'_DLO_ARG_{index}'
+            # A wrapper forwarding %* to a native game needs two backslashes
+            # per trailing backslash immediately before the closing quote.
+            env[key] = value + '\\' * (len(value) - len(value.rstrip('\\')))
+            words.append(f'"%{key}%"' if value else '""')
+        return windows_shell(' '.join(words), env)
+    return subprocess.Popen(argv, env=env)
+
+
+def launch_windows(args, executable_args, applied_env_vars, pre_commands):
+    original_env = os.environ.copy()
+    env = {**original_env, **applied_env_vars}
+    try:
+        if pre_commands:
+            # Resume inside the shell's environment and working directory so
+            # set/cd take effect. Only the setup commands pass through cmd's
+            # parser. Neither the game's argv nor the wrappers are shell text.
+            env['_DLO_PYTHON'] = sys.executable
+            env['_DLO_ENGINE'] = os.path.abspath(__file__)
+            env['_DLO_NEXT'] = json.dumps([args, executable_args], ensure_ascii=False)
+            resume = '"%_DLO_PYTHON%" -IB "%_DLO_ENGINE%" --after-setup'
+            child = windows_shell(' && '.join([*pre_commands, resume]), env)
+        else:
+            child = windows_spawn(executable_args, env)
+    except (OSError, ValueError):
+        if executable_args == args and env == original_env:
+            raise
+        child = windows_spawn(args, original_env)
+    # Never relaunch on a nonzero exit or an error waiting for a started game.
+    return child.wait()
+
+
+def write_logs(appid, args, executable_args, applied_env_vars, skipped_prefixes, pre_commands):
+    log_path = Path(LOG_FILE)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(LOG_FILE, "w", encoding="utf-8") as f:
+        f.write("=== CURRENT LAUNCH ===\n")
+        f.write(f"Timestamp: {datetime.datetime.now().isoformat()}\n")
+        f.write(f"AppID: {appid}\n")
+        f.write("\n")
+
+        f.write("[Original Args]\n")
+        for i, arg in enumerate(args):
+            f.write(f"{i:02d}: {arg}\n")
+        f.write("\n")
+
+        shell_log_details = get_shell_command_log_details(
+            executable_args
+        )
+        if pre_commands:
+            shell_log_details = {'pre_commands': pre_commands, 'final_args': executable_args}
+        if shell_log_details:
+            f.write("[Pre-launch Shell Commands]\n")
+            for i, command in enumerate(
+                shell_log_details['pre_commands']
+            ):
+                f.write(f"{i:02d}: {command}\n")
+            f.write("\n")
+
+            f.write("[Final Command Args]\n")
+            for i, arg in enumerate(shell_log_details['final_args']):
+                f.write(f"{i:02d}: {arg}\n")
+            f.write("\n")
+
+        f.write("[Final Executable Args]\n")
+        for i, arg in enumerate(executable_args):
+            f.write(f"{i:02d}: {arg}\n")
+        f.write("\n")
+
+        if skipped_prefixes:
+            f.write("[Skipped Wrappers (command not found)]\n")
+            for i, prefix in enumerate(skipped_prefixes):
+                f.write(f"{i:02d}: {' '.join(prefix)}\n")
+            f.write("\n")
+
+        f.write("[Applied Environment Variables]\n")
+        if applied_env_vars:
+            for key in sorted(applied_env_vars.keys()):
+                f.write(f"{key}={applied_env_vars[key]}\n")
+        else:
+            f.write("(none)\n")
+        f.write("\n")
+
+        f.write("=== END CURRENT LAUNCH ===\n")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        return 1
+    if WINDOWS and args == ['--after-setup']:
+        if '_DLO_NEXT' not in os.environ:
+            return 1
+        original, command = json.loads(os.environ.pop('_DLO_NEXT'))
+        os.environ.pop('_DLO_PYTHON', None)
+        os.environ.pop('_DLO_ENGINE', None)
+        return launch_windows(original, command, {}, [])
+
+    appid = None
+    skipped_prefixes = []
+    pre_commands = []
     try:
         appid = get_steam_appid()
-        settings = get_settings()
-
-        executable_args = args
-        applied_env_vars = {}
-        skipped_prefixes = []
-        if settings:
-            try:
-                executable_args, applied_env_vars = get_final_args_details(
-                    settings, appid, skipped_prefixes
-                )
-            except Exception:
-                # Failed to apply launch options, fall back to original command
-                executable_args = args
-                applied_env_vars = {}
-                skipped_prefixes = []
-
-        # Try to write logs, but don't let it block execution
-        try:
-            def write_logs():
-                log_path = Path(LOG_FILE)
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-
-                with open(LOG_FILE, "w", encoding="utf-8") as f:
-                    f.write("=== CURRENT LAUNCH ===\n")
-                    f.write(f"Timestamp: {datetime.datetime.now().isoformat()}\n")
-                    f.write(f"AppID: {appid}\n")
-                    f.write("\n")
-
-                    f.write("[Original Args]\n")
-                    for i, arg in enumerate(args):
-                        f.write(f"{i:02d}: {arg}\n")
-                    f.write("\n")
-
-                    shell_log_details = get_shell_command_log_details(
-                        executable_args
-                    )
-                    if shell_log_details:
-                        f.write("[Pre-launch Shell Commands]\n")
-                        for i, command in enumerate(
-                            shell_log_details['pre_commands']
-                        ):
-                            f.write(f"{i:02d}: {command}\n")
-                        f.write("\n")
-
-                        f.write("[Final Command Args]\n")
-                        for i, arg in enumerate(shell_log_details['final_args']):
-                            f.write(f"{i:02d}: {arg}\n")
-                        f.write("\n")
-
-                    f.write("[Final Executable Args]\n")
-                    for i, arg in enumerate(executable_args):
-                        f.write(f"{i:02d}: {arg}\n")
-                    f.write("\n")
-
-                    if skipped_prefixes:
-                        f.write("[Skipped Wrappers (command not found)]\n")
-                        for i, prefix in enumerate(skipped_prefixes):
-                            f.write(f"{i:02d}: {' '.join(prefix)}\n")
-                        f.write("\n")
-
-                    f.write("[Applied Environment Variables]\n")
-                    if applied_env_vars:
-                        for key in sorted(applied_env_vars.keys()):
-                            f.write(f"{key}={applied_env_vars[key]}\n")
-                    else:
-                        f.write("(none)\n")
-                    f.write("\n")
-
-                    f.write("=== END CURRENT LAUNCH ===\n")
-
-            write_logs()
-        except Exception:
-            # Logging failed, but continue execution
-            pass
-
-        # Keep Steam's executable intact in case launching the override fails.
-        if executable_args:
-            os.execvpe(executable_args[0], executable_args, os.environ)
-
+        settings = get_settings() if appid or not WINDOWS else None
+        executable_args, applied_env_vars = get_final_args_details(
+            settings, appid, skipped_prefixes, pre_commands
+        )
     except Exception:
-        # Any error in settings/appid detection, fall back to original command
+        # Invalid settings or unavailable launch context: keep Steam's command.
+        executable_args, applied_env_vars = args, {}
+        skipped_prefixes, pre_commands = [], []
+
+    try:
+        write_logs(appid, args, executable_args, applied_env_vars, skipped_prefixes, pre_commands)
+    except Exception:
+        # Logging must never block the game.
         pass
 
-    # Final fallback: execute original command
-    os.execvpe(executable, args, os.environ)
+    if WINDOWS:
+        return launch_windows(args, executable_args, applied_env_vars, pre_commands)
+
+    try:
+        if executable_args:
+            os.execvpe(executable_args[0], executable_args, os.environ)
+    except Exception:
+        pass
+    os.execvpe(args[0], args, os.environ)
+
+
+if __name__ == "__main__":
+    code = main()
+    # Windows process statuses are DWORDs, sys.exit expects a signed int.
+    sys.exit(code - 2**32 if code >= 2**31 else code)

@@ -3811,48 +3811,70 @@ test("uses a read-only shortcut snapshot when no account can be verified", async
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("copies the Linux DLO command only from Settings and keeps focus on success and failure", async () => {
-  const api = start({ ...library, usesRunner: true })
-  const writeText = vi.fn().mockResolvedValue(undefined)
-  Object.defineProperty(navigator, "clipboard", {
-    value: { writeText },
-    configurable: true,
-  })
-  await screen.findByText("Skylight")
-  expect(screen.queryByText("Copy DLO command")).toBeNull()
-  fireEvent.click(button("Settings"))
-  const dialog = within(await screen.findByRole("dialog"))
-  const copy = dialog.getByRole("button", { name: "Copy DLO command" })
-  expect(
-    dialog
-      .getByRole("button", { name: "Developer options" })
-      .getAttribute("aria-expanded"),
-  ).toBe("false")
-  const sort = dialog.getByRole("combobox", { name: "Sort launch options" })
-  expect(copy.closest("fieldset")?.firstElementChild).toBe(copy)
-  expect(
-    copy.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy()
-  act(() => copy.focus())
-  fireEvent.click(copy)
-  expect(writeText).toHaveBeenCalledExactlyOnceWith("~/.dlo/run %command%")
-  const success = await screen.findByText("Copied to clipboard")
-  expect(success.closest('[role="status"]')?.textContent).toContain(
-    "~/.dlo/run %command%",
-  )
-  expect(success.closest('[aria-hidden="true"]')).toBeNull()
-  expect(document.activeElement).toBe(copy)
-  writeText.mockRejectedValueOnce(new Error("Denied"))
-  fireEvent.click(copy)
-  const failure = await screen.findByText("Clipboard unavailable.")
-  expect(failure.closest('[role="alert"]')?.textContent).toContain(
-    "Copy failed",
-  )
-  expect(failure.closest('[aria-hidden="true"]')).toBeNull()
-  expect(document.activeElement).toBe(copy)
-  expect(api.save_runner_settings).not.toHaveBeenCalled()
-  expect(api.save_launch_options).not.toHaveBeenCalled()
-})
+test.each([
+  {
+    host: "Linux",
+    runner: { home: "/home/test" },
+    command: "~/.dlo/run %command%",
+  },
+  {
+    host: "Windows",
+    runner: { home: "C:\\Users\\Test User", activeUser: library.activeUser },
+    command:
+      '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c ""C:\\Users\\Test User\\.dlo\\run.cmd" %command%"',
+  },
+])(
+  "copies the $host DLO command only from Settings and keeps focus on success and failure",
+  async ({ host, runner, command }) => {
+    const api = start({ ...library, usesRunner: true })
+    api.read_runner.mockResolvedValue({
+      ...runner,
+      ...(host === "Windows" && { windowsCommand: command }),
+      ready: true,
+      settings: null,
+    })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    await screen.findByText("Skylight")
+    expect(screen.queryByText("Copy DLO command")).toBeNull()
+    fireEvent.click(button("Settings"))
+    const dialog = within(await screen.findByRole("dialog"))
+    const copy = dialog.getByRole("button", { name: "Copy DLO command" })
+    expect(
+      dialog
+        .getByRole("button", { name: "Developer options" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false")
+    const sort = dialog.getByRole("combobox", { name: "Sort launch options" })
+    expect(copy.closest("fieldset")?.firstElementChild).toBe(copy)
+    expect(
+      copy.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    act(() => copy.focus())
+    fireEvent.click(copy)
+    expect(api.read_runner).toHaveBeenCalledWith({
+      activeUser: library.activeUser,
+    })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(command)
+    const success = await screen.findByText("Copied to clipboard")
+    expect(success.closest('[role="status"]')?.textContent).toContain(command)
+    expect(success.closest('[aria-hidden="true"]')).toBeNull()
+    expect(document.activeElement).toBe(copy)
+    writeText.mockRejectedValueOnce(new Error("Denied"))
+    fireEvent.click(copy)
+    const failure = await screen.findByText("Clipboard unavailable.")
+    expect(failure.closest('[role="alert"]')?.textContent).toContain(
+      "Copy failed",
+    )
+    expect(failure.closest('[aria-hidden="true"]')).toBeNull()
+    expect(document.activeElement).toBe(copy)
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
 
 test("copies the raw backup, showing loading and restore states", async () => {
   const api = start({ ...library, usesRunner: true })
