@@ -49,7 +49,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test apps/desktop/release/artifacts.test.mjs
+      - run: node --test apps/desktop/release/test-artifacts.mjs
       - name: Run desktop UI tests
         run: pnpm exec nx test desktop --output-style=static
 
