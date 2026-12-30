@@ -43,6 +43,24 @@ no in-app update controls.
 
 ## Build and verify
 
+### Download a CI build
+
+[Desktop CI](../.github/workflows/desktop.yml) runs for desktop and launcher
+changes in pull requests and pushes to `main`. Linux compiles a debug app.
+After the Windows checks pass, download `desktop-windows-x64-nsis` (current-user
+setup) or `desktop-windows-x64-msi` from **Artifacts** on the workflow run.
+Both installers include the [bundled runtime](windows-python.md). These test
+builds are unsigned and have no in-app updates. CI does not publish them.
+
+To build both installers locally on Windows x64, run this from the repository
+root after installing dependencies.
+
+```sh
+pnpm --filter desktop tauri build --ci --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+```
+
+### Prepare a signed release
+
 Desktop has its own version and release tags. Keep `apps/desktop/package.json`,
 `apps/desktop/src-tauri/tauri.conf.json`, the Cargo package and its lockfile in
 sync. The [release workflow](../.github/workflows/desktop-release.yml) accepts
@@ -57,9 +75,10 @@ a protected tag and review the exact code that will run before approving the
    signing key requires a manually distributed replacement installer. Never
    put private keys in the repository or a build artifact.
 2. Build from a clean checkout with frozen pnpm dependencies and locked Cargo
-   dependencies. CI uses Ubuntu 24.04 and Windows Server 2022 x64, Node 24.13.0,
-   the repository's pinned pnpm and Rust 1.101.0. The workflow lists Linux
-   prerequisites. Use the MSVC C++ build tools on Windows. The workflow runs
+   dependencies. Release builds use Ubuntu 24.04 and Windows Server 2022 x64,
+   Node 24.13.0, the repository's pinned pnpm and Rust 1.101.0. Install the
+   Linux dependencies listed in the workflow or the MSVC C++ build tools on
+   Windows. The workflow runs
    `node apps/desktop/release/artifacts.mjs build` on each host with the public
    key and matching `GITHUB_REF_NAME`. Ordinary local Tauri builds omit update
    configuration.

@@ -43,7 +43,7 @@ On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md
 
 ### Windows x64 desktop
 
-These instructions describe [builds from this checkout](#test-and-build).
+You can [build locally](#test-and-build) or [download a Windows test installer](#download-windows-test-installers).
 The full Windows launcher still needs [verification through Steam](docs/windows-shortcut-validation.md#evidence-and-limits).
 
 For [distribution builds](docs/desktop-distribution.md#choose-an-installer),
@@ -873,7 +873,7 @@ you can remove the `dlo-browser-*` folder containing that session's `open.html`.
 
 #### Test and build
 
-Run the [desktop CI](.github/workflows/desktop.yml) checks from the same directory on either platform.
+From the repository root on either platform, run the tests and build a local debug app without installers.
 The tests use fixtures and the build does not open the app. No Steam installation or account is required.
 
 ```sh
@@ -884,9 +884,8 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 The Tauri build runs `tsc --noEmit` and Vite before compiling the native executable into
 `apps/desktop/src-tauri/target/debug/`. Use `pnpm exec nx build desktop` to check and build only the frontend
-into `apps/desktop/dist/`. To build release installers locally, run `pnpm exec nx run desktop:tauri-build`.
-Regular CI skips packaging. The [desktop release workflow](docs/desktop-distribution.md)
-builds installers and signed updates for desktop tags. Publishing is manual.
+into `apps/desktop/dist/`. To build installers locally, run `pnpm exec nx run desktop:tauri-build`.
+
 On Windows x64, `cargo test` runs both the game launcher and recipe helper
 suites with bundled Python. See the [isolated launcher and shortcut checks](docs/windows-shortcut-validation.md).
 On Linux x86-64,
@@ -896,6 +895,21 @@ and reads against a running, signed-in native or Flatpak Steam client, run this 
 ```sh
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml live_linux_read -- --ignored
 ```
+
+#### Download Windows test installers
+
+[Desktop CI](.github/workflows/desktop.yml) runs on pull requests and pushes to `main`
+that change the desktop app, shared core, launchers or other paths listed in the workflow.
+Linux builds a debug app. Windows builds both x64 installers with the bundled runtime.
+
+Open a [Desktop workflow run](https://github.com/Wurielle/decky-launch-options/actions/workflows/desktop.yml)
+for the revision you want. After the Windows checks pass, download and extract
+`desktop-windows-x64-nsis` (current-user setup) or `desktop-windows-x64-msi`
+(Windows Installer) under **Artifacts**. These [test builds](docs/desktop-distribution.md#download-a-ci-build)
+are unsigned and have no in-app updates.
+
+The [desktop release workflow](docs/desktop-distribution.md#prepare-a-signed-release)
+builds installers and signed updates for `desktop-vX.Y.Z` tags. Publishing is manual.
 
 ### Steam Deck deployment
 
