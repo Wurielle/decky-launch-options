@@ -221,6 +221,19 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     }
   }
   const disabled = !state.editable || api.readOnly || api.state !== "ready"
+  const addOption = useRef<HTMLButtonElement>(null)
+  const inactiveApply = useRef<HTMLButtonElement>(null)
+  const restoreApplyFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (api.state !== "ready" || !restoreApplyFocus.current) return
+    restoreApplyFocus.current = false
+    // Applying disables the focused action and success removes the warning.
+    // Keep an intentional focus move elsewhere intact.
+    if (document.activeElement === document.body)
+      (inactiveApply.current ?? addOption.current)?.focus({
+        preventScroll: true,
+      })
+  }, [api.state])
   useEffect(() => setQuery(""), [activeTab])
   const term = query.trim().toLowerCase()
   const matches = (value: string) => value.toLowerCase().includes(term)
@@ -385,6 +398,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     update={setQuery}
                   />
                   <Button
+                    ref={addOption}
                     px={{ lgDown: "0" }}
                     disabled={disabled}
                     onClick={() => setEdit({})}
@@ -397,14 +411,33 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                   </Button>
                 </HStack>
                 {api.showInactiveAutoManageWarning && (
-                  <Alert.Root status="warning">
-                    <Alert.Content>
+                  <Alert.Root status="warning" flexWrap="wrap">
+                    <Alert.Content
+                      flex="1 1 16rem"
+                      minW="0"
+                      overflowWrap="anywhere"
+                    >
                       <Alert.Title>Inactive</Alert.Title>
                       <Alert.Description>
                         {api.scopeLabel} is off and the DLO command is not
                         present in the app&apos;s launch options.
                       </Alert.Description>
                     </Alert.Content>
+                    {api.showApply && (
+                      <Button
+                        ref={inactiveApply}
+                        size="xs"
+                        ms="auto"
+                        disabled={disabled || !!prompt}
+                        onClick={(event) => {
+                          restoreApplyFocus.current =
+                            document.activeElement === event.currentTarget
+                          api.apply()
+                        }}
+                      >
+                        Apply DLO command
+                      </Button>
+                    )}
                   </Alert.Root>
                 )}
                 <Stack gap={optionGap}>

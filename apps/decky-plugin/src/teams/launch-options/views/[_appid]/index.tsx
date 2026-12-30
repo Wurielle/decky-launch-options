@@ -35,6 +35,10 @@ import { ModalWrapper } from "../../components/modal-wrapper"
 
 type AppApi = ReturnType<typeof connectAppLaunchOptions>
 
+function applyDisabled(api: AppApi) {
+  return api.state !== "ready" || api.readOnly || !!api.pendingConfirmation
+}
+
 // Keep badge styling local: Steam beta no longer exports its TabCount CSS map.
 const tabCountStyle = {
   marginLeft: 4,
@@ -142,7 +146,11 @@ function OptionsTab({
       style={{ height: "100%" }}
     >
       {api.showInactiveAutoManageWarning && api.scopeLabel && (
-        <InactiveAutoManageWarning scopeLabel={api.scopeLabel} />
+        <InactiveAutoManageWarning
+          scopeLabel={api.scopeLabel}
+          onApply={api.showApply ? api.apply : undefined}
+          disabled={applyDisabled(api)}
+        />
       )}
       <AddLaunchOptionRow
         onAdd={() =>
@@ -260,7 +268,7 @@ function AdvancedTab({ api }: { api: AppApi }) {
           label="Apply DLO command for this app"
           description={current}
           indentLevel={1}
-          disabled={busy}
+          disabled={applyDisabled(api)}
           onClick={api.apply}
         >
           Apply

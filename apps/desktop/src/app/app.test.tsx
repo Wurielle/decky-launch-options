@@ -3780,6 +3780,7 @@ test("keeps unavailable shortcuts read-only and the ordinary library usable", as
   fireEvent.click(button("Edit launch options for Orbit"))
   await screen.findByText(readOnlyReason)
   expect(editor().readOnly).toBe(true)
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
   expect(button("Add launch option").disabled).toBe(true)
   fireEvent.click(button("Back to apps"))
   await openEditor()
@@ -3970,6 +3971,109 @@ test.each([game, shortcut])(
     expect(button("Revert").disabled).toBe(true)
   },
 )
+
+test.each([game, shortcut])(
+  "Inactive applies once to $name without enabling automation",
+  async (target) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({
+        autoManageByScope: { steam: false, "steam-non-steam": false },
+      }),
+    )
+    const api = start({ ...library, usesRunner: true, games: [target] })
+    api.read_runner.mockResolvedValue({
+      home: "/home/test",
+      settings: null,
+      ready: true,
+    })
+    api.get_live_launch_options.mockResolvedValue(target.launchOptions)
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for " + target.name,
+      }),
+    )
+    const action = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Apply DLO command",
+    })
+    expect(screen.getByText("Inactive")).toBeTruthy()
+    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    let resolve!: () => void
+    api.runner_history.mockReturnValueOnce(
+      new Promise<void>((done) => {
+        resolve = done
+      }),
+    )
+    act(() => action.focus())
+    fireEvent.click(action)
+    fireEvent.click(action)
+    await waitFor(() => expect(action.disabled).toBe(true))
+    expect(api.runner_history).toHaveBeenCalledExactlyOnceWith({
+      activeUser: library.activeUser,
+      appId: target.appId,
+      ...("shortcutId" in target ? { shortcutId: target.shortcutId } : {}),
+      operation: { action: "save", command: target.launchOptions },
+    })
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    await act(async () => resolve())
+    await screen.findByText("Applied DLO command")
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        appId: target.appId,
+        expectedValue: target.launchOptions,
+        launchOptions: "~/.dlo/run %command%",
+      }),
+    )
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Apply DLO command")).toBeNull()
+    expect(document.activeElement).toBe(button("Add launch option"))
+    await selectGroup("Advanced")
+    expect(button("Revert").disabled).toBe(false)
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+  },
+)
+
+test("Inactive preserves per-app opt-out on backup failure and retry", async () => {
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockResolvedValue({
+    home: "/home/test",
+    ready: true,
+    settings: JSON.stringify({
+      profiles: {
+        100: {
+          originalLaunchOptions: "-current",
+          disableAutoManageLaunchOptions: true,
+        },
+      },
+    }),
+  })
+  api.runner_history.mockRejectedValueOnce("Backup unavailable.")
+  await openEditor()
+  const action = button("Apply DLO command")
+  act(() => action.focus())
+  fireEvent.click(action)
+  await screen.findByText("Failed to apply DLO command. Backup unavailable.")
+  expectBannerAction("Reload")
+  expect(document.activeElement).toBe(action)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(action)
+  await screen.findByText("Applied DLO command")
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Reload")).toBeNull()
+  expect(api.runner_history).toHaveBeenCalledTimes(2)
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(
+    JSON.parse(api.save_runner_settings.mock.calls[0][0].change.settings)
+      .profiles[100],
+  ).toMatchObject({
+    originalLaunchOptions: "-current",
+    disableAutoManageLaunchOptions: true,
+  })
+})
 
 const flatpakRestart =
   "Flatpak Steam needs a restart to access ~/.dlo. Fully exit and restart Steam, then retry."

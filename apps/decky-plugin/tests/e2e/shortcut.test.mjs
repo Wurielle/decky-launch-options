@@ -9,6 +9,10 @@ import * as utils from "launch-options-core/utils"
 import * as profileActions from "launch-options-core/settings/profile-actions"
 import { createSettingsService } from "launch-options-core/settings-service"
 import {
+  appLaunchOptionsMachine,
+  connect,
+} from "launch-options-core/machines/app-launch-options"
+import {
   backupsMachine,
   connect as backups,
 } from "launch-options-core/machines/backups"
@@ -17,6 +21,7 @@ import { createLaunchOptionsSyncService } from "launch-options-core/launch-optio
 import { setup } from "launch-options-core/testing/core"
 import { settle, startMachine } from "launch-options-core/testing/machine"
 import { resolveGame } from "./fixture.mjs"
+import { appPage } from "./advanced-page.mjs"
 
 // Steam assigns the high-bit ID locally. This fixture uses a synthetic one.
 const id = "3098765432"
@@ -109,6 +114,149 @@ async function chrome(t, launchOptions = []) {
     },
   }
 }
+
+async function shortcutPage(t) {
+  const app = await chrome(t)
+  const notes = []
+  const { actor, api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...app,
+    preferences: app.prefs,
+    appId: id,
+    onNotify: (note) => notes.push(note),
+  })
+  await settle()
+  const render = appPage(id, { api })
+  const warning = (tab = "Local") => {
+    const [row] = render(tab)
+    if (!row?.scopeLabel) return
+    const [title, body, controls] = row.type(row).children
+    assert.equal(title.children.children, "Inactive")
+    assert.equal(
+      body.children.join(""),
+      "Auto-manage Non-Steam App Launch Options is off and the DLO command is not present in the app's launch options.",
+    )
+    if (!controls) return {}
+    const list = controls.type(controls)
+    assert.equal(list.navEntryPreferPosition, "preferred")
+    const control = list.children
+    assert.equal(control.control, "value")
+    const focus = control.type(control)
+    assert.equal(focus.type, "focusable")
+    assert.equal(focus.preferredFocus, true)
+    const button = focus.children
+    assert.equal(button.type, "dialogButton")
+    assert.equal(button.children, "Apply DLO command")
+    return { button, focus }
+  }
+  const advanced = () =>
+    render().find((row) => row.label === "Apply DLO command for this app")
+  return { ...app, api, actor, notes, warning, advanced }
+}
+
+test("Inactive Apply and Advanced share a single guarded shortcut write", async (t) => {
+  const { api, actor, notes, warning, advanced, prefs, platform, writes } =
+    await shortcutPage(t)
+  const { button, focus } = warning()
+  assert.equal(button.disabled, false)
+  assert.equal(warning("Global").button.disabled, false)
+  const other = advanced()
+  assert.equal(other.children, "Apply")
+  assert.deepEqual(writes, [])
+  const gate = Promise.withResolvers()
+  const save = platform.saveBackup.bind(platform)
+  platform.saveBackup = async (...args) => {
+    await gate.promise
+    await save(...args)
+  }
+  focus.onGamepadFocus()
+  button.onClick()
+  button.onClick()
+  other.onClick()
+  await settle()
+  assert.equal(warning().button.disabled, true)
+  assert.equal(advanced().disabled, true)
+  assert.deepEqual(writes, [])
+  gate.resolve()
+  await settle()
+  assert.deepEqual(writes, [info.COMMAND])
+  assert.deepEqual(
+    platform.backups.map((row) => row.command),
+    [original],
+  )
+  assert.equal(api().originalLaunchOptions, original)
+  assert.equal(api().activeTab, "local")
+  assert.equal(prefs.state.autoManageByScope["steam-non-steam"], false)
+  assert.equal(warning(), undefined)
+  assert.equal(advanced(), undefined)
+  assert.deepEqual(
+    notes.map((n) => n.title),
+    ["Applied DLO command"],
+  )
+  actor.stop()
+})
+
+test("Inactive Apply respects unavailable actions, pending dialogs and stale commands", async (t) => {
+  const { actor, warning, advanced, api, store, writes, changeField, notes } =
+    await shortcutPage(t)
+  const stale = warning().button
+  store.capabilities.manualApply = false
+  assert.deepEqual(warning(), {})
+  assert.equal(advanced(), undefined)
+  stale.onClick()
+  await settle()
+  store.capabilities.manualApply = true
+  api().requestDeleteAllBackups()
+  await settle()
+  assert.equal(warning().button.disabled, true)
+  assert.equal(advanced().disabled, true)
+  stale.onClick()
+  await settle()
+  assert.deepEqual(writes, [])
+  assert.deepEqual(notes, [])
+  api().cancel()
+  changeField(original + ' "--new"')
+  await settle()
+  stale.onClick()
+  await settle()
+  assert.deepEqual(writes, [])
+  assert.equal(notes.at(-1).title, "Failed to apply DLO command")
+  assert.equal(warning().button.disabled, false)
+  actor.stop()
+})
+
+test("Inactive Apply preserves a shortcut on backup denial and allows retry", async (t) => {
+  const { actor, warning, platform, writes, notes, api, prefs } =
+    await shortcutPage(t)
+  prefs.setState((state) => {
+    state.autoManageByScope["steam-non-steam"] = true
+  })
+  await settle()
+  assert.equal(warning(), undefined)
+  api().setDisableAutoManage(true)
+  await settle()
+  const before = structuredClone(platform.data)
+  const save = platform.saveBackup
+  platform.saveBackup = async () => {
+    throw Error("Permission denied")
+  }
+  warning().button.onClick()
+  await settle()
+  assert.deepEqual(writes, [])
+  assert.deepEqual(platform.data, before)
+  assert.equal(notes.at(-1).title, "Failed to apply DLO command")
+  assert.match(notes.at(-1).body, /Permission denied/)
+  platform.saveBackup = save
+  const retry = warning().button
+  assert.equal(retry.disabled, false)
+  retry.onClick()
+  await settle()
+  assert.deepEqual(writes, [info.COMMAND])
+  assert.equal(notes.at(-1).title, "Applied DLO command")
+  assert.equal(warning(), undefined)
+  assert.equal(api().disableAutoManage, true)
+  assert.equal(prefs.state.autoManageByScope["steam-non-steam"], true)
+  actor.stop()
+})
 
 for (const automatic of [false, true]) {
   test(

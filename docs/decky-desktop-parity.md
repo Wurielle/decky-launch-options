@@ -40,6 +40,8 @@ separate patch to that revision. Verify upstream and deployed builds separately.
 
 - Offer one-time **Apply** for a verified, writable, unmanaged app or
   shortcut even with automatic management on. Leave the preference unchanged.
+  When the **Inactive** warning appears, offer **Apply DLO command** there
+  with the same safeguards and behavior as **Advanced → Apply**.
   Reject stale writes. Disable automatic management before **Revert**
   (restore the saved original) or command **Reset** (clear an exact managed
   command when the original is empty).
