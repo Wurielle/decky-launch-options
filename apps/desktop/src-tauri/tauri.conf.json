@@ -31,9 +31,11 @@
     "publisher": "Wurielle",
     "linux": {
       "deb": {
+        "desktopTemplate": "linux/launch-options.desktop",
         "depends": ["bash", "python3", "coreutils", "curl", "util-linux", "libssl3"]
       },
       "rpm": {
+        "desktopTemplate": "linux/launch-options.desktop",
         "depends": ["bash", "python3", "coreutils", "curl", "util-linux", "openssl-libs"]
       }
     },

@@ -227,11 +227,22 @@ pub fn set_desktop_preference(
     Ok(prefs)
 }
 
+// Tauri single-instance and tray callbacks may arrive during setup. These
+// requests run on the main thread, so setup can drain them without racing.
+#[derive(Default)]
+pub struct PendingOpen(Mutex<Option<String>>);
+
 pub fn show(app: &AppHandle) {
-    // A second instance can reach us before setup finishes building "main".
+    open(app, None);
+}
+
+pub fn open(app: &AppHandle, token: Option<String>) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window("main") else {
+            if let Ok(mut pending) = handle.state::<PendingOpen>().0.lock() {
+                *pending = Some(token.unwrap_or_default());
+            }
             return;
         };
         if let Some(state) = handle.try_state::<Mutex<Desktop>>()
@@ -243,10 +254,27 @@ pub fn show(app: &AppHandle) {
         #[cfg(target_os = "linux")]
         if let Ok(gtk) = window.gtk_window() {
             use gtk::prelude::*;
-            // Tao queues show/deiconify but checks visibility synchronously
-            // for focus. Present directly on GTK to avoid dropping activation.
+            gtk.set_accept_focus(true);
+            gtk.set_focus_on_map(true);
             gtk.show_all();
             gtk.deiconify();
+            if let Some(surface) = gtk.window() {
+                if let Some(x11) = surface.downcast_ref::<gdkx11::X11Window>() {
+                    // A DBus menu event is not a GTK event. GTK's last user
+                    // time may predate interaction with the competing window.
+                    gtk.add_events(gtk::gdk::EventMask::PROPERTY_CHANGE_MASK);
+                    let time = gdkx11::x11_get_server_time(x11);
+                    surface.raise();
+                    gtk.present_with_time(time);
+                    return;
+                }
+                if let Some(id) = token.filter(|id| !id.is_empty() && !id.contains('\0')) {
+                    // GDK consumes this xdg-activation token for the existing
+                    // surface. A second present would request an unrelated one.
+                    surface.set_startup_id(&id);
+                    return;
+                }
+            }
             gtk.present();
             return;
         }
@@ -321,11 +349,32 @@ pub fn finish_window_close(window: WebviewWindow, state: State<'_>) -> Result<()
     }
     drop(desktop);
     if hide {
+        #[cfg(windows)]
+        if window.is_minimized().unwrap_or(false) {
+            // A taskbar close can precede the first restore, while Tao
+            // still considers the natively minimized window hidden.
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+            let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+            // SAFETY: this is the live window requesting its own close.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
         window.hide()
     } else {
         window.destroy()
     }
     .map_err(|e| e.to_string())
+}
+
+pub fn autostart() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--autostart")
+}
+
+fn start_in_tray(login: bool, tray_available: bool) -> bool {
+    login && tray_available
 }
 
 // Called after the single-instance lock, before constructing the main window.
@@ -351,10 +400,7 @@ pub fn setup(app: &tauri::App) -> bool {
         .then(|| tray::Tray::create(app.handle()))
         .flatten();
     let available = tray.as_ref().is_some_and(tray::Tray::available);
-    let quiet = available
-        && std::env::args_os()
-            .nth(1)
-            .is_some_and(|arg| arg == "--autostart");
+    let quiet = start_in_tray(autostart(), available);
     let updates = updates::Updates::new(app);
     app.manage(Mutex::new(Desktop {
         updates,
@@ -373,6 +419,15 @@ pub fn setup(app: &tauri::App) -> bool {
 }
 
 pub fn watch(app: &AppHandle) {
+    let pending = app
+        .state::<PendingOpen>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(token) = pending {
+        open(app, Some(token));
+    }
     updates::watch(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

@@ -1833,11 +1833,13 @@ name = "launch-options"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "gdkx11",
  "gtk",
  "ksni",
  "libc",
  "libloading",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

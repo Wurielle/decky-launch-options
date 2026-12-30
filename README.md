@@ -673,6 +673,18 @@ counts active launch options, including the original command. **Settings** contr
 hierarchy, command visibility, automatic management, redistributables and theme.
 **Run** uses the system's `steam://` handler.
 
+Launch Options starts minimized in the taskbar or dock. **Start at login**
+starts quietly in the tray when the icon is available and minimized otherwise.
+Click the taskbar or dock icon, launch the app again or choose
+**Open Launch Options** in the tray to restore the previous window size
+or maximized state.
+On Wayland, launching again without an activation token may only request
+attention. Use the dock or tray to bring the window forward.
+
+The installed app and development build share one window per desktop session.
+Choose **Quit** in the tray before switching builds. A repeat login launch
+leaves the existing window as it is.
+
 Select a card to edit its launch options. Use **Back to apps** to return to the same search
 and view. The sidebar opens **Recipe store**, the global **Launch options** manager and
 **Env. variable merges**. Each app has its own **Presets** page.

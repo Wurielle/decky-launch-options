@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn only_login_with_a_usable_tray_skips_taskbar_startup() {
+    assert!(!start_in_tray(false, true));
+    assert!(!start_in_tray(false, false));
+    assert!(!start_in_tray(true, false));
+    assert!(start_in_tray(true, true));
+}
+
+#[test]
 fn closing_requires_a_live_icon_and_quit_always_exits() {
     for show_tray_icon in [false, true] {
         for close_to_tray in [false, true] {

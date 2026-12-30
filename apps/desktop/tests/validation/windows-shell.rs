@@ -98,6 +98,19 @@ fn visibility(w: HWND, visible: bool) {
     });
 }
 
+fn minimized(w: HWND) {
+    visibility(w, true);
+    assert_ne!(unsafe { IsIconic(w) }, 0);
+    assert_ne!(unsafe { GetForegroundWindow() }, w);
+}
+
+fn restored(w: HWND, maximized: bool) {
+    wait_for("restored original window", || unsafe {
+        (IsWindowVisible(w) != 0 && IsIconic(w) == 0 && (IsZoomed(w) != 0) == maximized)
+            .then_some(())
+    });
+}
+
 fn post(w: HWND, msg: u32, wp: usize, lp: isize) {
     assert_ne!(unsafe { PostMessageW(w, msg, wp, lp) }, 0);
 }
@@ -183,7 +196,7 @@ fn tray_action(app: &App, tray: HWND, action: &str) {
     let popup = app.window("#32768");
     let menu = query(popup, MN_GETHMENU, 0) as HMENU;
     assert_eq!(unsafe { GetMenuItemCount(menu) }, 2);
-    let labels = ["Show Launch Options", "Quit"];
+    let labels = ["Open Launch Options", "Quit"];
     for (index, label) in labels.iter().enumerate() {
         let mut buf = [0u16; 64];
         let len = unsafe {
@@ -259,6 +272,11 @@ fn installed_desktop() {
     };
     let mut app = launch(false);
     let main = app.main(true);
+    minimized(main);
+    launch(true).exit();
+    minimized(main);
+    launch(false).exit();
+    restored(main, false);
     let run = user
         .open_subkey_with_flags(RUN, KEY_QUERY_VALUE | KEY_SET_VALUE)
         .unwrap();
@@ -276,13 +294,17 @@ fn installed_desktop() {
     let shell = !unsafe { GetShellWindow() }.is_null();
     if shell {
         visibility(main, false);
+        launch(true).exit();
+        visibility(main, false);
         launch(false).exit();
         visibility(main, true);
+        assert_ne!(unsafe { IsZoomed(main) }, 0);
         let tray = app.window("tray_icon_app");
         post(main, WM_CLOSE, 0, 0);
         visibility(main, false);
-        tray_action(&app, tray, "Show Launch Options");
+        tray_action(&app, tray, "Open Launch Options");
         visibility(main, true);
+        assert_ne!(unsafe { IsZoomed(main) }, 0);
         tray_action(&app, tray, "Quit");
     } else {
         println!("::warning::No Explorer shell. Tray activation and quiet startup unverified.");
@@ -298,7 +320,7 @@ fn installed_desktop() {
         let hidden = quiet.main(false);
         let tray = quiet.window("tray_icon_app");
         post(tray, TRAY_EVENT, 0, WM_LBUTTONUP as isize);
-        visibility(hidden, true);
+        restored(hidden, true);
         post(hidden, WM_CLOSE, 0, 0);
         visibility(hidden, false);
         tray_action(&quiet, tray, "Quit");
@@ -315,7 +337,12 @@ fn installed_desktop() {
     .unwrap();
     let mut fallback = launch(true);
     let visible = fallback.main(true);
-    assert_ne!(unsafe { IsZoomed(visible) }, 0);
+    minimized(visible);
+    // Exercise taskbar restore directly, without a tray or app callback.
+    unsafe {
+        ShowWindowAsync(visible, SW_RESTORE);
+    }
+    restored(visible, true);
     unsafe {
         ShowWindowAsync(visible, SW_RESTORE);
     }

@@ -48,6 +48,8 @@ does not isolate them. Never bypass these guards on a personal machine.
 Check the job log for each failure or warning.
 
 1. Install silently into a path containing spaces and open the installed app.
+   Require a minimized taskbar window without foreground focus. Check that
+   a login launch leaves it minimized and a normal relaunch restores it.
    Verify the quoted Run entry with `--autostart` and first-run marker.
 2. Check the native minimum against the display work area, resize, maximize,
    close and verify saved state. Check that the next normal window restores
@@ -58,8 +60,9 @@ Check the job log for each failure or warning.
    window. It does not test physical pointer targeting. A missing shell emits
    a warning and leaves the tray and quiet startup checks unverified.
 4. Remove only the test's own verified startup entry. Disable the tray and
-   relaunch with `--autostart`. Require a visible window, preserved startup
-   opt-out, clean shutdown on close and successful uninstall.
+   relaunch with `--autostart`. Require a minimized taskbar window, restoration
+   to the saved maximized state and then the original normal bounds, preserved
+   startup opt-out, clean shutdown on close and successful uninstall.
 
 ## Evidence and limits
 

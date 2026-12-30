@@ -157,6 +157,11 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let can_position = {
         use gtk::prelude::*;
         gtk::gdk::set_program_class(crate::DESKTOP_ID);
+        // Otherwise GTK activates the surface with the primary launch token
+        // on first map, undoing minimization. Explicit Open uses its own token.
+        if gtk::gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkWaylandDisplay") {
+            gtk::Window::set_auto_startup_notification(false);
+        }
         // Wayland compositors own global placement.
         gtk::gdk::Display::default()
             .is_some_and(|display| display.type_().name() == "GdkX11Display")
@@ -189,9 +194,22 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = crate::dev_launcher::register(crate::DESKTOP_ID) {
         eprintln!("Cannot register Launch Options development launcher: {error}");
     }
-    if crate::desktop::setup(app) {
-        config.visible = false;
-    }
+    let quiet = crate::desktop::setup(app);
+    // Build offscreen. Showing a normal window and minimizing it afterward
+    // can briefly take focus or expose its contents.
+    config.visible = false;
+    config.focus = false;
+    #[cfg(windows)]
+    let first_restore = {
+        // Start from the saved normal rectangle. Apply maximization when the
+        // user restores from the taskbar, the tray or a second launch.
+        if !quiet {
+            config.maximized = false;
+        }
+        std::sync::atomic::AtomicBool::new(!quiet)
+    };
+    #[cfg(windows)]
+    let restore_maximized = state.maximized;
     let window = WebviewWindowBuilder::from_config(app, &config)?.build()?;
     #[cfg(target_os = "linux")]
     {
@@ -202,12 +220,24 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             gtk::Window::set_default_icon(&icon);
         }
     }
-    crate::desktop::watch(app.handle());
     apply_minimum(&window, initial)?;
     let applied = Mutex::new(initial);
     let state = Mutex::new(state);
     let main = window.clone();
     window.on_window_event(move |event| {
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::Resized(_))
+            && main.is_visible().unwrap_or(false)
+            && !main.is_minimized().unwrap_or(true)
+            && first_restore.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            // Synchronize Tao visibility after native taskbar activation.
+            let _ = main.show();
+            if restore_maximized {
+                let _ = main.maximize();
+                return;
+            }
+        }
         if matches!(
             event,
             WindowEvent::Moved(_)
@@ -235,7 +265,57 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    if !quiet {
+        start_minimized(&window)?;
+    }
+    crate::desktop::watch(app.handle());
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn start_minimized(window: &WebviewWindow) -> tauri::Result<()> {
+    use gtk::prelude::*;
+    let gtk = window.gtk_window()?;
+    gtk.set_focus_on_map(false);
+    if gtk.display().type_().name() == "GdkWaylandDisplay" {
+        // Wayland only accepts set_minimized once GTK has created the
+        // xdg_toplevel. Request it synchronously before the first frame.
+        gtk.show_all();
+        gtk.iconify();
+    } else {
+        gtk.iconify();
+        gtk.show_all();
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn start_minimized(window: &WebviewWindow) -> tauri::Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let hwnd = window.hwnd()?.0;
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // Preserve the normal rectangle and avoid ShowWindow's first-call
+    // STARTUPINFO override. SW_SHOWMINNOACTIVE keeps the current foreground.
+    // SAFETY: the live main window and placement belong to this UI thread.
+    unsafe {
+        if GetWindowPlacement(hwnd, &mut placement) != 0 {
+            placement.showCmd = SW_SHOWMINNOACTIVE as u32;
+            if SetWindowPlacement(hwnd, &placement) != 0 {
+                return Ok(());
+            }
+        }
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn start_minimized(window: &WebviewWindow) -> tauri::Result<()> {
+    window.minimize()?;
+    window.show()
 }
 
 #[cfg(test)]

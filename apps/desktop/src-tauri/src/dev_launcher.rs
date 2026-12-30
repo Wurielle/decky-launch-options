@@ -45,6 +45,7 @@ fn install(dir: &Path, id: &str, executable: &Path, icon: &Path) -> io::Result<(
     entry.set_string(group, "TryExec", &exe);
     entry.set_string(group, "Icon", &utf8(icon)?);
     entry.set_string(group, "StartupWMClass", id);
+    entry.set_boolean(group, "StartupNotify", true);
     entry.set_boolean(group, "NoDisplay", true);
     let body = entry.to_data();
     let generated = format!("{}\n{body}", header(&body));
@@ -106,6 +107,7 @@ mod tests {
         assert_eq!(value("TryExec"), moved.to_str().unwrap());
         assert_eq!(value("Icon"), icon.to_str().unwrap());
         assert_eq!(value("StartupWMClass"), crate::DESKTOP_ID);
+        assert!(entry.boolean("Desktop Entry", "StartupNotify").unwrap());
         assert!(entry.boolean("Desktop Entry", "NoDisplay").unwrap());
 
         let edited = fs::read_to_string(&desktop).unwrap() + "Comment=Custom\n";

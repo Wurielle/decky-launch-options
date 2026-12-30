@@ -1,7 +1,9 @@
-use super::{quit, show};
+use super::quit;
+#[cfg(windows)]
+use super::show;
 use tauri::AppHandle;
 
-const SHOW: &str = "Show Launch Options";
+const OPEN: &str = "Open Launch Options";
 const QUIT: &str = "Quit";
 
 #[cfg(target_os = "linux")]
@@ -35,14 +37,16 @@ mod platform {
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             vec![self.icon.clone()]
         }
-        fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
-            show(&self.app);
+        fn activate(&mut self, _: i32, _: i32, token: Option<String>) {
+            crate::desktop::open(&self.app, token);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             vec![
                 StandardItem {
-                    label: SHOW.into(),
-                    activate: Box::new(|item: &mut Self, _| show(&item.app)),
+                    label: OPEN.into(),
+                    activate: Box::new(|item: &mut Self, token| {
+                        crate::desktop::open(&item.app, token)
+                    }),
                     ..Default::default()
                 }
                 .into(),
@@ -125,7 +129,7 @@ mod platform {
     impl Tray {
         pub fn create(app: &AppHandle) -> Option<Self> {
             let open =
-                MenuItem::with_id(app, "launch-options-show", SHOW, true, None::<&str>).ok()?;
+                MenuItem::with_id(app, "launch-options-show", OPEN, true, None::<&str>).ok()?;
             let exit =
                 MenuItem::with_id(app, "launch-options-quit", QUIT, true, None::<&str>).ok()?;
             let menu = Menu::with_items(app, &[&open, &exit]).ok()?;

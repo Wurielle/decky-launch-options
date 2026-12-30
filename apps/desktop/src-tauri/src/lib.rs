@@ -3,6 +3,8 @@ mod desktop;
 mod desktop_files;
 #[cfg(all(target_os = "linux", dev))]
 mod dev_launcher;
+#[cfg(target_os = "linux")]
+mod instance;
 
 #[cfg(target_os = "linux")]
 const DESKTOP_ID: &str = if cfg!(dev) {
@@ -150,24 +152,41 @@ async fn read_store_json(url: String) -> Result<store::Response, String> {
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
+    let socket = match instance::acquire(&context.config().identifier) {
+        Ok(Some(socket)) => socket,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("Cannot contact the Launch Options instance: {error}");
+            std::process::exit(1);
+        }
+    };
+    #[cfg(target_os = "linux")]
     {
         // Match the development or installed desktop launcher.
         gtk::glib::set_prgname(Some(DESKTOP_ID));
         gtk::glib::set_application_name(&context.package_info().name);
     }
-    let single =
-        tauri_plugin_single_instance::Builder::new().callback(|app, _, _| desktop::show(app));
-    #[cfg(all(target_os = "linux", dev))]
-    let single = single.dbus_id(DESKTOP_ID);
-    let mut builder = tauri::Builder::default().plugin(single.build());
+    // Keep the installed D-Bus identity for compatibility with existing
+    // releases. The distinct dev launcher ID is only for shell presentation.
+    let single = tauri_plugin_single_instance::init(|app, args, _| {
+        if args.get(1).map(String::as_str) != Some("--autostart") {
+            desktop::show(app);
+        }
+    });
+    let mut builder = tauri::Builder::default()
+        .manage(desktop::PendingOpen::default())
+        .plugin(single);
     if desktop::updates::supported(context.config()) {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
     builder
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(all(target_os = "linux", not(dev)))]
             runner::bootstrap();
-            window_state::setup(app)
+            window_state::setup(app)?;
+            #[cfg(target_os = "linux")]
+            instance::listen(app.handle(), socket)?;
+            Ok(())
         })
         .manage(artwork::Cache::default())
         .manage(desktop_files::LogSelection::default())

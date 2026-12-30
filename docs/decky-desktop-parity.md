@@ -115,9 +115,14 @@ Desktop browser previews keep store data in the current tab across reloads.
   independent of the library, Steam account and Decky preferences. Default
   all three on in a supported installation and preserve opt-outs. Keep the
   close preference when the icon is off or unavailable, but disable its
-  control and quit on close. Start a login session in the tray only with a
-  usable icon, otherwise show the window. **Show Launch Options** restores
-  the window. **Quit** exits even with **Close to tray** on. Flush pending
+  control and quit on close. Start an ordinary first launch minimized in the
+  taskbar or dock without taking focus. At login, start silently in the tray
+  with a usable icon and minimized otherwise. Preserve normal bounds and
+  maximization for restore. Keep one instance per session across installed
+  and development builds. A repeated login launch leaves that window alone.
+  A second ordinary launch or **Open Launch Options** in the tray restores
+  the same window and requests focus, subject to compositor policy.
+  **Quit** exits even with **Close to tray** on. Flush pending
   edits before either close or quit and keep the window accessible on
   failure. Development runs disable login registration. Browser preview
   simulates these preferences in the current tab without OS changes.

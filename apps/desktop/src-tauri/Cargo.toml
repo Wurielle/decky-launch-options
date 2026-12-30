@@ -34,6 +34,8 @@ strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+gdkx11 = "0.19"
+rustix = { version = "1", features = ["net", "process"] }
 ksni = "0.4"
 libc = "0.2"
 
