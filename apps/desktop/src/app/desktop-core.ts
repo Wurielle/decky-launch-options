@@ -441,6 +441,35 @@ export async function openCore(
   let disposed = false
   let pending: Promise<void> = Promise.resolve()
   let failure: Error | undefined
+  // The settings store rolls back rejected writes. Only the text field may
+  // keep this draft, never the composed command or another app's session.
+  let rejectedOriginal: { value: string; error: Error } | undefined
+  let originalEdit = 0
+  function editOriginal(value: string) {
+    if (disposed || !writable || core.settings.isWritePending()) return
+    const edit = ++originalEdit
+    const unchanged =
+      value === core.settings.actions.getAppOriginalLaunchOptions(id)
+    rejectedOriginal = undefined
+    core.settings.actions.setAppOriginalLaunchOptions(id, value)
+    void core.settings.flush().then(
+      () => {
+        if (unchanged && edit === originalEdit && !disposed && !failure)
+          events.synced()
+      },
+      (reason) => {
+        if (disposed || edit !== originalEdit) return
+        const error =
+          reason instanceof Error ? reason : new Error(String(reason))
+        rejectedOriginal = { value, error }
+        events.notify({
+          tone: "error",
+          title: "Failed to save launch options",
+          body: error.message,
+        })
+      },
+    )
+  }
   function schedule(typing = false) {
     if (disposed || !writable) return
     clearTimeout(timer)
@@ -489,7 +518,7 @@ export async function openCore(
           if (!shared) localStorage.setItem(appliedKey, current)
         }
         failure = undefined
-        events.synced()
+        if (!rejectedOriginal) events.synced()
       })
       .catch((error) => {
         failure = error instanceof Error ? error : new Error(String(error))
@@ -521,6 +550,7 @@ export async function openCore(
   function applyManagedCommand(reviewed: StoreAppSnapshot) {
     return core.sync.runForProfile(id, async () => {
       await core.settings.flush()
+      if (rejectedOriginal) throw rejectedOriginal.error
       const live = snapshot()
       if (
         disposed ||
@@ -584,6 +614,15 @@ export async function openCore(
     ...core,
     sync: { ...core.sync, applyManagedCommand },
     appId: id,
+    editOriginal: shared ? editOriginal : undefined,
+    get rejectedOriginal() {
+      return rejectedOriginal?.value
+    },
+    retryOriginal() {
+      // The same native save revalidates the account, app, command and
+      // settings file. Do not refresh the expected values on a retry.
+      if (rejectedOriginal) editOriginal(rejectedOriginal.value)
+    },
     // Preview the live draft without changing the authoritative Steam snapshot.
     previewCommand: () =>
       automatic(core.settings.store.state) ||
@@ -606,6 +645,7 @@ export async function openCore(
         await core.sync.runForProfile(id, async () => {})
       } while (timer || draining !== pending)
       if (failure) throw failure
+      if (rejectedOriginal) throw rejectedOriginal.error
     },
     dispose() {
       disposed = true

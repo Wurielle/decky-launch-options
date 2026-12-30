@@ -229,6 +229,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const includeRow = (row: Row) =>
     !term || matches(row.displayName) || matches(row.launchOption.name)
   const ungrouped = { local: api.localItems, global: api.globalItems }
+  const draft = session.rejectedOriginal
+  const original = draft ?? api.originalLaunchOptions
   const sectionGroups = term
     ? ["", ...api.groups]
     : activeOnly || group
@@ -237,7 +239,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const originalField = (term
     ? matches("Original launch options")
     : activeTab === "local" ||
-      (activeOnly && !!api.originalLaunchOptions.trim())) && (
+      (activeOnly && (draft !== undefined || !!original.trim()))) && (
     <Stack {...card} gap="1" as="label" fontSize="sm" fontWeight="semibold">
       Original launch options
       <Input
@@ -246,8 +248,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         fontWeight="normal"
         fontFamily="mono"
         readOnly={disabled}
-        value={api.originalLaunchOptions}
-        onChange={(event) => api.setOriginalLaunchOptions(event.target.value)}
+        value={original}
+        onChange={(event) =>
+          (session.editOriginal ?? api.setOriginalLaunchOptions)(
+            event.target.value,
+          )
+        }
       />
     </Stack>
   )
@@ -330,7 +336,22 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               </ErrorBanner>
             )}
             {error && (
-              <ErrorBanner message={error}>
+              <ErrorBanner
+                message={
+                  draft === undefined
+                    ? error
+                    : error + " Reload discards the unsaved Original."
+                }
+              >
+                {draft !== undefined && (
+                  <Button
+                    size="xs"
+                    disabled={disabled}
+                    onClick={session.retryOriginal}
+                  >
+                    Retry
+                  </Button>
+                )}
                 {state.notice && (
                   <Button size="xs" onClick={state.reload}>
                     Reload

@@ -3971,6 +3971,101 @@ test.each([game, shortcut])(
   },
 )
 
+const flatpakRestart =
+  "Flatpak Steam needs a restart to access ~/.dlo. Fully exit and restart Steam, then retry."
+
+async function openFlatpakEditor() {
+  const api = start({ ...library, usesRunner: true })
+  api.read_runner.mockResolvedValue({
+    home: "/home/test",
+    settings: null,
+    ready: true,
+  })
+  api.save_runner_settings.mockRejectedValueOnce(flatpakRestart)
+  await openEditor()
+  return api
+}
+
+test("Flatpak Original retry preserves the draft and repeats the guarded save only once", async () => {
+  const api = await openFlatpakEditor()
+  change("-edit")
+  await screen.findByText(
+    "Failed to save launch options. " +
+      flatpakRestart +
+      " Reload discards the unsaved Original.",
+  )
+  await waitForOptions("-edit")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const stale = "Launch options changed. Refresh before saving."
+  api.save_runner_settings.mockRejectedValueOnce(stale)
+  const retry = button("Retry")
+  fireEvent.click(retry)
+  fireEvent.click(retry)
+  await screen.findByText(
+    "Failed to save launch options. " +
+      stale +
+      " Reload discards the unsaved Original.",
+  )
+  await waitForOptions("-edit")
+  expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Retry"))
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
+  expect(api.save_runner_settings).toHaveBeenCalledTimes(3)
+  const request = api.save_runner_settings.mock.calls[0][0]
+  expect(request.change).toMatchObject({
+    activeUser: library.activeUser,
+    appId: game.appId,
+    expectedValue: "-current",
+    expectedSettings: null,
+    managed: true,
+    needsRecipeRunner: false,
+  })
+  expect(
+    JSON.parse(request.change.settings).profiles[game.appId]
+      .originalLaunchOptions,
+  ).toBe("-edit")
+  expect(api.save_runner_settings.mock.calls[1][0]).toEqual(request)
+  expect(api.save_runner_settings.mock.calls[2][0]).toEqual(request)
+  expect(screen.queryByRole("alert")).toBeNull()
+  await waitForOptions("-edit")
+})
+
+test("a failed Flatpak draft stays on Back and Reload explicitly discards it", async () => {
+  const api = await openFlatpakEditor()
+  change("-edit")
+  await screen.findByText(/Reload discards/)
+  fireEvent.click(button("Back to apps"))
+  await screen.findByText(/Could not update launch options/)
+  await waitForOptions("-edit")
+  fireEvent.click(button("Reload"))
+  await waitForOptions("-current")
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  fireEvent.click(button("Back to apps"))
+  api.get_live_launch_options.mockResolvedValue("-other")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Lighthouse",
+    }),
+  )
+  await waitForOptions("-other")
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("Flatpak manual Apply reports the native reason and can be retried without an Original draft", async () => {
+  const api = await openFlatpakEditor()
+  await selectGroup("Advanced")
+  fireEvent.click(button("Apply"))
+  await screen.findByText("Failed to apply DLO command. " + flatpakRestart)
+  expectBannerAction("Reload")
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  fireEvent.click(button("Apply"))
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+})
+
 test("backup load failure stays in the dialog and Reload replaces the error with history", async () => {
   const api = start({ ...library, usesRunner: true })
   api.read_runner.mockResolvedValue({
