@@ -21,6 +21,28 @@ fn save(path: &Path, user: u32, expected: Option<&str>, next: &str) -> Result<()
     Account::open(path, user, true)?.save(expected, next, || Ok(()))
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn library_lock_ends_with_the_operation_even_if_a_child_retains_the_descriptor() {
+    let home = tempdir().unwrap();
+    let path = home.path().join(".dlo");
+    let writer = Account::open(&path, 42, true).unwrap();
+    // try_clone shares the open file description just like an inherited fd.
+    let inherited_writer = writer.dir().try_clone().unwrap();
+    assert!(Account::open(&path, 43, false).is_err());
+    assert!(Account::open(&path, 43, true).is_err());
+    drop(writer);
+
+    let reader = Account::open(&path, 43, false).unwrap();
+    let inherited_reader = reader.dir().try_clone().unwrap();
+    let other_reader = Account::open(&path, 42, false).unwrap();
+    drop(reader);
+    assert!(Account::open(&path, 42, true).is_err());
+    drop(other_reader);
+    let _next_writer = Account::open(&path, 42, true).unwrap();
+    drop((inherited_writer, inherited_reader));
+}
+
 #[test]
 fn shared_catalog_is_scoped_by_neither_store_nor_user_but_profiles_and_history_are() {
     let home = tempdir().unwrap();

@@ -256,7 +256,7 @@ impl Library {
     fn provision(&self) -> Result<(), String> {
         self.check_recovery()?;
         let dir = filesystem::directory(&self.0, true)?.unwrap();
-        filesystem::lock(&self.0, &dir, true)?;
+        let _lock = filesystem::lock(&self.0, &dir, true)?;
         self.install(&dir)
     }
 

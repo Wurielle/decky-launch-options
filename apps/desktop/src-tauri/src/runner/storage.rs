@@ -365,6 +365,9 @@ pub struct Account {
     #[cfg(windows)]
     legacy: Option<Folder>,
     guards: Vec<File>,
+    #[cfg(target_os = "linux")]
+    _lock: Option<os::Lock>,
+    #[cfg(windows)]
     _lock: Option<File>,
 }
 

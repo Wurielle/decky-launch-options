@@ -34,15 +34,26 @@ pub(super) fn directory(path: &Path, create: bool) -> Result<Option<File>, Strin
     Ok(Some(dir))
 }
 
-pub(super) fn lock(_: &Path, dir: &File, write: bool) -> Result<Option<File>, String> {
+pub(super) struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain this open file description until exec.
+        // Release the flock at the end of our operation, even on early returns.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lock(_: &Path, dir: &File, write: bool) -> Result<Option<Lock>, String> {
     // Decky and the installer both flock the .dlo directory itself.
+    let dir = dir.try_clone().map_err(error)?;
     if write {
         dir.try_lock()
     } else {
         dir.try_lock_shared()
     }
     .map_err(|_| "Another launch options save is in progress.")?;
-    Ok(None)
+    Ok(Some(Lock(dir)))
 }
 
 pub(super) fn read_or_delete(path: &Path, delete: bool) -> Result<Option<(File, String)>, String> {
