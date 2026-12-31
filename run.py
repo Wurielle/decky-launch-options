@@ -547,6 +547,13 @@ def parse_launch_option(raw_command):
         else:
             prefix.append(part)
 
+    # The OptiScaler catalog sets Wine's proxy override with a POSIX export.
+    # Native Windows loads the proxy directly and cmd.exe would abort the chain.
+    if WINDOWS and prefix[:3] == ['~/.dlor/run', 'dlor-optiscaler', 'install'] and prefix[-1] == '--':
+        wine_export = ('export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}'
+                       '${DLOR_OPTISCALER_PROXY:-dxgi}=n,b"')
+        pre_commands = [cmd for cmd in pre_commands if cmd != wine_export]
+
     return {
         'env_vars': env_vars,
         'pre_commands': pre_commands,

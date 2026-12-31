@@ -204,20 +204,28 @@ class WindowsRunner(unittest.TestCase):
         self.profile['originalLaunchOptions'] = f'"{self.dlo}\\run.cmd" %command% -old'
         self.launch([*self.flags, '-old', '-new'])
 
-    def test_recipe_uses_same_interpreter_without_a_shell(self):
+    def offline_recipes(self, body):
         dlor = self.home / '.dlor'
         dlor.mkdir()
-        # Replace only the HTTPS transport inside both child launchers.
+        (dlor / 'response').write_bytes(body)
+        # Replace only the HTTPS transport inside the child launcher.
         offline = b"""import http.client, sys
+from pathlib import Path
 from unittest.mock import MagicMock
 assert sys.flags.isolated and sys.flags.dont_write_bytecode
 http.client.HTTPSConnection = MagicMock()
 response = http.client.HTTPSConnection.return_value.getresponse.return_value.__enter__.return_value
-body = b"import sys; print('install=' + sys.argv[1]); assert len(sys.argv) == 2; sys.exit(19)"
+body = Path(__file__).with_name('response').read_bytes()
 response.status, response.length = 200, len(body)
 response.read1.side_effect = [body, b""]
 """
         (dlor / 'run.py').write_bytes(offline + (ROOT / 'defaults/dlor-run.py').read_bytes())
+        return dlor
+
+    def test_recipe_uses_same_interpreter_without_a_shell(self):
+        dlor = self.offline_recipes(
+            b"import sys; print('install=' + sys.argv[1]); assert len(sys.argv) == 2; sys.exit(19)"
+        )
         self.profile['originalLaunchOptions'] = (
             'DLOR_REPOSITORY="Example/Fork" ~/.dlor/run mod install ' + 'a' * 40 + ' -- %command% -new'
         )
@@ -239,6 +247,59 @@ response.read1.side_effect = [body, b""]
         for log in logs:
             self.assertIn('install=' + str(Path(sys.executable).parent), log)
             self.assertIn('exit status 19', log)
+
+    def test_optiscaler_wine_setup_in_original_and_imported_recipe(self):
+        wine = 'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}${DLOR_OPTISCALER_PROXY:-dxgi}=n,b"'
+        pin = '4140422d027c98711faff5ebb82868ca72dcb149'
+        launch = f'SteamDeck=0 ~/.dlor/run dlor-optiscaler install {pin} -- %command%'
+        command = f'{wine} && {launch}'
+        dlor = self.offline_recipes(b"""import json, os, sys
+from pathlib import Path
+Path.home().joinpath('helper.json').write_text(json.dumps([
+    sys.argv[1:], os.environ['SteamDeck'], os.getenv('DLOR_OPTISCALER_PROXY'), os.getenv('WINEDLLOVERRIDES')
+]))
+""")
+        install = self.home / 'Empty Game & 雪'
+        install.mkdir()
+        os.environ.update(STEAM_COMPAT_INSTALL_PATH=str(install), WINEDLLOVERRIDES='existing', PATH='')
+        os.environ.pop('DLOR_OPTISCALER_PROXY', None)
+        result = self.home / 'helper.json'
+        self.profile['originalLaunchOptions'] = command
+        self.launch()
+        self.assertEqual(json.loads(result.read_text()), [[str(install)], '0', None, 'existing'])
+        result.unlink()
+
+        self.profile.pop('originalLaunchOptions')
+        self.profile['state'] = {'dlor-optiscaler-install': True, 'dlor-optiscaler-proxy-winmm': True}
+        self.settings['launchOptions'] = [
+            {'id': 'dlor-optiscaler', 'valueId': 'dlor-optiscaler', 'on': '', 'fallbackValue': True},
+            {'id': 'dlor-optiscaler-install', 'valueId': 'dlor-optiscaler', 'on': command},
+            {'id': 'dlor-optiscaler-proxy-winmm', 'valueId': 'dlor-optiscaler-proxy',
+             'on': 'DLOR_OPTISCALER_PROXY="winmm"'},
+        ]
+        self.launch()
+        self.assertEqual(json.loads(result.read_text()), [[str(install)], '0', 'winmm', 'existing'])
+        self.assertEqual(len(list((dlor / 'logs/run').glob('*.log'))), 2)
+        self.assertEqual(list(install.iterdir()), [])
+
+        setup = 'set "DLO_TEST=setup"'
+        self.settings['launchOptions'][1]['on'] = f'{setup} && {command}'
+        self.launch(env='setup')
+        self.settings['launchOptions'][1]['on'] = f'{wine} && exit /b 19 && {launch}'
+        self.account.write_text(json.dumps(self.settings))
+        self.trace.unlink()
+        result.unlink()
+        self.assertEqual(run.main(), 19)
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(result.exists())
+
+        with patch.object(run, 'WINDOWS', False):
+            self.assertEqual(run.parse_launch_option(command)['pre_commands'], [wine])
+        for other in (launch.replace('install', 'uninstall'), launch.replace('dlor-optiscaler', 'other'),
+                      '%command%'):
+            self.assertEqual(run.parse_launch_option(f'{wine} && {other}')['pre_commands'], [wine])
+        custom = 'export WINEDLLOVERRIDES="custom"'
+        self.assertEqual(run.parse_launch_option(f'{custom} && {launch}')['pre_commands'], [custom])
 
     def test_shim_offline_without_path_or_registry(self):
         python = Path(sys.executable).parent

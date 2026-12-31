@@ -84,6 +84,10 @@ that includes the standalone Python script. Windows leaves old batch caches
 untouched and never falls back to downloaded `.cmd` or Linux `.sh` files.
 The installed `.dlor/run.cmd` remains a local entry point.
 
+For `~/.dlor/run dlor-optiscaler install`, Windows skips the catalog's
+Wine-only `export WINEDLLOVERRIDES` step. The selected proxy still reaches
+the helper through `DLOR_OPTISCALER_PROXY`. Other setup commands run as usual.
+
 Only use trusted recipes. The launcher checks the size (up to 1 MiB) and
 Python syntax before caching or running a script. With a full lowercase
 40-digit commit SHA, it caches the first HTTPS download and its SHA-256
