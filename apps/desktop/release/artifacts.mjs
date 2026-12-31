@@ -5,11 +5,15 @@ import {
   copyFileSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { checkVersion } from "./version.mjs"
 
 const root = resolve(import.meta.dirname, "..")
 const native = join(root, "src-tauri")
@@ -19,7 +23,12 @@ const output = join(root, unsigned ? "dist-unsigned" : "dist-release")
 const releases =
   "https://github.com/Wurielle/decky-launch-options/releases/download"
 const config = JSON.parse(readFileSync(join(native, "tauri.conf.json")))
-const version = config.version
+const version = checkVersion(
+  unsigned && process.env.GITHUB_REF_TYPE === "tag"
+    ? (process.env.GITHUB_REF_NAME ?? "")
+    : undefined,
+)
+const [numeric, prerelease] = version.split("-")
 const tag = "desktop-v" + version
 const linux = "Launch-Options.AppImage"
 const windows = "Launch-Options-setup.exe"
@@ -65,6 +74,41 @@ function updaterConfig() {
   return ["--config", JSON.stringify({ plugins: { updater } })]
 }
 
+// Tauri converts prerelease SemVer to RPM's '~' form but writes the literal
+// version into debs. Debian would sort that revision *after* the stable build.
+function packageDeb(source, destination) {
+  const dir = mkdtempSync(join(tmpdir(), "launch-options-deb-"))
+  try {
+    execFileSync("dpkg-deb", ["--raw-extract", source, dir])
+    const control = join(dir, "DEBIAN", "control")
+    const text = readFileSync(control, "utf8")
+    const fields = text.match(/^Version: .+$/gm)
+    const debVersion = numeric + "~" + prerelease
+    if (fields?.length !== 1 || fields[0] !== "Version: " + version)
+      throw new Error("Unexpected Debian package version.")
+    writeFileSync(
+      control,
+      text.replace(/^Version: .+$/m, "Version: " + debVersion),
+    )
+    execFileSync("dpkg-deb", [
+      "--build",
+      "--root-owner-group",
+      dir,
+      destination,
+    ])
+    const actual = execFileSync(
+      "dpkg-deb",
+      ["--field", destination, "Version"],
+      { encoding: "utf8" },
+    ).trim()
+    if (actual !== debVersion)
+      throw new Error("Incorrect Debian prerelease version.")
+    execFileSync("dpkg", ["--compare-versions", actual, "lt", numeric])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 function build() {
   const signedFiles = files[process.platform]
   if (!signedFiles || process.arch !== "x64")
@@ -88,6 +132,17 @@ function build() {
       }
     : { appimage: base + ".appimage", deb: base + ".deb", rpm: base + ".rpm" }
   const bundles = unsigned ? unsignedFiles : signedFiles
+  // Only WiX requires a numeric version. Keep SemVer in the executable and NSIS.
+  const overrides = !unsigned
+    ? updaterConfig()
+    : isWindows && prerelease
+      ? [
+          "--config",
+          JSON.stringify({
+            bundle: { windows: { wix: { version: numeric } } },
+          }),
+        ]
+      : []
   // Never mix an unsigned upload with files left over from an earlier build.
   if (unsigned) mkdirSync(output)
   tauri(
@@ -95,7 +150,7 @@ function build() {
     "--ci",
     "--bundles",
     Object.keys(bundles).join(","),
-    ...(unsigned ? [] : updaterConfig()),
+    ...overrides,
     "--",
     "--locked",
   )
@@ -117,7 +172,9 @@ function build() {
     const stat = lstatSync(installer)
     if (!stat.isFile() || !stat.size)
       throw new Error("Expected a nonempty installer at " + installer)
-    copyFileSync(installer, join(output, file))
+    const destination = join(output, file)
+    if (bundle === "deb" && prerelease) packageDeb(installer, destination)
+    else copyFileSync(installer, destination)
   }
   if (unsigned) {
     checksums(Object.values(bundles))
@@ -180,18 +237,7 @@ function checksums(names) {
   writeFileSync(join(output, filename), sums.join("\n") + "\n")
 }
 
-const cargoVersion = readFileSync(join(native, "Cargo.toml"), "utf8").match(
-  /^version = "([^"]+)"$/m,
-)?.[1]
-if (
-  !/^\d+\.\d+\.\d+$/.test(version) ||
-  version !== cargoVersion ||
-  version !== JSON.parse(readFileSync(join(root, "package.json"))).version
-)
-  throw new Error(
-    "Expected matching desktop package, Cargo and Tauri versions.",
-  )
-if (!unsigned && process.env.GITHUB_REF_NAME !== tag)
+if (!unsigned && (prerelease || process.env.GITHUB_REF_NAME !== tag))
   throw new Error("Expected matching desktop release tag " + tag)
 switch (action) {
   case "unsigned":

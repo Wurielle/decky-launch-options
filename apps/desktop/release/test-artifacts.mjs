@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   copyFileSync,
@@ -7,39 +7,148 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { checkVersion } from "./version.mjs"
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "desktop-release-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const repo = mkdtempSync(join(tmpdir(), "desktop-release-"))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  const root = join(repo, "apps/desktop")
+  mkdirSync(root, { recursive: true })
   const output = join(root, "dist-release")
   for (const dir of ["src-tauri", "release", "dist-release"])
     mkdirSync(join(root, dir))
   for (const file of [
+    "../../package.json",
     "src-tauri/Cargo.toml",
+    "src-tauri/Cargo.lock",
     "src-tauri/tauri.conf.json",
     "package.json",
     "release/artifacts.mjs",
+    "release/version.mjs",
   ]) {
     copyFileSync(join(import.meta.dirname, "..", file), join(root, file))
   }
-  const version = JSON.parse(readFileSync(join(root, "package.json"))).version
-  const tag = "desktop-v" + version
-  const run = (action, ref = tag, env = {}) =>
-    spawnSync(process.execPath, ["release/artifacts.mjs", action], {
+  const node = (args, env = {}) =>
+    spawnSync(process.execPath, args, {
       cwd: root,
       encoding: "utf8",
-      env: { GITHUB_REF_NAME: ref, SystemRoot: process.env.SystemRoot, ...env },
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        PATH: process.env.PATH,
+        ...env,
+      },
     })
-  return { root, output, version, tag, run }
+  const run = (action, ref = tag, env = {}) =>
+    node(["release/artifacts.mjs", action], { GITHUB_REF_NAME: ref, ...env })
+  const cli = (...args) => node(["release/version.mjs", ...args])
+  // Keep the signed-tag fixtures stable even on an alpha, beta or rc checkout.
+  const version = "1.19.0"
+  const tag = "desktop-v" + version
+  const synced = cli("sync", version)
+  assert.equal(synced.status, 0, synced.stderr)
+  return { root, output, version, tag, run, cli }
 }
 
-test("desktop artifacts are versioned separately and update only standalone packages", (t) => {
+test("the checked-in desktop version matches the plugin", () => {
+  checkVersion()
+})
+
+test("sync changes only app versions and check validates the exact release tag", (t) => {
+  const { root, cli, version } = fixture(t)
+  const lock = join(root, "src-tauri/Cargo.lock")
+  const original =
+    readFileSync(lock, "utf8") +
+    `\n[[package]]\nname = "unrelated"\nversion = "${version}"\n`
+  writeFileSync(lock, original)
+  for (const next of [
+    "1.20.0-alpha.1",
+    "1.20.0-beta.2",
+    "1.20.0-rc.3",
+    "1.20.0",
+  ]) {
+    const result = cli("sync", next)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(cli("check", "v" + next).stdout.trim(), next)
+    assert.equal(cli("check").stdout.trim(), next)
+    assert.equal(
+      readFileSync(lock, "utf8"),
+      original.replace(
+        /(name = "launch-options"\r?\nversion = )"[^"]+"/,
+        `$1"${next}"`,
+      ),
+    )
+  }
+  assert.notEqual(cli("check", "1.20.0").status, 0)
+  assert.notEqual(cli("check", "v1.20.1").status, 0)
+  utimesSync(lock, 1, 1)
+  assert.equal(cli("sync", "1.20.0").status, 0)
+  assert.equal(statSync(lock).mtimeMs, 1000)
+})
+
+test("invalid inputs and ambiguous Cargo packages fail before writing", (t) => {
+  const { root, cli, version } = fixture(t)
+  for (const invalid of [
+    "",
+    "v1.2.3",
+    "1.2",
+    "01.2.3",
+    "1.2.3-rc",
+    "1.2.3-alpha.01",
+    "1.2.3-beta.1+build",
+    "1.2.3-other.1",
+    "1.2.3\n",
+    "256.0.0",
+    "1.256.0",
+    "1.2.65536",
+  ]) {
+    assert.notEqual(cli("sync", invalid).status, 0, invalid)
+  }
+  assert.equal(cli("check").stdout.trim(), version)
+  const lock = join(root, "src-tauri/Cargo.lock")
+  writeFileSync(
+    lock,
+    readFileSync(lock, "utf8") +
+      '\n[[package]]\nname = "launch-options"\nversion = "1.0.0"\n',
+  )
+  assert.notEqual(cli("sync", "3.2.1").status, 0)
+  assert.equal(
+    JSON.parse(readFileSync(join(root, "../../package.json"))).version,
+    version,
+  )
+})
+
+test("unsigned builds reject drift in every manifest and the app lock entry", (t) => {
+  const { root, run, version } = fixture(t)
+  for (const file of [
+    "../../package.json",
+    "package.json",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/Cargo.toml",
+    "src-tauri/Cargo.lock",
+  ]) {
+    const path = join(root, file)
+    const text = readFileSync(path, "utf8")
+    writeFileSync(path, text.replaceAll(`"${version}"`, '"0.0.0"'))
+    assert.match(run("unsigned", "dev").stderr, /matching desktop/, file)
+    writeFileSync(path, text)
+  }
+  assert.match(
+    run("unsigned", "v9.9.9", { GITHUB_REF_TYPE: "tag" }).stderr,
+    /Expected release tag/,
+  )
+})
+
+test("signed desktop tags update only standalone packages", (t) => {
   const { output, version, tag, run } = fixture(t)
   assert.match(run("manifest", "v" + version).stderr, /matching desktop/)
   assert.match(run("build", "dev").stderr, /matching desktop/)
@@ -98,7 +207,8 @@ test("desktop artifacts are versioned separately and update only standalone pack
 })
 
 function buildFixture(t) {
-  const { root, output, run, version } = fixture(t)
+  const f = fixture(t)
+  const { root } = f
   const cli = join(root, "node_modules/@tauri-apps/cli")
   mkdirSync(cli, { recursive: true })
   writeFileSync(
@@ -116,7 +226,7 @@ function buildFixture(t) {
     writeFileSync(join(dir, "test" + suffix), suffix)
     writeFileSync(join(dir, "test" + suffix + ".sig"), "unrelated")
   }
-  return { root, output, run, version, target, bundles }
+  return { ...f, target, bundles }
 }
 
 test("signed builds retain the original release asset names", (t) => {
@@ -139,15 +249,8 @@ test("signed builds retain the original release asset names", (t) => {
 })
 
 test("unsigned CI uses the validated desktop version for installers, checksums and archive", (t) => {
-  const { root, run, bundles, version } = buildFixture(t)
-  for (const file of [
-    "package.json",
-    "src-tauri/tauri.conf.json",
-    "src-tauri/Cargo.toml",
-  ]) {
-    const path = join(root, file)
-    writeFileSync(path, readFileSync(path, "utf8").replace(version, "2.13.4"))
-  }
+  const { root, run, bundles, cli } = buildFixture(t)
+  assert.equal(cli("sync", "2.13.4").status, 0)
   const githubOutput = join(root, "github-output")
   const result = run("unsigned", "123/merge", { GITHUB_OUTPUT: githubOutput })
   assert.equal(result.status, 0, result.stderr)
@@ -192,7 +295,86 @@ test("unsigned CI uses the validated desktop version for installers, checksums a
   assert.match(run("unsigned", "dev").stderr, /EEXIST/)
 })
 
-test("unsigned builds reject signing settings and inconsistent versions", (t) => {
+test("prerelease tags retain SemVer outside native installer metadata", (t) => {
+  const { root, run, cli, target } = buildFixture(t)
+  const version = "1.20.0-rc.3"
+  assert.equal(cli("sync", version).status, 0)
+  assert.match(
+    run("build", "desktop-v" + version).stderr,
+    /matching desktop release tag/,
+  )
+  if (process.platform === "linux") {
+    const dir = join(root, "fixture")
+    mkdirSync(join(dir, "DEBIAN"), { recursive: true })
+    writeFileSync(
+      join(dir, "DEBIAN/control"),
+      [
+        "Package: launch-options",
+        "Version: " + version,
+        "Architecture: amd64",
+        "Maintainer: Test <test@example.com>",
+        "Depends: bash",
+        "Description: Launch Options fixture",
+        "",
+      ].join("\n"),
+    )
+    mkdirSync(join(dir, "usr/bin"), { recursive: true })
+    writeFileSync(join(dir, "usr/bin/app"), version, { mode: 0o755 })
+    symlinkSync("app", join(dir, "usr/bin/alias"))
+    execFileSync("dpkg-deb", [
+      "--build",
+      "--root-owner-group",
+      dir,
+      join(target, "deb/test.deb"),
+    ])
+  }
+  const result = run("unsigned", "v" + version, { GITHUB_REF_TYPE: "tag" })
+  assert.equal(result.status, 0, result.stderr)
+  const output = join(root, "dist-unsigned")
+  const args = JSON.parse(readFileSync(join(root, "args.json")))
+  if (process.platform === "win32") {
+    assert.deepEqual(JSON.parse(args[args.indexOf("--config") + 1]), {
+      bundle: { windows: { wix: { version: "1.20.0" } } },
+    })
+    assert.deepEqual(readdirSync(output).sort(), [
+      "launch-options-setup-1.20.0-rc.3-windows-x64.exe",
+      "launch-options-setup-1.20.0-rc.3-windows-x64.msi",
+      "sha256sums",
+    ])
+  } else {
+    // The pinned Tauri bundler converts RPM versions to 1.20.0~rc.3 itself.
+    assert.ok(!args.includes("--config"))
+    const base = "launch-options-1.20.0-rc.3-linux-x64"
+    const deb = join(output, base + ".deb")
+    assert.equal(readFileSync(join(output, base + ".rpm"), "utf8"), ".rpm")
+    assert.equal(
+      readFileSync(join(output, base + ".appimage"), "utf8"),
+      ".AppImage",
+    )
+    const unpacked = join(root, "unpacked")
+    execFileSync("dpkg-deb", ["--raw-extract", deb, unpacked])
+    assert.equal(
+      readFileSync(join(unpacked, "DEBIAN/control"), "utf8"),
+      readFileSync(join(root, "fixture/DEBIAN/control"), "utf8").replace(
+        version,
+        "1.20.0~rc.3",
+      ),
+    )
+    execFileSync("dpkg", ["--compare-versions", "1.20.0~rc.3", "lt", "1.20.0"])
+    const binary = join(unpacked, "usr/bin/app")
+    assert.equal(readFileSync(binary, "utf8"), version)
+    assert.equal(statSync(binary).mode & 0o777, 0o755)
+    assert.equal(readlinkSync(join(unpacked, "usr/bin/alias")), "app")
+    const hash = createHash("sha256").update(readFileSync(deb)).digest("hex")
+    assert.ok(
+      readFileSync(join(output, "sha256sums"), "utf8").includes(
+        hash + "  " + base + ".deb\n",
+      ),
+    )
+  }
+})
+
+test("unsigned builds reject signing and updater settings", (t) => {
   const { root, run } = fixture(t)
   assert.match(
     run("unsigned", "dev", { TAURI_SIGNING_PRIVATE_KEY: "fixture" }).stderr,
@@ -202,8 +384,6 @@ test("unsigned builds reject signing settings and inconsistent versions", (t) =>
   const tauri = JSON.parse(readFileSync(config))
   writeFileSync(config, JSON.stringify({ ...tauri, plugins: { updater: {} } }))
   assert.match(run("unsigned", "dev").stderr, /Unsigned builds/)
-  writeFileSync(join(root, "package.json"), '{"version":"0.0.0"}')
-  assert.match(run("unsigned", "dev").stderr, /matching desktop/)
 })
 
 for (const issue of ["missing", "duplicate", "empty"]) {

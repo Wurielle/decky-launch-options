@@ -1,6 +1,6 @@
 [package]
 name = "launch-options"
-version = "0.1.0"
+version = "1.19.0"
 description = "Manage launch options for your games."
 edition = "2024"
 
