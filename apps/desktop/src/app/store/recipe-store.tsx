@@ -66,7 +66,7 @@ function AddStore({
       onBusy: setOperation,
     }),
   )
-  useEffect(form.attach, [form])
+  useLayoutEffect(form.attach, [form])
   return (
     <Modal title="Add recipe store" close={close}>
       <Stack fontSize="sm" gap="1">
@@ -98,7 +98,7 @@ function AddStore({
         variant="outline"
         disabled={!!operation}
         onClick={({ currentTarget }) =>
-          void form.paste(() => readClipboardText(currentTarget))
+          void form.paste((signal) => readClipboardText(currentTarget, signal))
         }
       >
         {operation === "paste" ? "Reading clipboard…" : "Paste from clipboard"}

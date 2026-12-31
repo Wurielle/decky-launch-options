@@ -159,6 +159,7 @@ afterEach(() => {
   localStorage.clear()
   vi.restoreAllMocks()
   Reflect.deleteProperty(navigator, "clipboard")
+  Reflect.deleteProperty(navigator, "permissions")
   vi.unstubAllGlobals()
   clearMocks()
 })
@@ -3714,6 +3715,111 @@ test("Apply preset anyway only reports eligible choices after a confirmed save",
   )
   expect(saved.profiles["100"].state).toEqual({ first: true, second: true })
 }, 15000)
+
+async function openAddStore(native = false) {
+  const api = start(library, native)
+  api.read_store_json.mockResolvedValue({ status: 200, body: [] })
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Recipe store"))
+  fireEvent.click(await screen.findByText("Stores"))
+  fireEvent.click(button("Add recipe store"))
+  return api
+}
+
+function mockClipboardGrant() {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const query = vi
+    .fn()
+    .mockResolvedValue(Object.assign(new EventTarget(), { state: "granted" }))
+  const readText = vi.fn().mockImplementationOnce(async () => {
+    focus.mockReturnValue(false)
+    fireEvent.blur(window)
+    throw new DOMException("Document is not focused.", "NotAllowedError")
+  })
+  Object.defineProperties(navigator, {
+    clipboard: { configurable: true, value: { readText } },
+    permissions: { configurable: true, value: { query } },
+  })
+  return {
+    readText,
+    query,
+    refocus() {
+      focus.mockReturnValue(true)
+      fireEvent.focus(window)
+    },
+  }
+}
+
+test.each([false, true])(
+  "Add recipe store completes the first paste when focus returns after a grant (native=%s)",
+  async (native) => {
+    const api = await openAddStore(native)
+    const libraryReads = api.get_library.mock.calls.length
+    const input = catalogInput("Store URL")
+    const { readText, query, refocus } = mockClipboardGrant()
+    const url = "https://example.test/manifest"
+    readText.mockResolvedValue("  " + url + "\n")
+
+    fireEvent.click(button("Paste from clipboard"))
+    expect(readText).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(query).toHaveBeenCalledWith({ name: "clipboard-read" }),
+    )
+    expect(input.disabled).toBe(true)
+    expect(readText).toHaveBeenCalledTimes(1)
+    refocus()
+    await waitFor(() => expect(input.value).toBe(url))
+    expect(readText).toHaveBeenCalledTimes(2)
+    expect(button("Add store").disabled).toBe(false)
+    expect(api.get_library).toHaveBeenCalledTimes(libraryReads)
+  },
+)
+
+test("closing Add recipe store before refocus cancels the paste", async () => {
+  await openAddStore()
+  const { readText, query, refocus } = mockClipboardGrant()
+  fireEvent.click(button("Paste from clipboard"))
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(1))
+  fireEvent.click(button("Close"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await act(async () => refocus())
+  expect(readText).toHaveBeenCalledTimes(1)
+})
+
+test("failed pastes keep the Store URL editable and allow another paste", async () => {
+  await openAddStore()
+  const input = catalogInput("Store URL")
+  fillCatalog("Store URL", "draft")
+  const paste = button("Paste from clipboard")
+  fireEvent.click(paste)
+  await screen.findByText(
+    "Clipboard reading is unavailable. Paste into the URL field.",
+  )
+  expect(input.value).toBe("draft")
+
+  const readText = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"))
+    .mockResolvedValueOnce("  ")
+    .mockResolvedValueOnce("https://example.test/store.json")
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { readText },
+  })
+  fireEvent.click(paste)
+  await screen.findByText(/Denied/)
+  expect(input.value).toBe("draft")
+  fillCatalog("Store URL", "edited")
+  fireEvent.click(paste)
+  await screen.findByText("Clipboard is empty.")
+  expect(input.value).toBe("edited")
+  fireEvent.click(paste)
+  await waitFor(() =>
+    expect(input.value).toBe("https://example.test/store.json"),
+  )
+  expect(screen.queryByText("Clipboard is empty.")).toBeNull()
+  expect(readText).toHaveBeenCalledTimes(3)
+})
 
 test("extensionless store URLs validate metadata, disambiguate branches and preserve reorder across visits", async () => {
   const api = start()

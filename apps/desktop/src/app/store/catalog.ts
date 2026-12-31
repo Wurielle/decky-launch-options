@@ -282,9 +282,9 @@ export function createStoreForm(callbacks: {
       }
       return () => lifecycle.abort()
     },
-    paste: (read: () => Promise<string>) =>
+    paste: (read: (signal: AbortSignal) => Promise<string>) =>
       run("paste", async (signal) => {
-        const text = (await read()).trim()
+        const text = (await read(signal)).trim()
         if (signal.aborted) return
         if (!text) throw new Error("Clipboard is empty.")
         callbacks.onUrl(text)
