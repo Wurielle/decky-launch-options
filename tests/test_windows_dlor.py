@@ -17,14 +17,17 @@ from unittest import mock
 
 DEFAULTS = Path(__file__).absolute().parents[1] / "defaults"
 PIN = "a1" * 20
-HELPER = b"""@echo off
-echo Running helper
-echo Second line 1>&2
-set "SEEN=%~1"
-set SEEN
-echo "%~f0"
-set "TEST_ENV=changed"
-exit /b 19
+HELPER = b"""import os, sys
+from pathlib import Path
+assert sys.flags.isolated and sys.flags.dont_write_bytecode
+assert Path(sys.executable).samefile(os.environ["EXPECTED_PYTHON"])
+assert len(sys.argv) == 2 and sys.argv[0].endswith(".py")
+print("Running helper")
+print("Second line", file=sys.stderr)
+print("SEEN=" + sys.argv[1])
+print("SNAPSHOT=" + sys.argv[0])
+os.environ["TEST_ENV"] = "changed"
+sys.exit(19)
 """
 
 
@@ -50,7 +53,7 @@ def concurrent_launch(script, game, marker):
 @unittest.skipUnless(sys.platform == "win32", "Windows launcher")
 class WindowsRecipes(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory(prefix="DLOR & !test! ")
+        scratch = tempfile.TemporaryDirectory(prefix="DLOR & !test! 雪 ")
         self.addCleanup(scratch.cleanup)
         self.home = Path(scratch.name)
         self.root = self.home / ".dlor"
@@ -69,7 +72,8 @@ class WindowsRecipes(unittest.TestCase):
             "[os.environ['TEST_ENV'], *sys.argv[1:]]))\n"
             "sys.exit(37)\n"
         )
-        self.enterContext(mock.patch.dict(os.environ, USERPROFILE=str(self.home), TEST_ENV="original"))
+        self.enterContext(mock.patch.dict(os.environ, USERPROFILE=str(self.home), TEST_ENV="original",
+                                          EXPECTED_PYTHON=sys.executable))
         for name in ("DLOR_REPOSITORY", "STEAM_COMPAT_INSTALL_PATH"):
             os.environ.pop(name, None)
         self.errors = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
@@ -120,7 +124,7 @@ class WindowsRecipes(unittest.TestCase):
             self.assertEqual(self.launcher.main(args), 2)
         self.assertIn("Usage:", self.errors.getvalue())
         self.assertFalse(self.logs.exists())
-        for args in (("../recipe", "x"), ("x", "setup.cmd"), ("x", "setup.ps1"),
+        for args in (("../recipe", "x"), ("x", "setup.py"), ("x", "setup.cmd"), ("x", "setup.ps1"),
                      ("x", "-bad"), ("x", "y", ""), ("x", "y", PIN.upper()),
                      ("x", "y", "ab"), ("x", "y", PIN + "\n")):
             self.launch(*args)
@@ -137,17 +141,26 @@ class WindowsRecipes(unittest.TestCase):
         prefix = [sys.executable, "-IB", str(self.script), "recipe", "setup"]
         game = [*prefix, PIN, "--", *prefix, "--", str(self.home / "other/game.exe")]
         self.assertEqual(self.launcher.install_folder(game), str(self.home / "other"))
-        with mock.patch.object(self.launcher, "download", return_value=b"@exit /b 0\r\n"):
+        with (mock.patch.object(self.launcher, "download", return_value=b"pass\n"),
+              mock.patch.object(subprocess, "call", wraps=subprocess.call) as spawn):
             self.launch("sample", "setup")
+        helper, game = spawn.call_args_list
+        argv, = helper.args
+        self.assertIsInstance(argv, list)
+        self.assertEqual(argv[:2], [sys.executable, "-IB"])
+        self.assertEqual(Path(argv[-2]).parent, self.root)
+        self.assertEqual(argv[-1], str(Path(sys.executable).parent))
+        self.assertFalse(helper.kwargs.get("shell"))
+        self.assertEqual(game.args[0][:3], [sys.executable, "-IB", str(self.game)])
         self.assertIn("exit status 0", self.log())
         self.assertNotIn("failed", self.errors.getvalue())
 
-    def test_dev_always_fresh_and_install_path_quoted(self):
-        os.environ["STEAM_COMPAT_INSTALL_PATH"] = str(self.home / "%PATH% & !test!")
+    def test_dev_always_fresh_and_install_path_literal(self):
+        os.environ["STEAM_COMPAT_INSTALL_PATH"] = str(self.home / "%PATH% & !test! café") + "\\"
         with mock.patch.object(self.launcher, "download", side_effect=[HELPER, OSError("offline")]) as fetch:
             self.launch("my-recipe", "setup-1")
             self.assertEqual(fetch.call_args.args[0],
-                             "/Wurielle/decky-launch-options-recipes/refs/heads/dev/recipes/my-recipe/scripts/setup-1.cmd")
+                             "/Wurielle/decky-launch-options-recipes/refs/heads/dev/recipes/my-recipe/scripts/setup-1.py")
             self.assertIn("SEEN=" + os.environ["STEAM_COMPAT_INSTALL_PATH"], self.log())
             self.assertIn("Second line", self.log())
             self.assertIn("exit status 19", self.log())
@@ -168,10 +181,10 @@ class WindowsRecipes(unittest.TestCase):
             self.assertIn("Using verified cached command", self.log())
             self.assertIn("Running helper", self.log())
             fetch.assert_called_once()
-            cached, = self.commands.glob("*/command.cmd")
+            cached, = self.commands.glob("*/command.py")
             self.assertEqual(cached.read_bytes(), HELPER)
             self.assertEqual(cached.with_name("sha256").read_text().strip(), hashlib.sha256(HELPER).hexdigest())
-            cached.write_bytes(b"@echo UNVERIFIED")
+            cached.write_bytes(b"print('UNVERIFIED')")
             fetch.side_effect = OSError("offline")
             self.launch("sample", "setup", PIN)
             self.assertNotIn("UNVERIFIED", self.log())
@@ -184,11 +197,43 @@ class WindowsRecipes(unittest.TestCase):
             self.assertEqual(fetch.call_count, 4)
             os.environ["DLOR_REPOSITORY"] = "Example/Fork.test"
             self.launch("sample", "setup", PIN)
-            self.assertEqual(fetch.call_args.args[0], f"/Example/Fork.test/{PIN}/recipes/sample/scripts/setup.cmd")
-            self.assertEqual(len(list(self.commands.glob("*/command.cmd"))), 2)
+            self.assertEqual(fetch.call_args.args[0], f"/Example/Fork.test/{PIN}/recipes/sample/scripts/setup.py")
+            self.assertEqual(len(list(self.commands.glob("*/command.py"))), 2)
+
+    def test_no_batch_fallback_or_publication_of_invalid_python(self):
+        prefix = f"/{self.launcher.REPOSITORY}/{PIN}/recipes/sample/scripts/setup"
+        old = self.commands / hashlib.sha256((prefix + ".cmd").encode()).hexdigest()
+        old.mkdir(parents=True)
+        batch = b"@echo OLD BATCH\r\n"
+        (old / "command.cmd").write_bytes(batch)
+        (old / "sha256").write_text(hashlib.sha256(batch).hexdigest() + "\n", newline="\n")
+
+        self.connection.side_effect = None
+        connection = self.connection.return_value
+        invalid = b"print('never')\nreturn 1"
+        response = connection.getresponse.return_value.__enter__.return_value
+        response.status, response.length = 200, len(invalid)
+        response.read1.side_effect = [invalid, b""]
+        self.launch("sample", "setup", PIN)
+        connection.request.assert_called_once_with("GET", prefix + ".py")
+        self.assertIn("Invalid or empty recipe script", self.log())
+        self.assertNotIn("OLD BATCH", self.log())
+        self.assertEqual(list(self.commands.glob("*/command.py")), [])
+        self.assertEqual(list(self.commands.glob("*/sha256")), [old / "sha256"])
+
+        # A matching checksum cannot make an invalid Python cache entry usable.
+        new = self.commands / hashlib.sha256((prefix + ".py").encode()).hexdigest()
+        (new / "command.py").write_bytes(invalid)
+        (new / "sha256").write_text(hashlib.sha256(invalid).hexdigest() + "\n", newline="\n")
+        response.length = len(HELPER)
+        response.read1.side_effect = [HELPER, b""]
+        self.launch("sample", "setup", PIN)
+        self.assertIn("Running helper", self.log())
+        self.assertEqual((new / "command.py").read_bytes(), HELPER)
+        self.assertEqual((old / "command.cmd").read_bytes(), batch)
 
     def test_redirects_and_incomplete_downloads(self):
-        path = "/project/repo/dev/recipes/sample/scripts/setup.cmd"
+        path = "/project/repo/dev/recipes/sample/scripts/setup.py"
         host = self.launcher.HOST
 
         def response(status=200, location=None, content=HELPER, size=None):
@@ -200,7 +245,7 @@ class WindowsRecipes(unittest.TestCase):
 
         self.connection.side_effect = None
         connection = self.connection.return_value
-        for location in (f"http://{host}{path}", f"//other.invalid{path}", "file:///local", "/other.cmd", ""):
+        for location in (f"http://{host}{path}", f"//other.invalid{path}", "file:///local", "/other.py", ""):
             connection.getresponse.side_effect = [response(302, location)]
             with self.assertRaises(ValueError):
                 self.launcher.download(path, None)
@@ -210,7 +255,8 @@ class WindowsRecipes(unittest.TestCase):
         for call in self.connection.call_args_list:
             self.assertEqual(call.args, ("raw.githubusercontent.com",))
         for invalid in (response(206), response(404), response(content=b""), response(content=b"  "),
-                        response(content=b"binary\0"), response(content=b"<html>"),
+                        response(content=b"binary\0"), response(content=b"<html>"), response(content=b"if:\n"),
+                        response(content=b"@echo off\r\n"), response(content=b"# coding: invalid\n"),
                         response(content=b"x" * (self.launcher.MAX_BYTES + 1))):
             connection.getresponse.side_effect = [invalid]
             with self.assertRaises(ValueError):
@@ -219,6 +265,12 @@ class WindowsRecipes(unittest.TestCase):
         with mock.patch.object(self.launcher.time, "sleep") as sleep:
             self.assertEqual(self.launcher.download(path, None), HELPER)
             self.assertEqual(sleep.call_count, 2)
+        connection.getresponse.side_effect = OSError("offline")
+        with mock.patch.object(self.launcher.time, "sleep") as sleep:
+            self.launch("sample", "setup", PIN)
+            self.assertEqual(sleep.call_count, 3)
+            self.assertIn("offline", self.log())
+            self.assertEqual(list(self.commands.glob("*/command.py")), [])
 
     def test_reject_junctions_and_hardlinks(self):
         import _winapi
@@ -240,7 +292,7 @@ class WindowsRecipes(unittest.TestCase):
             (self.root / name).rmdir()
         with mock.patch.object(self.launcher, "download", return_value=HELPER) as fetch:
             self.launch("sample", "setup", PIN)
-            command, = self.commands.glob("*/command.cmd")
+            command, = self.commands.glob("*/command.py")
             lock, = self.commands.glob("*.lock")
             for file in (command, command.with_name("sha256"), lock):
                 link = outside / "linked"
@@ -269,15 +321,15 @@ class WindowsRecipes(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(run, range(4)))
-        logs = [file.read_text() for file in self.logs.glob("*.log")]
+        logs = [file.read_text(encoding="utf-8") for file in self.logs.glob("*.log")]
         self.assertEqual(len(logs), 4)
         self.assertEqual(sum("Using verified" in log for log in logs), 3)
         snapshots = set()
         for log in logs:
             self.assertIn("exit status 19", log)
-            snapshots.update(line for line in log.splitlines() if line.endswith('.cmd"'))
+            snapshots.update(line for line in log.splitlines() if line.startswith("SNAPSHOT="))
         self.assertEqual(len(snapshots), 4)
-        self.assertEqual(list(self.root.glob("*.cmd")), [self.root / "run.cmd"])
+        self.assertEqual(list(self.root.glob("*.py")), [self.script])
 
 
 if __name__ == "__main__":

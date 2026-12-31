@@ -207,15 +207,38 @@ class WindowsRunner(unittest.TestCase):
     def test_recipe_uses_same_interpreter_without_a_shell(self):
         dlor = self.home / '.dlor'
         dlor.mkdir()
-        (dlor / 'run.py').write_text(
-            'import sys, subprocess\n'
-            'assert sys.flags.isolated and sys.flags.dont_write_bytecode\n'
-            'assert sys.argv[1:5] == ["mod", "install", "a" * 40, "--"]\n'
-            'sys.exit(subprocess.call(sys.argv[5:]))\n'
+        # Replace only the HTTPS transport inside both child launchers.
+        offline = b"""import http.client, sys
+from unittest.mock import MagicMock
+assert sys.flags.isolated and sys.flags.dont_write_bytecode
+http.client.HTTPSConnection = MagicMock()
+response = http.client.HTTPSConnection.return_value.getresponse.return_value.__enter__.return_value
+body = b"import sys; print('install=' + sys.argv[1]); assert len(sys.argv) == 2; sys.exit(19)"
+response.status, response.length = 200, len(body)
+response.read1.side_effect = [body, b""]
+"""
+        (dlor / 'run.py').write_bytes(offline + (ROOT / 'defaults/dlor-run.py').read_bytes())
+        self.profile['originalLaunchOptions'] = (
+            'DLOR_REPOSITORY="Example/Fork" ~/.dlor/run mod install ' + 'a' * 40 + ' -- %command% -new'
         )
-        self.profile['originalLaunchOptions'] = '~/.dlor/run mod install ' + 'a' * 40 + ' -- %command% -new'
-        with patch.object(run, 'windows_shell', side_effect=AssertionError):
+        self.settings['launchOptions'] = [
+            {'id': 'dev', 'on': '~/.dlor/run.cmd mod next -- %command%', 'enableGlobally': True},
+        ]
+        os.environ.pop('STEAM_COMPAT_INSTALL_PATH', None)
+        with (patch.object(run, 'windows_shell', side_effect=AssertionError),
+              patch.object(run, 'windows_spawn', wraps=run.windows_spawn) as spawn):
             self.launch([*self.flags, '-new'])
+        prefix = [sys.executable, '-IB', str(dlor / 'run.py')]
+        self.assertEqual(spawn.call_args.args[0], [
+            *prefix, 'mod', 'install', 'a' * 40, '--', *prefix, 'mod', 'next', '--', *self.args, '-new',
+        ])
+        logs = [file.read_text(encoding='utf-8') for file in sorted((dlor / 'logs/run').glob('*.log'))]
+        self.assertEqual(len(logs), 2)
+        self.assertIn('/Example/Fork/' + 'a' * 40 + '/recipes/mod/scripts/install.py', logs[0])
+        self.assertIn('/Example/Fork/refs/heads/dev/recipes/mod/scripts/next.py', logs[1])
+        for log in logs:
+            self.assertIn('install=' + str(Path(sys.executable).parent), log)
+            self.assertIn('exit status 19', log)
 
     def test_shim_offline_without_path_or_registry(self):
         python = Path(sys.executable).parent

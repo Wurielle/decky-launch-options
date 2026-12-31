@@ -1,7 +1,6 @@
 """Windows recipe launcher, installed as ~/.dlor/run.py."""
 import _winapi
 from contextlib import contextmanager, suppress
-import ctypes
 import datetime
 import hashlib
 import http.client
@@ -102,10 +101,13 @@ def run_log():
 
 
 def valid_script(data):
-    # cmd.exe has no parse-only mode. Reject empty, binary and HTML responses
-    # before publication, including when reading an existing cache entry.
-    return (0 < len(data) <= MAX_BYTES and b"\0" not in data
-            and bool(data.strip()) and not data.lstrip().startswith(b"<"))
+    if len(data) > MAX_BYTES or not data.strip() or b"\0" in data:
+        return False
+    try:
+        compile(data, "<recipe>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return False
+    return True
 
 
 def request(path, deadline):
@@ -164,7 +166,7 @@ def download(path, log):
 
 @contextmanager
 def snapshot(folder, data):
-    fd, name = tempfile.mkstemp(suffix=".cmd", dir=folder)
+    fd, name = tempfile.mkstemp(suffix=".py", dir=folder)
     path = Path(name)
     try:
         with os.fdopen(fd, "wb") as file:
@@ -184,7 +186,7 @@ def read_file(path, limit):
 
 def acquire(recipe, script, pin, log):
     if not all(re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", name) for name in (recipe, script)):
-        raise InvalidRecipe("Invalid recipe or script name (omit .cmd).")
+        raise InvalidRecipe("Invalid recipe or script name (omit .py).")
     if pin is not None and not re.fullmatch("[a-f0-9]{40}", pin):
         raise InvalidRecipe("Invalid full commit SHA.")
     repository = os.environ.get("DLOR_REPOSITORY", REPOSITORY)
@@ -192,19 +194,19 @@ def acquire(recipe, script, pin, log):
         raise InvalidRecipe("Invalid repository, expected owner/repository.")
     revision = pin or "refs/heads/dev"
     report(f"Starting {recipe}/{script} at {revision}", log)
-    path = f"/{repository}/{revision}/recipes/{recipe}/scripts/{script}.cmd"
+    path = f"/{repository}/{revision}/recipes/{recipe}/scripts/{script}.py"
     if pin is None:
         return download(path, log)
 
-    # The full path also separates Windows commands from Linux cache entries.
+    # Hash the extension too, keeping old .cmd and Linux .sh entries separate.
     key = hashlib.sha256(path.encode("ascii")).hexdigest()
     with (subdirectory(ROOT, "cache") as cache, subdirectory(cache, "commands") as commands,
           guarded(commands / f"{key}.lock", lock=True), subdirectory(commands, key) as entry):
-        command = entry / "command.cmd"
+        command = entry / "command.py"
         checksum = entry / "sha256"
         data = read_file(command, MAX_BYTES)
         digest = read_file(checksum, 65)
-        if valid_script(data) and digest == hashlib.sha256(data).hexdigest().encode() + b"\n":
+        if digest == hashlib.sha256(data).hexdigest().encode() + b"\n" and valid_script(data):
             report(f"Using verified cached command {key}", log)
             return data
 
@@ -219,21 +221,15 @@ def acquire(recipe, script, pin, log):
 
 
 def execute(data, install, log):
-    # Expand only these two quoted paths, once. Never interpolate game argv
-    # into cmd.exe, including when install paths contain %variables% or &.
     if any(c in install for c in '"\r\n'):
         raise ValueError("Invalid install folder.")
-    system = ctypes.create_unicode_buffer(32768)
-    if not ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system)):
-        raise ctypes.WinError()
-    cmd = Path(system.value) / "cmd.exe"
     with snapshot(ROOT, data) as path, guarded(path) as fd:
         if os.read(fd, MAX_BYTES + 1) != data:
             raise PermissionError("Recipe snapshot changed.")
-        env = dict(os.environ, DLOR_HELPER=str(path), DLOR_INSTALL=install)
+        # Redirected Python streams otherwise use the Windows code page in our UTF-8 log.
         return subprocess.call(
-            f'"{cmd}" /d /v:off /s /c ""%DLOR_HELPER%" "%DLOR_INSTALL%""',
-            executable=cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
+            [sys.executable, "-IB", "-X", "utf8", str(path), install],
+            stdout=log, stderr=subprocess.STDOUT,
         )
 
 

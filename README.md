@@ -133,9 +133,11 @@ plugin or downloading the version with the recipe store on the [releases page](h
 On Windows x64, a managed Steam game's recipe option can use
 `~/.dlor/run <recipe> <script> [commit] -- %command%`. The launcher resolves
 this shorthand inside the option. Keep it out of Steam's launcher field.
-Supply the script name without an extension. The recipe must provide
-`recipes/<recipe>/scripts/<script>.cmd` for Windows. The Bash examples below
-apply to Linux and SteamOS.
+Supply the script name without an extension. Windows uses
+[bundled Python](docs/windows-python.md#recipe-commands) to run
+`recipes/<recipe>/scripts/<script>.py` with the game installation directory
+as its only argument. Choose a revision that provides the standalone Python
+file and supports Windows. The Bash examples below apply to Linux and SteamOS.
 
 Only use trusted recipes. A full 40-digit lowercase hexadecimal commit hash lets the helper reuse
 a verified cached download offline after the first successful fetch.

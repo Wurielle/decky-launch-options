@@ -339,9 +339,10 @@ for **Revert** and **Reset**, report `ready: false` and show the profile warning
   Keep the latest run log in `.dlo/debug.log` under the Windows profile.
 - Resolve `~/.dlor/run` inside recipe options to the bundled interpreter
   and `.dlor/run.py`. The standalone `.dlor/run.cmd` uses that same
-  interpreter. The [recipe helper](../defaults/dlor-run.py) passes the
-  install directory to the recipe's `.cmd` script and starts the game
-  separately, even when the script fails.
+  interpreter. The [recipe helper](../defaults/dlor-run.py) runs the
+  [standalone Python script](windows-python.md#recipe-commands) directly
+  with the install directory as its only argument. Start the game separately
+  with its original arguments and return its exit status even if the helper fails.
 
 ### Live shortcuts and verification
 

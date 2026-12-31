@@ -73,6 +73,33 @@ override `shared.py`. If setup reports a conflict, review and back up the
 affected file before moving it aside and retrying. Keep the profile's
 settings and backups in place.
 
+## Recipe commands
+
+Use `~/.dlor/run <recipe> <script> [commit] -- %command%` inside a managed
+game's launch option. Omit the file extension. The [Windows recipe
+launcher](../defaults/dlor-run.py) requests
+`recipes/<recipe>/scripts/<script>.py` from `Wurielle/decky-launch-options-recipes`
+or the fork specified by `DLOR_REPOSITORY=owner/repository`. Use a revision
+that includes the standalone Python script. Windows leaves old batch caches
+untouched and never falls back to downloaded `.cmd` or Linux `.sh` files.
+The installed `.dlor/run.cmd` remains a local entry point.
+
+Only use trusted recipes. The launcher checks the size (up to 1 MiB) and
+Python syntax before caching or running a script. With a full lowercase
+40-digit commit SHA, it caches the first HTTPS download and its SHA-256
+checksum in `.dlor/cache/commands/`. The checksum detects corruption on
+later launches. It cannot authenticate the first download. A verified cache
+hit works offline. Without a commit, each launch requests the current
+`dev` branch with no cache fallback.
+
+The bundled interpreter runs a private copy with `-IB -X utf8` and passes
+the install directory as a single argument without shell expansion. It uses
+`STEAM_COMPAT_INSTALL_PATH` when set, otherwise the game executable's parent
+directory, skipping nested recipe launchers. See `.dlor/logs/run/` for the
+last ten runs. The game still starts after a download or script failure and
+its exit status is returned. Individual scripts may require additional
+downloads, platform-specific tools or Linux APIs.
+
 ## Updating the bundle
 
 Before changing launcher assets or the Python pin, retain the previous
