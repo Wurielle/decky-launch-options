@@ -2,7 +2,10 @@
 
 ## Choose an installer
 
-| x86-64 platform | Installer | Upgrade path for signed releases |
+For unsigned [CI builds](#download-a-ci-build), use the versioned filenames
+and upgrade manually. Signed releases use the following names.
+
+| x86-64 platform | Signed release filename | Upgrade path for signed releases |
 | --- | --- | --- |
 | Linux | `Launch-Options.AppImage` | In-app signed updates |
 | Linux | `Launch-Options.deb`, `Launch-Options.rpm` | Upgrade through the package manager |
@@ -56,20 +59,27 @@ pull requests and pushes to `dev` or `main`. Sign in to GitHub and open a
 for a revision you trust. Check the source branch and commit, especially on pull
 requests. After the platform checks pass, extract the ZIP under **Artifacts**.
 
-- `desktop-Windows-x64-unsigned-<sha>` contains NSIS and MSI with the
-  [bundled runtime](windows-python.md).
-- `desktop-Linux-x64-unsigned-<sha>` contains AppImage, deb and rpm.
+The ZIP name includes the desktop version and the PR head or pushed commit.
+For example, version `0.1.0` produces these downloads.
 
-The suffix identifies the PR head or pushed commit. Each ZIP includes
-`SHA256SUMS`. Run `sha256sum -c SHA256SUMS` in the extracted directory on Linux
-or compare `Get-FileHash .\Launch-Options-setup.exe, .\Launch-Options.msi`
+- `launch-options-0.1.0-windows-x64-unsigned-<sha>.zip` includes the
+  [bundled runtime](windows-python.md) in both installers.
+  - `launch-options-setup-0.1.0-windows-x64.exe` (current user, NSIS)
+  - `launch-options-setup-0.1.0-windows-x64.msi` (Windows Installer)
+- `launch-options-0.1.0-linux-x64-unsigned-<sha>.zip` includes three packages.
+  - `launch-options-0.1.0-linux-x64.appimage`
+  - `launch-options-0.1.0-linux-x64.deb`
+  - `launch-options-0.1.0-linux-x64.rpm`
+
+Each ZIP includes `sha256sums`. Run `sha256sum -c sha256sums` in the extracted
+directory on Linux or compare `Get-FileHash .\launch-options-setup-*-windows-x64.*`
 with that file in PowerShell. Checksums detect corruption but cannot authenticate
 the publisher. The packages are unsigned and your OS may warn or block installation.
 
 CI publishes no release or update feed. These builds have no in-app updates.
 To upgrade, quit the app from the tray and download a newer build. Run the same
 Windows installer type, upgrade the deb or rpm with your package manager, or
-replace the AppImage at the same path and run `chmod +x Launch-Options.AppImage`.
+replace the AppImage at the same path and run `chmod +x` on that file.
 Different CI commits may share a version. An installer may require reinstalling
 that version.
 

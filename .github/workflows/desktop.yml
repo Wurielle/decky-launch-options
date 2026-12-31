@@ -74,6 +74,7 @@ jobs:
 
       # Tauri runs the desktop build script (tsc --noEmit && vite build) before Cargo.
       - name: Build unsigned x64 installers
+        id: installers
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
@@ -88,7 +89,7 @@ jobs:
       - name: Upload unsigned installers and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ runner.os }}-x64-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
+          name: ${{ steps.installers.outputs.archive }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: apps/desktop/dist-unsigned/
           if-no-files-found: error
           compression-level: 0

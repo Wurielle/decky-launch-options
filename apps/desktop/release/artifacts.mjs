@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  appendFileSync,
   copyFileSync,
   lstatSync,
   mkdirSync,
@@ -65,8 +66,8 @@ function updaterConfig() {
 }
 
 function build() {
-  const bundles = files[process.platform]
-  if (!bundles || process.arch !== "x64")
+  const signedFiles = files[process.platform]
+  if (!signedFiles || process.arch !== "x64")
     throw new Error("Use a Linux or Windows x64 runner.")
   if (
     unsigned &&
@@ -77,6 +78,16 @@ function build() {
     throw new Error(
       "Unsigned builds require no updater or signing configuration.",
     )
+  const isWindows = process.platform === "win32"
+  const target = `${version}-${isWindows ? "windows" : "linux"}-x64`
+  const base = `launch-options-${target}`
+  const unsignedFiles = isWindows
+    ? {
+        nsis: `launch-options-setup-${target}.exe`,
+        msi: `launch-options-setup-${target}.msi`,
+      }
+    : { appimage: base + ".appimage", deb: base + ".deb", rpm: base + ".rpm" }
+  const bundles = unsigned ? unsignedFiles : signedFiles
   // Never mix an unsigned upload with files left over from an earlier build.
   if (unsigned) mkdirSync(output)
   tauri(
@@ -108,7 +119,11 @@ function build() {
       throw new Error("Expected a nonempty installer at " + installer)
     copyFileSync(installer, join(output, file))
   }
-  if (unsigned) checksums(Object.values(bundles))
+  if (unsigned) {
+    checksums(Object.values(bundles))
+    if (process.env.GITHUB_OUTPUT)
+      appendFileSync(process.env.GITHUB_OUTPUT, `archive=${base}-unsigned\n`)
+  }
 }
 
 function sign() {
@@ -161,7 +176,8 @@ function checksums(names) {
       "  " +
       name,
   )
-  writeFileSync(join(output, "SHA256SUMS"), sums.join("\n") + "\n")
+  const filename = unsigned ? "sha256sums" : "SHA256SUMS"
+  writeFileSync(join(output, filename), sums.join("\n") + "\n")
 }
 
 const cargoVersion = readFileSync(join(native, "Cargo.toml"), "utf8").match(

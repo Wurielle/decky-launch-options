@@ -81,6 +81,7 @@ test("desktop artifacts are versioned separately and update only standalone pack
       signature: "fixture " + name,
     })
   }
+  assert.ok(readdirSync(output).includes("SHA256SUMS"))
   const sums = readFileSync(join(output, "SHA256SUMS"), "utf8")
     .trim()
     .split("\n")
@@ -96,8 +97,8 @@ test("desktop artifacts are versioned separately and update only standalone pack
   }
 })
 
-function unsignedFixture(t) {
-  const { root, run } = fixture(t)
+function buildFixture(t) {
+  const { root, output, run, version } = fixture(t)
   const cli = join(root, "node_modules/@tauri-apps/cli")
   mkdirSync(cli, { recursive: true })
   writeFileSync(
@@ -115,12 +116,40 @@ function unsignedFixture(t) {
     writeFileSync(join(dir, "test" + suffix), suffix)
     writeFileSync(join(dir, "test" + suffix + ".sig"), "unrelated")
   }
-  return { root, run, target, bundles }
+  return { root, output, run, version, target, bundles }
 }
 
-test("unsigned CI builds once without updater configuration and hashes only host installers", (t) => {
-  const { root, run, bundles } = unsignedFixture(t)
-  const result = run("unsigned", "123/merge")
+test("signed builds retain the original release asset names", (t) => {
+  const { root, output, run, bundles } = buildFixture(t)
+  const result = run("build", undefined, {
+    TAURI_SIGNING_PUBLIC_KEY: Buffer.from(
+      "untrusted comment: minisign public key fixture",
+    ).toString("base64"),
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(
+    JSON.parse(readFileSync(join(root, "args.json"))).includes("--config"),
+  )
+  assert.deepEqual(
+    readdirSync(output).sort(),
+    Object.values(bundles)
+      .map((suffix) => "Launch-Options" + suffix)
+      .sort(),
+  )
+})
+
+test("unsigned CI uses the validated desktop version for installers, checksums and archive", (t) => {
+  const { root, run, bundles, version } = buildFixture(t)
+  for (const file of [
+    "package.json",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/Cargo.toml",
+  ]) {
+    const path = join(root, file)
+    writeFileSync(path, readFileSync(path, "utf8").replace(version, "2.13.4"))
+  }
+  const githubOutput = join(root, "github-output")
+  const result = run("unsigned", "123/merge", { GITHUB_OUTPUT: githubOutput })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(root, "args.json"))), [
     "build",
@@ -131,17 +160,32 @@ test("unsigned CI builds once without updater configuration and hashes only host
     "--locked",
   ])
   const output = join(root, "dist-unsigned")
-  const names = Object.values(bundles)
-    .sort()
-    .map((suffix) => "Launch-Options" + suffix)
-  assert.deepEqual(readdirSync(output).sort(), [...names, "SHA256SUMS"])
+  const windows = process.platform === "win32"
+  const expected = windows
+    ? {
+        "launch-options-setup-2.13.4-windows-x64.exe": "-setup.exe",
+        "launch-options-setup-2.13.4-windows-x64.msi": ".msi",
+      }
+    : {
+        "launch-options-2.13.4-linux-x64.appimage": ".AppImage",
+        "launch-options-2.13.4-linux-x64.deb": ".deb",
+        "launch-options-2.13.4-linux-x64.rpm": ".rpm",
+      }
+  assert.equal(
+    readFileSync(githubOutput, "utf8"),
+    windows
+      ? "archive=launch-options-2.13.4-windows-x64-unsigned\n"
+      : "archive=launch-options-2.13.4-linux-x64-unsigned\n",
+  )
+  const names = Object.keys(expected).sort()
+  assert.deepEqual(readdirSync(output).sort(), [...names, "sha256sums"])
   const sums = names.map((name) => {
-    const suffix = name.slice("Launch-Options".length)
+    const suffix = expected[name]
     assert.equal(readFileSync(join(output, name), "utf8"), suffix)
     return createHash("sha256").update(suffix).digest("hex") + "  " + name
   })
   assert.equal(
-    readFileSync(join(output, "SHA256SUMS"), "utf8"),
+    readFileSync(join(output, "sha256sums"), "utf8"),
     sums.join("\n") + "\n",
   )
   writeFileSync(join(output, "latest.json"), "stale")
@@ -164,7 +208,7 @@ test("unsigned builds reject signing settings and inconsistent versions", (t) =>
 
 for (const issue of ["missing", "duplicate", "empty"]) {
   test("unsigned builds reject " + issue + " installers", (t) => {
-    const { run, target, bundles } = unsignedFixture(t)
+    const { run, target, bundles } = buildFixture(t)
     const [bundle, suffix] = Object.entries(bundles)[0]
     const dir = join(target, bundle)
     if (issue === "missing") rmSync(join(dir, "test" + suffix))

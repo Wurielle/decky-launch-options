@@ -70,15 +70,16 @@ for file locations and interrupted upgrades.
 
 ### Windows x64 desktop
 
-You can [build locally](#test-and-build) or [download a Windows test installer](#download-windows-test-installers).
+You can [build locally](#test-and-build) or [download a Windows test installer](#download-desktop-test-builds).
 The [Windows shortcut test](docs/windows-shortcut-validation.md#windows-shortcut-launches-through-steam)
 checked arguments at launch after offline configuration. Live shortcut editing
 was unavailable. The full managed game launcher still needs
 [verification through Steam](docs/windows-shortcut-validation.md#managed-windows-games).
 
-For [distribution builds](docs/desktop-distribution.md#choose-an-installer),
-run `Launch-Options-setup.exe` for a current-user installation, or use
-`Launch-Options.msi` for managed deployment. Open **Launch
+For unsigned test builds, run `launch-options-setup-<version>-windows-x64.exe`
+for a current-user installation or use `launch-options-setup-<version>-windows-x64.msi`
+for managed deployment. [Signed releases](docs/desktop-distribution.md#choose-an-installer)
+use shorter filenames. Open **Launch
 Options** from the taskbar or tray after it starts minimized. The app uses
 WebView2 and sets up its [bundled Python and launchers](docs/windows-python.md)
 in your Windows profile at startup. Launcher setup and local launch options
@@ -954,9 +955,9 @@ that change the desktop app, shared core, launchers or other paths listed in the
 
 Open a [Desktop workflow run](https://github.com/Wurielle/decky-launch-options/actions/workflows/desktop.yml)
 for a revision you trust. Under **Artifacts**, download and extract
-`desktop-Windows-x64-unsigned-<sha>` (NSIS and MSI with bundled Python) or
-`desktop-Linux-x64-unsigned-<sha>` (AppImage, deb and rpm). These
-[test builds](docs/desktop-distribution.md#download-a-ci-build) include SHA256SUMS,
+`launch-options-<version>-windows-x64-unsigned-<sha>` (NSIS and MSI with bundled Python) or
+`launch-options-<version>-linux-x64-unsigned-<sha>` (AppImage, deb and rpm). These
+[test builds](docs/desktop-distribution.md#download-a-ci-build) include `sha256sums`,
 are unsigned and require manual upgrades.
 
 The [desktop release workflow](docs/desktop-distribution.md#prepare-a-signed-release)
