@@ -25,7 +25,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
   push:
-    branches: [main]
+    branches: [dev, main]
     paths: *desktop-paths
 
 permissions:
@@ -65,19 +65,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            file patchelf xdg-utils libfuse2t64
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
 
       # Tauri runs the desktop build script (tsc --noEmit && vite build) before Cargo.
-      - name: Compile Linux debug app
-        if: runner.os == 'Linux'
-        run: pnpm exec nx run desktop:tauri-build --output-style=static --args="--debug --no-bundle -- --locked"
-      - name: Build Windows x64 installers
-        if: runner.os == 'Windows'
-        run: pnpm --filter desktop tauri build --ci --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+      - name: Build unsigned x64 installers
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: node apps/desktop/release/artifacts.mjs unsigned
       - name: Run native tests
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Reject unsigned, corrupt or version-mismatched updates
@@ -85,19 +85,10 @@ jobs:
           cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
           --lib verifies_and_installs_only_the_signed_fixture -- --ignored
 
-      - name: Upload Windows x64 NSIS installer
-        if: runner.os == 'Windows'
+      - name: Upload unsigned installers and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-windows-x64-nsis
-          path: apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows x64 MSI installer
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-windows-x64-msi
-          path: apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+          name: desktop-${{ runner.os }}-x64-unsigned-${{ github.event.pull_request.head.sha || github.sha }}
+          path: apps/desktop/dist-unsigned/
           if-no-files-found: error
           compression-level: 0

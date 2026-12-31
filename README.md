@@ -947,17 +947,17 @@ and reads against a running, signed-in native or Flatpak Steam client, run this 
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml live_linux_read -- --ignored
 ```
 
-#### Download Windows test installers
+#### Download desktop test builds
 
-[Desktop CI](.github/workflows/desktop.yml) runs on pull requests and pushes to `main`
+[Desktop CI](.github/workflows/desktop.yml) runs on pull requests and pushes to `dev` or `main`
 that change the desktop app, shared core, launchers or other paths listed in the workflow.
-Linux builds a debug app. Windows builds both x64 installers with the bundled runtime.
 
 Open a [Desktop workflow run](https://github.com/Wurielle/decky-launch-options/actions/workflows/desktop.yml)
-for the revision you want. After the Windows checks pass, download and extract
-`desktop-windows-x64-nsis` (current-user setup) or `desktop-windows-x64-msi`
-(Windows Installer) under **Artifacts**. These [test builds](docs/desktop-distribution.md#download-a-ci-build)
-are unsigned and have no in-app updates.
+for a revision you trust. Under **Artifacts**, download and extract
+`desktop-Windows-x64-unsigned-<sha>` (NSIS and MSI with bundled Python) or
+`desktop-Linux-x64-unsigned-<sha>` (AppImage, deb and rpm). These
+[test builds](docs/desktop-distribution.md#download-a-ci-build) include SHA256SUMS,
+are unsigned and require manual upgrades.
 
 The [desktop release workflow](docs/desktop-distribution.md#prepare-a-signed-release)
 builds installers and signed updates for `desktop-vX.Y.Z` tags. Publishing is manual.

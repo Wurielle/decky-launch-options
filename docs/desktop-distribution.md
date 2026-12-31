@@ -2,7 +2,7 @@
 
 ## Choose an installer
 
-| x86-64 platform | Installer | Upgrade path |
+| x86-64 platform | Installer | Upgrade path for signed releases |
 | --- | --- | --- |
 | Linux | `Launch-Options.AppImage` | In-app signed updates |
 | Linux | `Launch-Options.deb`, `Launch-Options.rpm` | Upgrade through the package manager |
@@ -25,12 +25,12 @@ including the Decky plugin on Linux. Reverting an installer alone does
 not restore the old settings layout.
 
 Use one installer type per machine and keep its location across upgrades. The
-AppImage updates in place and login registration targets the image itself. The
+AppImage can be replaced in place and login registration targets the image itself. The
 Windows installer keeps the product identity and executable location. All formats
 use `io.github.wurielle.launchoptions` for desktop preferences. An upgrade preserves
 a previous opt-out from starting at login.
 
-## Checks and installation
+## In-app updates for signed releases
 
 A configured AppImage or NSIS build checks at startup and every 24 hours while
 running. In Settings, turn off **Check for updates automatically** to opt out.
@@ -50,18 +50,35 @@ no in-app update controls.
 
 ### Download a CI build
 
-[Desktop CI](../.github/workflows/desktop.yml) runs for desktop and launcher
-changes in pull requests and pushes to `main`. Linux compiles a debug app.
-After the Windows checks pass, download `desktop-windows-x64-nsis` (current-user
-setup) or `desktop-windows-x64-msi` from **Artifacts** on the workflow run.
-Both installers include the [bundled runtime](windows-python.md). These test
-builds are unsigned and have no in-app updates. CI does not publish them.
+[Desktop CI](../.github/workflows/desktop.yml) builds test packages for relevant
+pull requests and pushes to `dev` or `main`. Sign in to GitHub and open a
+[Desktop run](https://github.com/Wurielle/decky-launch-options/actions/workflows/desktop.yml)
+for a revision you trust. Check the source branch and commit, especially on pull
+requests. After the platform checks pass, extract the ZIP under **Artifacts**.
 
-To build both installers locally on Windows x64, run this from the repository
-root after installing dependencies.
+- `desktop-Windows-x64-unsigned-<sha>` contains NSIS and MSI with the
+  [bundled runtime](windows-python.md).
+- `desktop-Linux-x64-unsigned-<sha>` contains AppImage, deb and rpm.
+
+The suffix identifies the PR head or pushed commit. Each ZIP includes
+`SHA256SUMS`. Run `sha256sum -c SHA256SUMS` in the extracted directory on Linux
+or compare `Get-FileHash .\Launch-Options-setup.exe, .\Launch-Options.msi`
+with that file in PowerShell. Checksums detect corruption but cannot authenticate
+the publisher. The packages are unsigned and your OS may warn or block installation.
+
+CI publishes no release or update feed. These builds have no in-app updates.
+To upgrade, quit the app from the tray and download a newer build. Run the same
+Windows installer type, upgrade the deb or rpm with your package manager, or
+replace the AppImage at the same path and run `chmod +x Launch-Options.AppImage`.
+Different CI commits may share a version. An installer may require reinstalling
+that version.
+
+To reproduce the host's unsigned packages from a clean x64 checkout, install
+the workflow dependencies and run this from the root. The output directory
+`apps/desktop/dist-unsigned/` must be absent before each build.
 
 ```sh
-pnpm --filter desktop tauri build --ci --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+node apps/desktop/release/artifacts.mjs unsigned
 ```
 
 ### Prepare a signed release
@@ -105,7 +122,7 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib desk
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib verifies_and_installs_only_the_signed_fixture -- --ignored
 ```
 
-## Publish manually
+## Publish a signed release manually
 
 CI has read-only repository permissions and uploads workflow artifacts only.
 A maintainer should check the combined artifact with `sha256sum -c SHA256SUMS`,

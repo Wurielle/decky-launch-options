@@ -5,6 +5,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-test("desktop artifacts are versioned separately and update only standalone packages", (t) => {
+function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "desktop-release-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const output = join(root, "dist-release")
@@ -29,13 +30,20 @@ test("desktop artifacts are versioned separately and update only standalone pack
   }
   const version = JSON.parse(readFileSync(join(root, "package.json"))).version
   const tag = "desktop-v" + version
-  const run = (action, ref = tag) =>
+  const run = (action, ref = tag, env = {}) =>
     spawnSync(process.execPath, ["release/artifacts.mjs", action], {
       cwd: root,
       encoding: "utf8",
-      env: { GITHUB_REF_NAME: ref, SystemRoot: process.env.SystemRoot },
+      env: { GITHUB_REF_NAME: ref, SystemRoot: process.env.SystemRoot, ...env },
     })
+  return { root, output, version, tag, run }
+}
+
+test("desktop artifacts are versioned separately and update only standalone packages", (t) => {
+  const { output, version, tag, run } = fixture(t)
   assert.match(run("manifest", "v" + version).stderr, /matching desktop/)
+  assert.match(run("build", "dev").stderr, /matching desktop/)
+  assert.match(run("sign", "dev").stderr, /matching desktop/)
   assert.match(run("build").stderr, /TAURI_SIGNING_PUBLIC_KEY/)
   assert.match(run("sign").stderr, /credentials/)
 
@@ -87,3 +95,82 @@ test("desktop artifacts are versioned separately and update only standalone pack
     )
   }
 })
+
+function unsignedFixture(t) {
+  const { root, run } = fixture(t)
+  const cli = join(root, "node_modules/@tauri-apps/cli")
+  mkdirSync(cli, { recursive: true })
+  writeFileSync(
+    join(cli, "tauri.js"),
+    'require("node:fs").writeFileSync("args.json", JSON.stringify(process.argv.slice(2)), { flag: "wx" })',
+  )
+  const bundles =
+    process.platform === "win32"
+      ? { nsis: "-setup.exe", msi: ".msi" }
+      : { appimage: ".AppImage", deb: ".deb", rpm: ".rpm" }
+  const target = join(root, "src-tauri/target/release/bundle")
+  for (const [bundle, suffix] of Object.entries(bundles)) {
+    const dir = join(target, bundle)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "test" + suffix), suffix)
+    writeFileSync(join(dir, "test" + suffix + ".sig"), "unrelated")
+  }
+  return { root, run, target, bundles }
+}
+
+test("unsigned CI builds once without updater configuration and hashes only host installers", (t) => {
+  const { root, run, bundles } = unsignedFixture(t)
+  const result = run("unsigned", "123/merge")
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "args.json"))), [
+    "build",
+    "--ci",
+    "--bundles",
+    Object.keys(bundles).join(","),
+    "--",
+    "--locked",
+  ])
+  const output = join(root, "dist-unsigned")
+  const names = Object.values(bundles)
+    .sort()
+    .map((suffix) => "Launch-Options" + suffix)
+  assert.deepEqual(readdirSync(output).sort(), [...names, "SHA256SUMS"])
+  const sums = names.map((name) => {
+    const suffix = name.slice("Launch-Options".length)
+    assert.equal(readFileSync(join(output, name), "utf8"), suffix)
+    return createHash("sha256").update(suffix).digest("hex") + "  " + name
+  })
+  assert.equal(
+    readFileSync(join(output, "SHA256SUMS"), "utf8"),
+    sums.join("\n") + "\n",
+  )
+  writeFileSync(join(output, "latest.json"), "stale")
+  assert.match(run("unsigned", "dev").stderr, /EEXIST/)
+})
+
+test("unsigned builds reject signing settings and inconsistent versions", (t) => {
+  const { root, run } = fixture(t)
+  assert.match(
+    run("unsigned", "dev", { TAURI_SIGNING_PRIVATE_KEY: "fixture" }).stderr,
+    /Unsigned builds/,
+  )
+  const config = join(root, "src-tauri/tauri.conf.json")
+  const tauri = JSON.parse(readFileSync(config))
+  writeFileSync(config, JSON.stringify({ ...tauri, plugins: { updater: {} } }))
+  assert.match(run("unsigned", "dev").stderr, /Unsigned builds/)
+  writeFileSync(join(root, "package.json"), '{"version":"0.0.0"}')
+  assert.match(run("unsigned", "dev").stderr, /matching desktop/)
+})
+
+for (const issue of ["missing", "duplicate", "empty"]) {
+  test("unsigned builds reject " + issue + " installers", (t) => {
+    const { run, target, bundles } = unsignedFixture(t)
+    const [bundle, suffix] = Object.entries(bundles)[0]
+    const dir = join(target, bundle)
+    if (issue === "missing") rmSync(join(dir, "test" + suffix))
+    if (issue === "duplicate")
+      writeFileSync(join(dir, "extra" + suffix), suffix)
+    if (issue === "empty") writeFileSync(join(dir, "test" + suffix), "")
+    assert.match(run("unsigned", "dev").stderr, /Expected .*installer/)
+  })
+}

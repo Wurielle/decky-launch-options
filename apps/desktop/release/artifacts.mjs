@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   copyFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -11,7 +12,9 @@ import { join, resolve } from "node:path"
 
 const root = resolve(import.meta.dirname, "..")
 const native = join(root, "src-tauri")
-const output = join(root, "dist-release")
+const action = process.argv[2]
+const unsigned = action === "unsigned"
+const output = join(root, unsigned ? "dist-unsigned" : "dist-release")
 const releases =
   "https://github.com/Wurielle/decky-launch-options/releases/download"
 const config = JSON.parse(readFileSync(join(native, "tauri.conf.json")))
@@ -51,27 +54,41 @@ function publicKey() {
   return key
 }
 
-function build() {
-  const bundles = files[process.platform]
-  if (!bundles || process.arch !== "x64")
-    throw new Error("Use a Linux or Windows x64 runner.")
+function updaterConfig() {
   const updater = {
     pubkey: publicKey(),
     endpoints: [releases + "/desktop-updates/latest.json"],
     requireSignedVersion: true,
     windows: { installMode: "passive" },
   }
+  return ["--config", JSON.stringify({ plugins: { updater } })]
+}
+
+function build() {
+  const bundles = files[process.platform]
+  if (!bundles || process.arch !== "x64")
+    throw new Error("Use a Linux or Windows x64 runner.")
+  if (
+    unsigned &&
+    (config.plugins?.updater ||
+      config.bundle.createUpdaterArtifacts ||
+      Object.keys(process.env).some((key) => key.startsWith("TAURI_SIGNING_")))
+  )
+    throw new Error(
+      "Unsigned builds require no updater or signing configuration.",
+    )
+  // Never mix an unsigned upload with files left over from an earlier build.
+  if (unsigned) mkdirSync(output)
   tauri(
     "build",
     "--ci",
     "--bundles",
     Object.keys(bundles).join(","),
-    "--config",
-    JSON.stringify({ plugins: { updater } }),
+    ...(unsigned ? [] : updaterConfig()),
     "--",
     "--locked",
   )
-  mkdirSync(output, { recursive: true })
+  if (!unsigned) mkdirSync(output, { recursive: true })
   for (const [bundle, file] of Object.entries(bundles)) {
     const dir = join(
       process.env.CARGO_TARGET_DIR || join(native, "target"),
@@ -85,8 +102,13 @@ function build() {
     )
     if (matches.length !== 1)
       throw new Error("Expected one installer in " + dir)
-    copyFileSync(join(dir, matches[0]), join(output, file))
+    const installer = join(dir, matches[0])
+    const stat = lstatSync(installer)
+    if (!stat.isFile() || !stat.size)
+      throw new Error("Expected a nonempty installer at " + installer)
+    copyFileSync(installer, join(output, file))
   }
+  if (unsigned) checksums(Object.values(bundles))
 }
 
 function sign() {
@@ -118,7 +140,7 @@ function manifest() {
     join(output, "latest.json"),
     JSON.stringify({ version, platforms }, null, 2) + "\n",
   )
-  const names = [
+  checksums([
     linux,
     windows,
     linux + ".sig",
@@ -127,7 +149,10 @@ function manifest() {
     files.linux.rpm,
     files.win32.msi,
     "latest.json",
-  ]
+  ])
+}
+
+function checksums(names) {
   const sums = names.sort().map(
     (name) =>
       createHash("sha256")
@@ -145,13 +170,15 @@ const cargoVersion = readFileSync(join(native, "Cargo.toml"), "utf8").match(
 if (
   !/^\d+\.\d+\.\d+$/.test(version) ||
   version !== cargoVersion ||
-  version !== JSON.parse(readFileSync(join(root, "package.json"))).version ||
-  process.env.GITHUB_REF_NAME !== tag
+  version !== JSON.parse(readFileSync(join(root, "package.json"))).version
 )
   throw new Error(
-    "Expected matching desktop package, Cargo, Tauri and desktop-vX.Y.Z tag versions.",
+    "Expected matching desktop package, Cargo and Tauri versions.",
   )
-switch (process.argv[2]) {
+if (!unsigned && process.env.GITHUB_REF_NAME !== tag)
+  throw new Error("Expected matching desktop release tag " + tag)
+switch (action) {
+  case "unsigned":
   case "build":
     build()
     break
@@ -162,5 +189,5 @@ switch (process.argv[2]) {
     manifest()
     break
   default:
-    throw new Error("Choose build, sign or manifest.")
+    throw new Error("Choose unsigned, build, sign or manifest.")
 }
