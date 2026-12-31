@@ -4,7 +4,11 @@ import {
   recipeImportMachine,
 } from "launch-options-core/machines"
 import type { RecipeInput } from "launch-options-core/machines/recipe-import"
-import type { LaunchOption, Recipe } from "launch-options-core/shared"
+import {
+  supportsRecipeEnvironment,
+  type LaunchOption,
+  type Recipe,
+} from "launch-options-core/shared"
 import { useRef } from "react"
 import {
   DialogBody,
@@ -17,6 +21,7 @@ import {
   showModal,
 } from "@decky/ui"
 import { FaGlobe } from "react-icons/fa"
+import { deckyRecipePlatform } from "../utils/recipe-environment"
 import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
 
@@ -351,6 +356,11 @@ export function importRecipe(recipe: Recipe) {
 }
 
 function showImportDialog(initialRecipe: RecipeInput) {
+  if (
+    !Array.isArray(initialRecipe) &&
+    !supportsRecipeEnvironment(initialRecipe, "decky", deckyRecipePlatform)
+  )
+    return
   const modalResult = showModal(
     <PluginProvider>
       <BatchAddLaunchOptions

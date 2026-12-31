@@ -218,7 +218,10 @@ watcher = await build({
   envDir: false,
   logLevel: "warn",
   resolve: { alias: { "@tauri-apps/api/core": resolve("browser/core.mjs") } },
-  define: { localStorage: "sessionStorage" },
+  define: {
+    localStorage: "sessionStorage",
+    "import.meta.env.DLO_PLATFORM": JSON.stringify(process.platform),
+  },
   plugins: [
     react(),
     {

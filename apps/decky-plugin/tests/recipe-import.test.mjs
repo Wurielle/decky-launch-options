@@ -77,8 +77,13 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
     };
   `),
 })
-const dialog = await import(
-  await sourceModule("src/components/batch-add-launch-options.tsx", {
+async function loadDialog(platform) {
+  const module = await sourceModule("src/components/batch-add-launch-options.tsx", {
+    "../utils/recipe-environment": dataURL(
+      `export const deckyRecipePlatform = ${JSON.stringify(platform)};`,
+    ),
+    "launch-options-core/shared": import.meta
+      .resolve("launch-options-core/shared"),
     "launch-options-core/machines": import.meta
       .resolve("launch-options-core/machines"),
     "@zag-js/react": dataURL(
@@ -93,7 +98,9 @@ const dialog = await import(
       `export const ModalScrollContent='ModalScrollContent';`,
     ),
   })
-)
+  return import(module)
+}
+const dialog = await loadDialog()
 
 let fixture
 beforeEach((t) => {
@@ -160,6 +167,41 @@ const recipe = {
     { id: "mangohud-config", name: "MANGOHUD_CONFIG", delimiter: "," },
   ],
 }
+
+for (const os of ["windows", "linux"]) {
+  test(`Decky on ${os} only offers compatible recipe events`, async () => {
+    const host = await loadDialog(os)
+    for (const environments of [
+      ["linux", "windows"],
+      [os],
+      ["decky"],
+      ["decky", os === "windows" ? "linux" : "windows"],
+      ["future"],
+      [],
+      "decky",
+      ["decky", os, null],
+    ]) {
+      host.importRecipe({ ...recipe, environments })
+    }
+    assert.deepEqual(fixture.modals, [])
+    assert.deepEqual(fixture.writes, [])
+    assert.deepEqual(fixture.notifications, [])
+
+    host.importRecipe({ ...recipe, environments: [os, "decky"] })
+    await click(nodes(fixture.modals[0].element), "Add all without review")
+    fixture.modals[1].element.props.onOK()
+    await settle()
+    assert.equal(fixture.writes.length, 1)
+    expectToast("Recipe imported")
+  })
+}
+
+test("unknown OS only permits legacy recipe events", () => {
+  dialog.importRecipe({ ...recipe, environments: ["decky", "linux", "windows"] })
+  assert.deepEqual(fixture.modals, [])
+  openRecipe(recipe)
+  assert.equal(fixture.modals.length, 1)
+})
 
 test("the provider shows provisional settings without hiding the review", async () => {
   fixture.readOnly = true

@@ -7,6 +7,11 @@ export default defineConfig({
   root: import.meta.dirname,
   cacheDir: "../../node_modules/.vite/apps/desktop",
   plugins: [react()],
+  define: {
+    "import.meta.env.DLO_PLATFORM": JSON.stringify(
+      process.env.TAURI_ENV_PLATFORM ?? process.platform,
+    ),
+  },
   build: {
     rolldownOptions: {
       output: {

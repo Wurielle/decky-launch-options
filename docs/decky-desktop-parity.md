@@ -70,6 +70,27 @@ search and refetch. Review recipes before import, including global effects,
 commands and merges. **Add all without review** still requires confirmation.
 Opening or canceling a review imports nothing.
 
+Recipes may declare a top-level `environments` array. Desktop requires
+its OS ID (`windows` or `linux`). Decky requires **both** `decky` and the
+OS ID. For example, the Decky updater declares `["linux", "decky"]`,
+so Linux desktop can configure it and Decky on Linux can import it.
+Neither Windows host offers it. A list containing only `decky` matches
+no host.
+
+Browser previews use the server's platform even without a Steam account.
+Decky uses Steam's OS type and falls back to the Steam browser's platform
+if the call is unavailable, fails or times out. Never infer the OS from
+the device model. If the OS is unknown, show only untagged recipes.
+
+An omitted list allows every host. An empty list allows none. Match IDs
+exactly and ignore unknown IDs. Each ID must consist of lowercase ASCII
+letters or digits in one or more segments separated by single hyphens.
+Skip only the affected recipe for a malformed ID or a non-array value.
+Filter before browsing, search, review and either import action. Treat
+unsupported missing recipes as unavailable in Presets. Ignore unsupported
+`dlo-add-recipe` events. Keep raw `dlo-add-launch-options` arrays, previously
+imported options, merge rules and local profiles intact.
+
 Show Game presets before Global presets for each store. Put the author
 under the preset dialog title and retain the verification indicator. Keep
 missing-recipe import separate from applying a preset. Newly imported preset

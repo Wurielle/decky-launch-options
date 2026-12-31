@@ -4,12 +4,20 @@ import {
   onlineManager,
 } from "@tanstack/react-query"
 import { afterEach, expect, test, vi } from "vitest"
+import { renderHook } from "@testing-library/react"
+import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
 import { defaultRecipeStore as source } from "launch-options-core/recipe-store/store"
 import { bindPresetToApp } from "launch-options-core/app-presets/model"
-import { browseRecipes, createRecipeStores } from "./catalog"
+import { openCatalog } from "../desktop-core"
+import { browseRecipes, createRecipeStores, recipeForReview } from "./catalog"
 import { presetQueryOptions } from "./discovery"
 import { createPresetPersistence, presetPersistenceKey } from "./persistence"
-import { presetCatalogQuery, presetList } from "./workflow"
+import { useReview } from "./review"
+import {
+  createPresetController,
+  presetCatalogQuery,
+  presetList,
+} from "./workflow"
 
 const definition = {
   id: "quality",
@@ -39,8 +47,135 @@ const second = {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   localStorage.clear()
   onlineManager.setOnline(true)
+})
+
+test.each([
+  ["win32", "windows"],
+  ["windows", "windows"],
+  ["linux", "linux"],
+])(
+  "browsing without a library uses the %s host, including search",
+  async (platform, host) => {
+    vi.stubEnv("DLO_PLATFORM", platform)
+    const recipes = ["windows", "linux", "decky", "future"].map((id) => ({
+      name: id,
+      environments: [id],
+      launchOptions: [],
+    }))
+    const catalog = async () =>
+      response([
+        ...recipes,
+        { name: "Both", environments: [host, "decky"], launchOptions: [] },
+        { name: "Legacy", launchOptions: [] },
+        { name: "Hidden", environments: [], launchOptions: [] },
+        { name: "Invalid", environments: [host, null], launchOptions: [] },
+      ])
+    const browse = browseRecipes(source.store, catalog, "")
+    const client = new QueryClient()
+    const data = await client.fetchQuery(browse)
+    expect(browse.select(data).map((recipe) => recipe.name)).toEqual([
+      "Both",
+      "Legacy",
+      host,
+    ])
+    expect(browseRecipes(source.store, catalog, "DECK").select(data)).toEqual(
+      [],
+    )
+    expect(browseRecipes(source.store, catalog, host).select(data)).toEqual(
+      recipes.filter((recipe) => recipe.name === host),
+    )
+    client.clear()
+  },
+)
+
+test("unknown desktop platforms only offer untagged recipes", () => {
+  vi.stubEnv("DLO_PLATFORM", "unknown")
+  const legacy = { name: "Legacy", launchOptions: [] }
+  const browse = browseRecipes(source.store, vi.fn(), "")
+  expect(
+    browse.select([
+      legacy,
+      { ...legacy, environments: ["linux", "windows", "decky"] },
+      { ...legacy, environments: ["unknown"] },
+    ]),
+  ).toEqual([legacy])
+})
+
+const deckyRecipe = {
+  id: "renderer",
+  name: "Decky renderer",
+  environments: ["decky"],
+  launchOptions: [{ id: "fast", name: "Remote option", on: "--remote" }],
+}
+
+test("direct review rejects unsupported recipes before either import action", async () => {
+  const notify = vi.fn()
+  const catalog = await openCatalog(7, true, {
+    updateRunner: vi.fn(),
+    synced: vi.fn(),
+    notify,
+  })
+  const review = renderHook(() => useReview(catalog.settings, notify))
+  try {
+    const prepared = recipeForReview(deckyRecipe, source.store, source.url)
+    expect(await review.result.current.open(prepared)).toBe(false)
+    expect(review.result.current.dialog).toBeUndefined()
+    expect(notify).not.toHaveBeenCalled()
+  } finally {
+    review.unmount()
+    catalog.dispose()
+  }
+})
+
+test("preset recovery hides unsupported recipes but respects already imported options", async () => {
+  const preset = bindPresetToApp(definition, source, "42")
+  const controller = createPresetController(vi.fn(), vi.fn())
+  const review = vi.fn()
+  const inputs = {
+    settings,
+    loading: false,
+    onNotify: vi.fn(),
+    applyAppPreset: vi.fn(),
+    savePresetRecipe: vi.fn(),
+  }
+  const missing = controller.connect(
+    preset,
+    inputs,
+    [deckyRecipe],
+    review,
+    vi.fn(),
+  )
+  expect(missing.unavailableRecipeIds).toEqual(["renderer"])
+  expect(missing.missingRecipes).toEqual([])
+  expect(missing.items[0].option).toBeUndefined()
+  await missing.review(deckyRecipe)
+  expect(review).not.toHaveBeenCalled()
+  expect(inputs.savePresetRecipe).not.toHaveBeenCalled()
+
+  const local = launchOptionFactory({
+    id: "fast",
+    name: "Local",
+    on: "--saved",
+  })
+  const saved = {
+    ...settings,
+    profiles: { "42": profileFactory({ state: { fast: true } }) },
+    launchOptions: [local],
+  }
+  const before = structuredClone(saved)
+  const installed = controller.connect(
+    preset,
+    { ...inputs, settings: saved },
+    [deckyRecipe],
+    review,
+    vi.fn(),
+  )
+  expect(installed.hasMissing).toBe(false)
+  expect(installed.items[0].option).toEqual(local)
+  expect(saved).toEqual(before)
 })
 
 test("offline restart restores both scopes, never catalogs or transient errors, and reconnect refreshes stale data", async () => {

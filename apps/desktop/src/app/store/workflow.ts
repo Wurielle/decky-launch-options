@@ -5,7 +5,7 @@ import {
   type Recipe,
   type Settings,
 } from "launch-options-core/shared"
-import { catalogQuery, describeError } from "./catalog"
+import { catalogQuery, describeError, supportsDesktopRecipe } from "./catalog"
 import type { SavedStore } from "launch-options-core/recipe-store/store"
 import type { createPresetActions } from "launch-options-core/app-presets/actions"
 import {
@@ -129,8 +129,9 @@ export function presetCatalogQuery(
 function resolveReview(
   preset: AppPreset,
   settings: Settings,
-  recipes: Recipe[],
+  catalog: Recipe[],
 ) {
+  const recipes = catalog.filter(supportsDesktopRecipe)
   const previewOptions = recipes
     .filter((recipe) =>
       preset.launchOptions.some(

@@ -1,4 +1,7 @@
-import type { Recipe } from "launch-options-core/shared"
+import {
+  supportsRecipeEnvironment,
+  type Recipe,
+} from "launch-options-core/shared"
 import type { Notification } from "launch-options-core/adapters"
 import {
   downloadHttpError,
@@ -91,6 +94,16 @@ export function catalogQuery(store: GithubStore, fetcher: PresetFetcher) {
   }
 }
 
+// The build target (or browser preview server) is independent of Steam
+// discovery. Public catalogs are available even if the library failed to load.
+export function supportsDesktopRecipe(recipe: Recipe) {
+  const platform = import.meta.env.DLO_PLATFORM
+  if (platform === "windows" || platform === "win32")
+    return supportsRecipeEnvironment(recipe, "windows")
+  if (platform === "linux") return supportsRecipeEnvironment(recipe, "linux")
+  return !("environments" in recipe)
+}
+
 export function browseRecipes(
   store: GithubStore,
   fetcher: PresetFetcher,
@@ -102,7 +115,11 @@ export function browseRecipes(
     enabled: store.type === "github",
     select: (data: Recipe[]) =>
       data
-        .filter((recipe) => recipe.name.toLocaleLowerCase().includes(query))
+        .filter(
+          (recipe) =>
+            supportsDesktopRecipe(recipe) &&
+            recipe.name.toLocaleLowerCase().includes(query),
+        )
         .sort((a, b) =>
           a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
         ),

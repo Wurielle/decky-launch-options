@@ -1,4 +1,4 @@
-import type { Recipe } from "../shared.ts"
+import { validRecipeEnvironments, type Recipe } from "../shared.ts"
 import type { GithubStore } from "./store.ts"
 
 export function getRecipesUrl(store: GithubStore): string {
@@ -59,6 +59,8 @@ export function parseRecipes(value: unknown): Recipe[] {
         "Each recipe must have a name and a launchOptions or environmentVariableMerges array.",
       )
     }
+    if ("environments" in item && !validRecipeEnvironments(item.environments))
+      throw new Error(`Invalid environments in recipe "${item.name}".`)
     if (item.id) {
       if (ids.has(item.id)) throw new Error(`Duplicate recipe ID: ${item.id}.`)
       ids.add(item.id)
@@ -111,6 +113,9 @@ export function parseRecipes(value: unknown): Recipe[] {
     return {
       ...(item.id === undefined ? {} : { id: item.id }),
       name: item.name,
+      ...(item.environments === undefined
+        ? {}
+        : { environments: [...item.environments] }),
       ...(item.launchOptions === undefined
         ? {}
         : {

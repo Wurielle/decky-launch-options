@@ -12,6 +12,7 @@ import { Globe } from "lucide-react"
 import { useState, useEffect } from "react"
 import { Modal, Confirmation } from "../option-dialog"
 import { StateMessage } from "../state-message"
+import { supportsDesktopRecipe } from "./catalog"
 
 export function useStoreFeedback(toast: (notice: Notification) => void) {
   const [notice, setNotice] = useState<Notification>()
@@ -55,7 +56,8 @@ export function useReview(
     options?: { save: RecipeImportSave; signal: AbortSignal },
   ) {
     return new Promise<boolean>((resolve) => {
-      if (options?.signal.aborted) return resolve(false)
+      if (options?.signal.aborted || !supportsDesktopRecipe(recipe))
+        return resolve(false)
       const lifecycle = new AbortController()
       const abort = () => finish(false)
       const finish = (accepted: boolean) => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { supportsRecipeEnvironment } from "../src/shared.ts"
 import {
   parseStore,
   saveStore,
@@ -62,6 +63,65 @@ test("recipe parsing keeps launch options unchanged and rejects malformed catalo
     [{ name: "Example", launchOptions: [{ enableGlobally: "false" }] }],
   ]) {
     assert.throws(() => parseRecipes(invalid))
+  }
+})
+
+test("desktop requires its OS and Decky requires both its OS and decky", () => {
+  const legacy = { name: "Example", launchOptions: [] }
+  const platforms = ["windows", "linux"]
+  for (const [environments, desktop, decky] of [
+    [undefined, platforms, platforms],
+    [[], [], []],
+    [["linux"], ["linux"], []],
+    [["windows"], ["windows"], []],
+    [["linux", "windows"], platforms, []],
+    [["decky"], [], []],
+    [["linux", "decky"], ["linux"], ["linux"]],
+    [["windows", "decky"], ["windows"], ["windows"]],
+    [["windows", "decky", "2nd-future-host"], ["windows"], ["windows"]],
+    [["linux", "windows", "decky"], platforms, platforms],
+    [["future-host"], [], []],
+  ]) {
+    const input = environments ? { ...legacy, environments } : legacy
+    const [recipe] = parseRecipes([input])
+    assert.deepEqual(recipe, input)
+    assert.deepEqual(
+      platforms.filter((os) => supportsRecipeEnvironment(recipe, os)),
+      desktop,
+    )
+    assert.deepEqual(
+      platforms.filter((os) => supportsRecipeEnvironment(recipe, "decky", os)),
+      decky,
+    )
+    assert.equal(supportsRecipeEnvironment(recipe, "decky"), !environments)
+  }
+})
+
+test("malformed environment lists cannot match or shadow a valid recipe", async () => {
+  const recipe = { id: "valid", name: "Valid", environmentVariableMerges: [] }
+  for (const environments of [
+    null,
+    "decky",
+    {},
+    ["decky", "windows", "linux", 1],
+    ["decky", null],
+    ["decky", ""],
+    ["decky", " linux"],
+    ["decky", "Steam Deck"],
+    ["decky", "Linux"],
+    ["decky", "future--host"],
+    ["decky", "future-"],
+  ]) {
+    const invalid = { ...recipe, environments }
+    assert.throws(() => parseRecipes([invalid]))
+    for (const os of ["linux", "windows"]) {
+      assert.equal(supportsRecipeEnvironment(invalid, os), false)
+      assert.equal(supportsRecipeEnvironment(invalid, "decky", os), false)
+    }
+    assert.deepEqual(
+      await readRecipeCatalog({ json: async () => [invalid, recipe] }),
+      [recipe],
+    )
   }
 })
 
