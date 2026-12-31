@@ -1,10 +1,13 @@
 name: Desktop
 
 on:
+  workflow_call:
   pull_request:
     paths: &desktop-paths
       - ".github/workflows/desktop.yml"
       - ".github/workflows/desktop-release.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/tag-release.yml"
       - ".github/workflows/windows-validation.yml"
       - "packages/launch-options-core/**"
       - "main.py"
@@ -18,6 +21,7 @@ on:
       - "defaults/dlor-run.py"
       - "tests/test_windows_runner.py"
       - "tests/test_windows_dlor.py"
+      - "tests/desktop-release.test.mjs"
       - "apps/desktop/**"
       - "nx.json"
       - "package.json"
@@ -55,7 +59,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test apps/desktop/release/test-artifacts.mjs
+      - run: node --test apps/desktop/release/test-artifacts.mjs tests/desktop-release.test.mjs
       - name: Run desktop UI tests
         run: pnpm exec nx test desktop --output-style=static
 

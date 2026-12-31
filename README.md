@@ -42,6 +42,13 @@
 The [desktop app](#desktop-development) works without Decky Loader or the plugin.
 On Linux, both apps use the same [shared launchers](docs/shared-linux-runners.md).
 
+For regular releases, the plugin and desktop app share the same version.
+Open [Releases](https://github.com/Wurielle/decky-launch-options/releases)
+and choose **Assets** under the version you want. Download `decky-launch-options.zip`
+for Decky or a [desktop installer](docs/desktop-distribution.md#choose-an-installer)
+for Windows x64 or Linux x86-64. The desktop packages are unsigned and require
+manual upgrades. The `v1.9.x` compatibility releases only include the plugin.
+
 ### Upgrading an existing library
 
 **Back up the entire `.dlo` folder in your home directory or Windows
@@ -70,13 +77,13 @@ for file locations and interrupted upgrades.
 
 ### Windows x64 desktop
 
-You can [build locally](#test-and-build) or [download a Windows test installer](#download-desktop-test-builds).
+You can also [build locally](#test-and-build) or [download a Windows test installer](#download-desktop-test-builds).
 The [Windows shortcut test](docs/windows-shortcut-validation.md#windows-shortcut-launches-through-steam)
 checked arguments at launch after offline configuration. Live shortcut editing
 was unavailable. The full managed game launcher still needs
 [verification through Steam](docs/windows-shortcut-validation.md#managed-windows-games).
 
-For unsigned test builds, run `launch-options-setup-<version>-windows-x64.exe`
+Run `launch-options-setup-<version>-windows-x64.exe`
 for a current-user installation or use `launch-options-setup-<version>-windows-x64.msi`
 for managed deployment. [Signed releases](docs/desktop-distribution.md#choose-an-installer)
 use shorter filenames. Open **Launch
@@ -960,8 +967,10 @@ for a revision you trust. Under **Artifacts**, download and extract
 [test builds](docs/desktop-distribution.md#download-a-ci-build) include `sha256sums`,
 are unsigned and require manual upgrades.
 
-The [desktop release workflow](docs/desktop-distribution.md#prepare-a-signed-release)
-builds installers and signed updates for `desktop-vX.Y.Z` tags. Publishing is manual.
+The [regular release workflow](docs/desktop-distribution.md#regular-releases)
+uses the same checks to attach the unsigned installers and `sha256sums` to
+the plugin release. The separate [signed update workflow](docs/desktop-distribution.md#prepare-a-signed-release)
+only prepares artifacts for `desktop-vX.Y.Z` tags. Publishing those is manual.
 
 ### Steam Deck deployment
 

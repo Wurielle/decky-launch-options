@@ -2,15 +2,27 @@
 
 ## Choose an installer
 
-For unsigned [CI builds](#download-a-ci-build), use the versioned filenames
-and upgrade manually. Signed releases use the following names.
+Choose a version on [GitHub Releases](https://github.com/Wurielle/decky-launch-options/releases)
+and expand **Assets**. Regular plugin and desktop downloads share one version.
+The table uses `v1.19.0` as an example.
 
-| x86-64 platform | Signed release filename | Upgrade path for signed releases |
+| x86-64 platform | Filename | Installation |
 | --- | --- | --- |
-| Linux | `Launch-Options.AppImage` | In-app signed updates |
-| Linux | `Launch-Options.deb`, `Launch-Options.rpm` | Upgrade through the package manager |
-| Windows | `Launch-Options-setup.exe` (current user, NSIS) | In-app signed updates |
-| Windows | `Launch-Options.msi` | Upgrade through Windows Installer or managed deployment |
+| Windows | `launch-options-setup-1.19.0-windows-x64.exe` | Current user (NSIS) |
+| Windows | `launch-options-setup-1.19.0-windows-x64.msi` | Windows Installer or managed deployment |
+| Linux | `launch-options-1.19.0-linux-x64.appimage` | Make executable with `chmod +x` |
+| Linux | `launch-options-1.19.0-linux-x64.deb` | Debian package manager |
+| Linux | `launch-options-1.19.0-linux-x64.rpm` | RPM package manager |
+
+Download `sha256sums` alongside the package. Run `sha256sum -c --ignore-missing sha256sums`
+on Linux or compare `Get-FileHash .\launch-options-setup-*-windows-x64.*` with
+the corresponding lines in PowerShell. Checksums detect corruption but cannot
+authenticate the publisher. These packages and [CI builds](#download-a-ci-build)
+are unsigned. Your OS may warn or block installation.
+
+Upgrade manually. Quit the app from the tray, then run the same Windows installer
+type, upgrade the deb or rpm with your package manager, or replace the AppImage
+at the same path and make it executable again. There are no in-app update checks.
 
 Keep the AppImage executable at a stable, user-writable path. It needs a compatible
 Linux runtime and FUSE for normal mounting. Linux also requires Bash, Python 3,
@@ -35,6 +47,11 @@ a previous opt-out from starting at login.
 
 ## In-app updates for signed releases
 
+The separate signed channel uses `Launch-Options.AppImage` and
+`Launch-Options-setup.exe` for in-app updates. Upgrade `Launch-Options.deb`,
+`Launch-Options.rpm` and `Launch-Options.msi` through the package manager
+or Windows Installer.
+
 A configured AppImage or NSIS build checks at startup and every 24 hours while
 running. In Settings, turn off **Check for updates automatically** to opt out.
 **Check for updates** also works manually. To defer, leave the offer alone.
@@ -51,6 +68,33 @@ no in-app update controls.
 
 ## Build and verify
 
+### Regular releases
+
+The [tag workflow](../.github/workflows/tag-release.yml) applies the semantic
+release version to the root plugin package, desktop package, Tauri configuration,
+Cargo manifest and app entry in the Cargo lockfile. Verify the tagged checkout
+with `node apps/desktop/release/version.mjs check v1.19.0`, substituting the
+actual tag. The [release workflow](../.github/workflows/release.yml) rejects a
+mismatch before publishing. The `v1.9.x` compatibility line remains plugin-only.
+
+Stable tags and prereleases such as `v1.20.0-alpha.1`, `v1.20.0-beta.2` and
+`v1.20.0-rc.3` use the same release path. The app and filenames retain the full
+version. For example, deb and rpm use `1.20.0~rc.3` internally so the stable
+package upgrades the prerelease. Linux prerelease builds require `dpkg-deb`
+and `dpkg`. MSI uses the numeric version `1.20.0`, so switching between
+prereleases or to stable may require uninstalling and reinstalling.
+
+Desktop CI runs with read-only permissions. Once the regular plugin upload
+and both platform checks succeed, the release job verifies both manifests
+and attaches the five installers and a combined `sha256sums` to that same
+release. The stable `-with-store` plugin build runs independently. Its failure
+does not block desktop uploads. This workflow creates no desktop tag or update feed.
+
+If publication stops partway through, rerun the failed upload job with the
+same build artifacts. It checks the tag commit and release ID, skips matching
+assets and refuses conflicts. Investigate any conflicting files before retrying.
+The checksum file uploads last. Desktop failures leave the plugin release intact.
+
 ### Download a CI build
 
 [Desktop CI](../.github/workflows/desktop.yml) builds test packages for relevant
@@ -59,27 +103,12 @@ pull requests and pushes to `dev` or `main`. Sign in to GitHub and open a
 for a revision you trust. Check the source branch and commit, especially on pull
 requests. After the platform checks pass, extract the ZIP under **Artifacts**.
 
-The ZIP name includes the desktop version and the PR head or pushed commit.
-For example, version `0.1.0` produces these downloads.
-
-- `launch-options-0.1.0-windows-x64-unsigned-<sha>.zip` includes the
-  [bundled runtime](windows-python.md) in both installers.
-  - `launch-options-setup-0.1.0-windows-x64.exe` (current user, NSIS)
-  - `launch-options-setup-0.1.0-windows-x64.msi` (Windows Installer)
-- `launch-options-0.1.0-linux-x64-unsigned-<sha>.zip` includes three packages.
-  - `launch-options-0.1.0-linux-x64.appimage`
-  - `launch-options-0.1.0-linux-x64.deb`
-  - `launch-options-0.1.0-linux-x64.rpm`
-
-Each ZIP includes `sha256sums`. Run `sha256sum -c sha256sums` in the extracted
-directory on Linux or compare `Get-FileHash .\launch-options-setup-*-windows-x64.*`
-with that file in PowerShell. Checksums detect corruption but cannot authenticate
-the publisher. The packages are unsigned and your OS may warn or block installation.
-
-CI publishes no release or update feed. These builds have no in-app updates.
-To upgrade, quit the app from the tray and download a newer build. Run the same
-Windows installer type, upgrade the deb or rpm with your package manager, or
-replace the AppImage at the same path and run `chmod +x` on that file.
+The ZIP name includes the shared version and the PR head or pushed commit.
+`launch-options-<version>-windows-x64-unsigned-<sha>.zip` includes the two
+Windows installers. `launch-options-<version>-linux-x64-unsigned-<sha>.zip`
+includes all three Linux packages. Each ZIP includes a platform-specific
+`sha256sums` and uses the same [filenames and verification](#choose-an-installer)
+as a regular release. Pull requests and branch pushes only produce test artifacts.
 Different CI commits may share a version. An installer may require reinstalling
 that version.
 
@@ -93,9 +122,7 @@ node apps/desktop/release/artifacts.mjs unsigned
 
 ### Prepare a signed release
 
-Desktop has its own version and release tags. Keep `apps/desktop/package.json`,
-`apps/desktop/src-tauri/tauri.conf.json`, the Cargo package and its lockfile in
-sync. The [release workflow](../.github/workflows/desktop-release.yml) accepts
+The separate [signed workflow](../.github/workflows/desktop-release.yml) accepts
 `desktop-vX.Y.Z` tags only. It also supports manual dispatch on such a tag. Use
 a protected tag and review the exact code that will run before approving the
 `desktop-release` environment.
