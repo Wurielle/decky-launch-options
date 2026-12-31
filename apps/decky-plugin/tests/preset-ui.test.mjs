@@ -814,12 +814,22 @@ test("declining reviewed import applies only the explicitly confirmed subset and
       },
     ),
   }
-  f.queryResult = () => ({ data: [recipe], isFetching: false })
+  const desktop = {
+    id: "absent",
+    name: "Desktop",
+    environments: ["linux"],
+    launchOptions: [{ id: "unavailable", name: "Desktop option" }],
+  }
+  f.queryResult = () => ({ data: [desktop, recipe], isFetching: false })
   const element = {
     type: PresetDialog,
     props: { preset, signal: new AbortController().signal, onClose: () => {} },
   }
   let tree = f.render(element)
+  assert.ok(tree.includes("Recipes unavailable:"))
+  assert.ok(tree.includes(desktop.id))
+  assert.ok(!tree.includes("Desktop option"))
+  assert.equal(button(tree, "Add Desktop recipe"), undefined)
   button(tree, "Add Renderer recipe").props.onClick()
   await tick()
   assert.equal(f.writes.length, 0)
@@ -1221,6 +1231,9 @@ const button = (tree, label) =>
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
 test("published app fixture flows through the preset dialog, existing recipe review, and real selection persistence", async () => {
+  const { catalogQuery } = await import(
+    await sourceModule("src/teams/recipe-store/catalog.ts")
+  )
   const { AppPresets } = await import(
     await sourceModule("src/teams/app-presets/app-presets.tsx", boundaries)
   )
@@ -1253,10 +1266,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
       { presets: [preset], errors: [] },
     ],
     [
-      JSON.stringify([
-        "store-recipes",
-        "https://raw.githubusercontent.com/example/recipes/refs/heads/fixture/recipes.json",
-      ]),
+      JSON.stringify(catalogQuery(store.store, assert.fail).queryKey),
       [recipe],
     ],
   ])

@@ -6,6 +6,7 @@ import {
   type Settings,
 } from "launch-options-core/shared"
 import { catalogQuery, describeError } from "../recipe-store/catalog"
+import { supportsDecky } from "../recipe-store/recipes"
 import type { SavedStore } from "../recipe-store/store"
 import type { createPresetActions } from "./actions"
 import {
@@ -129,8 +130,9 @@ export function presetCatalogQuery(
 function resolveReview(
   preset: AppPreset,
   settings: Settings,
-  recipes: Recipe[],
+  catalog: Recipe[],
 ) {
+  const recipes = catalog.filter(supportsDecky)
   const previewOptions = recipes
     .filter((recipe) =>
       preset.launchOptions.some(

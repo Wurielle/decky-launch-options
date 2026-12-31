@@ -106,13 +106,46 @@ export type EnvironmentVariableMerge = {
   delimiter: string
 }
 
+export type RecipeEnvironment = "windows" | "linux" | "decky"
+
 export type Recipe = {
   id?: string
   name: string
+  environments?: string[]
   launchOptions?: Partial<LaunchOption>[]
   environmentVariableMerges?: (Omit<EnvironmentVariableMerge, "id"> & {
     id?: string
   })[]
+}
+
+// Keep future host IDs in the catalog, but never let a malformed list grant
+// access. Third-party events can bypass the catalog parser.
+export function validRecipeEnvironments(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false
+  for (const id of value)
+    if (typeof id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
+      return false
+  return true
+}
+
+export function supportsRecipeEnvironment(
+  recipe: Partial<Recipe>,
+  environment: RecipeEnvironment,
+  platform?: "windows" | "linux",
+) {
+  if (!recipe || typeof recipe !== "object") return false
+  if (!("environments" in recipe)) return true
+  const { environments } = recipe
+  if (
+    !validRecipeEnvironments(environments) ||
+    !environments.includes(environment)
+  )
+    return false
+  return (
+    environment !== "decky" ||
+    ((platform === "windows" || platform === "linux") &&
+      environments.includes(platform))
+  )
 }
 
 export type Settings = {

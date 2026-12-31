@@ -1,12 +1,13 @@
 import type { Recipe } from "launch-options-core/shared"
 import type { Notification } from "launch-options-core/adapters"
+import { deckyRecipePlatform } from "../../utils/recipe-environment.ts"
 import {
   downloadHttpError,
   fetchPresetResource,
   type PresetFetcher,
 } from "../app-presets/discovery"
 import { prepareRecipeImport } from "../app-presets/model"
-import { getRecipesUrl, readRecipeCatalog } from "./recipes"
+import { getRecipesUrl, readRecipeCatalog, supportsDecky } from "./recipes"
 import {
   defaultRecipeStore,
   deleteStore,
@@ -55,7 +56,7 @@ async function downloadCatalog(
 export function catalogQuery(store: GithubStore, fetcher: PresetFetcher) {
   const url = getRecipesUrl(store)
   return {
-    queryKey: ["store-recipes", url],
+    queryKey: ["store-recipes", url, deckyRecipePlatform ?? "unknown"],
     staleTime: 60_000,
     retry: false,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -99,7 +100,11 @@ export function browseRecipes(
     enabled: store.type === "github",
     select: (data: Recipe[]) =>
       data
-        .filter((recipe) => recipe.name.toLocaleLowerCase().includes(query))
+        .filter(
+          (recipe) =>
+            supportsDecky(recipe) &&
+            recipe.name.toLocaleLowerCase().includes(query),
+        )
         .sort((a, b) =>
           a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
         ),
@@ -111,6 +116,7 @@ export function recipeForReview(
   store: GithubStore,
   url?: string,
 ) {
+  if (!supportsDecky(recipe)) return
   return url && recipe.id ? prepareRecipeImport(recipe, { url, store }) : recipe
 }
 

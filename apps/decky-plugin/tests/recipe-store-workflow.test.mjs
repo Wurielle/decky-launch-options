@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { QueryClient } from "@tanstack/query-core"
-import { sourceModule } from "./source-module.mjs"
+import { dataURL, sourceModule } from "./source-module.mjs"
 import { setup } from "launch-options-core/testing/core"
 
 const {
@@ -192,7 +192,54 @@ test("metadata updates cannot overwrite a removed and re-added store or report s
   assert.equal(error, "")
 })
 
-test("browser and preset recovery use one raw catalog while filtering stays local to the browser", async (t) => {
+function platformBoundary(platform) {
+  return {
+    "../../utils/recipe-environment.ts": dataURL(
+      `export const deckyRecipePlatform = ${JSON.stringify(platform)}`,
+    ),
+  }
+}
+
+test("cached catalogs, search and review require the Decky host and the matching OS", async (t) => {
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const linux = { ...recipe, environments: ["linux", "decky"] }
+  const windows = { ...recipe, environments: ["windows", "decky", "2nd-host"] }
+  const legacy = { name: "Legacy", launchOptions: [] }
+  const entries = [
+    { ...recipe, environments: ["linux"] },
+    { ...recipe, environments: ["decky"] },
+    { ...recipe, id: undefined, environments: ["windows"] },
+    { ...recipe, environments: ["decky", "linux", "windows", false] },
+    linux,
+    windows,
+    legacy,
+  ]
+  for (const [platform, allowed] of [
+    ["linux", linux],
+    ["windows", windows],
+    [undefined, undefined],
+  ]) {
+    const boundary = platformBoundary(platform)
+    const { browseRecipes, recipeForReview } = await import(
+      await sourceModule("src/teams/recipe-store/catalog.ts", boundary)
+    )
+    const { prepareRecipeImport } = await import(
+      await sourceModule("src/teams/app-presets/model.ts", boundary)
+    )
+    const browse = browseRecipes(store, async () => response(entries), "render")
+    const raw = await client.fetchQuery(browse)
+    assert.deepEqual(raw, allowed ? [allowed, legacy] : [legacy])
+    assert.deepEqual(browse.select(entries), allowed ? [allowed] : [])
+    for (const item of entries) {
+      if (item === legacy || item === allowed) continue
+      assert.equal(recipeForReview(item, store, url), undefined)
+      assert.throws(() => prepareRecipeImport(item, source))
+    }
+  }
+})
+
+test("browser and preset recovery share a Decky catalog independent of search", async (t) => {
   const client = new QueryClient()
   t.after(() => client.clear())
   let calls = 0
@@ -200,6 +247,7 @@ test("browser and preset recovery use one raw catalog while filtering stays loca
     calls++
     assert.match(target, /recipes\.json\?_=\d+/)
     return response([
+      { ...recipe, name: "Alpha Desktop", environments: ["linux"] },
       recipe,
       { name: "Alpha", launchOptions: [] },
       null,
@@ -360,7 +408,7 @@ test("queued catalogs time out without starting abandoned downloads or exceeding
   assert.equal(calls, 5)
 })
 
-async function dialog(t) {
+async function dialog(t, controllerFactory = createPresetController) {
   const { settings, store, events } = setup(t)
   await settings.load()
   const options = presetQueries([source], appId, assert.fail, true)
@@ -385,7 +433,7 @@ async function dialog(t) {
     errors = [],
     notices = []
   let closes = 0
-  const controller = createPresetController(
+  const controller = controllerFactory(
     (value) => busy.push(value),
     (error) => errors.push(error),
   )
@@ -418,6 +466,49 @@ async function dialog(t) {
     list,
     closes: () => closes,
   }
+}
+
+for (const platform of ["windows", "linux"]) {
+  test(`Decky on ${platform} ignores other OS previews and keeps installed choices`, async (t) => {
+    const { createPresetController } = await import(
+      await sourceModule(
+        "src/teams/app-presets/workflow.ts",
+        platformBoundary(platform),
+      )
+    )
+    const { connect, settings, events } = await dialog(
+      t,
+      createPresetController,
+    )
+    const other = platform === "windows" ? "linux" : "windows"
+    const hidden = { ...recipe, environments: [other, "decky"] }
+    const missing = connect(assert.fail, [hidden])
+    assert.equal(missing.items[0].option, undefined)
+    assert.deepEqual(missing.missingRecipes, [])
+    assert.deepEqual(missing.unavailableRecipeIds, [recipe.id])
+    await missing.review(hidden)
+    assert.deepEqual(events, [])
+
+    const supported = { ...recipe, environments: [platform, "decky"] }
+    const ready = connect(
+      async (prepared, { save }) => {
+        assert.deepEqual(prepared.environments, [platform, "decky"])
+        await save(prepared.launchOptions, [])
+        return true
+      },
+      [supported],
+    )
+    await ready.review(supported)
+    const installed = connect(assert.fail, [hidden])
+    assert.equal(installed.hasMissing, false)
+    assert.deepEqual(installed.unavailableRecipeIds, [])
+    await installed.apply()
+    assert.deepEqual(events, ["save", "save"])
+    assert.equal(
+      settings.actions.getAppLaunchOptionState(profileKey, "fast"),
+      true,
+    )
+  })
 }
 
 test("headless preset review locks out concurrent apply, saves the reviewed recipe and applies once", async (t) => {

@@ -99,13 +99,13 @@ export function StoreRecipes({
               <PanelSectionRow>
                 <ButtonItem
                   layout="below"
-                  onClick={() =>
+                  onClick={() => {
+                    const detail = recipeForReview(recipe, store, storeUrl)
+                    if (!detail) return
                     window.dispatchEvent(
-                      new CustomEvent(importRecipeEventType, {
-                        detail: recipeForReview(recipe, store, storeUrl),
-                      }),
+                      new CustomEvent(importRecipeEventType, { detail }),
                     )
-                  }
+                  }}
                 >
                   {recipe.name}
                 </ButtonItem>

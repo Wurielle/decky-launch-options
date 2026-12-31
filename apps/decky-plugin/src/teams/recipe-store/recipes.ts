@@ -1,5 +1,14 @@
-import type { Recipe } from "launch-options-core/shared"
+import {
+  supportsRecipeEnvironment,
+  validRecipeEnvironments,
+  type Recipe,
+} from "launch-options-core/shared"
+import { deckyRecipePlatform } from "../../utils/recipe-environment.ts"
 import type { GithubStore } from "./store"
+
+export function supportsDecky(recipe: Recipe) {
+  return supportsRecipeEnvironment(recipe, "decky", deckyRecipePlatform)
+}
 
 export function getRecipesUrl(store: GithubStore): string {
   const repository = store.github.repository
@@ -25,6 +34,7 @@ export async function readRecipeCatalog(
   for (const item of value) {
     try {
       const [recipe] = parseRecipes([item])
+      if (!supportsDecky(recipe)) continue
       if (recipe.id && ids.has(recipe.id)) continue
       if (recipe.id) ids.add(recipe.id)
       recipes.push(recipe)
@@ -59,6 +69,8 @@ export function parseRecipes(value: unknown): Recipe[] {
         "Each recipe must have a name and a launchOptions or environmentVariableMerges array.",
       )
     }
+    if ("environments" in item && !validRecipeEnvironments(item.environments))
+      throw new Error(`Invalid environments in recipe "${item.name}".`)
     if (item.id) {
       if (ids.has(item.id)) throw new Error(`Duplicate recipe ID: ${item.id}.`)
       ids.add(item.id)
@@ -111,6 +123,9 @@ export function parseRecipes(value: unknown): Recipe[] {
     return {
       ...(item.id === undefined ? {} : { id: item.id }),
       name: item.name,
+      ...(item.environments === undefined
+        ? {}
+        : { environments: [...item.environments] }),
       ...(item.launchOptions === undefined
         ? {}
         : {

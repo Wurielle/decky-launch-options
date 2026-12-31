@@ -83,8 +83,13 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   `),
 })
 const { PluginProvider } = await import(provider)
-const dialog = await import(
-  await sourceModule("src/components/batch-add-launch-options.tsx", {
+const platformModule = (platform) =>
+  dataURL(`export const deckyRecipePlatform = ${JSON.stringify(platform)};`)
+export async function dialogForPlatform(platform) {
+  const url = await sourceModule("src/components/batch-add-launch-options.tsx", {
+    "../utils/recipe-environment": platformModule(platform),
+    "launch-options-core/shared": import.meta
+      .resolve("launch-options-core/shared"),
     "launch-options-core/machines": import.meta
       .resolve("launch-options-core/machines"),
     "@zag-js/react": dataURL(
@@ -100,11 +105,15 @@ const dialog = await import(
     ),
     "./state-message": stateMessage,
   })
-)
+  return import(url)
+}
+const dialog = await dialogForPlatform("linux")
 
 const { StoreRecipes } = await import(
   await sourceModule("src/teams/recipe-store/store-recipes.tsx", {
-    "./catalog": await graphModule("src/teams/recipe-store/catalog.ts"),
+    "./catalog": await graphModule("src/teams/recipe-store/catalog.ts", {
+      "../../utils/recipe-environment.ts": platformModule("linux"),
+    }),
     "launch-options-core/shared": import.meta
       .resolve("launch-options-core/shared"),
     "../../components/plugin-provider": provider,

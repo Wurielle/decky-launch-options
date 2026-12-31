@@ -8,7 +8,11 @@ import type {
   RecipeImportSave,
   RecipeInput,
 } from "launch-options-core/machines/recipe-import"
-import type { LaunchOption, Recipe } from "launch-options-core/shared"
+import {
+  supportsRecipeEnvironment,
+  type LaunchOption,
+  type Recipe,
+} from "launch-options-core/shared"
 import { useRef } from "react"
 import {
   DialogBody,
@@ -21,8 +25,16 @@ import {
   showModal,
 } from "@decky/ui"
 import { FaGlobe } from "react-icons/fa"
+import { deckyRecipePlatform } from "../utils/recipe-environment"
 import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
+
+function canReview(input: RecipeInput) {
+  return (
+    Array.isArray(input) ||
+    supportsRecipeEnvironment(input, "decky", deckyRecipePlatform)
+  )
+}
 
 export function BatchAddLaunchOptions({
   initialRecipe,
@@ -51,8 +63,11 @@ export function BatchAddLaunchOptions({
     }),
   )
   const { launchOptions, environmentVariableMerges, importItems } = api
+  // Event senders can still mutate the recipe while either dialog is open.
+  const ifSupported = (action: () => void) => () =>
+    canReview(initialRecipe) ? action() : onCancel()
   useConfirmation(
-    api,
+    { ...api, confirm: ifSupported(api.confirm) },
     api.pendingConfirmation
       ? {
           title: api.pendingConfirmation.title,
@@ -82,7 +97,7 @@ export function BatchAddLaunchOptions({
           preferredFocus
           disabled={!api.canSubmit}
           style={{ marginBottom: 12 }}
-          onClick={api.requestAddAllWithoutReview}
+          onClick={ifSupported(api.requestAddAllWithoutReview)}
         >
           Add all without review
         </DialogButton>
@@ -298,7 +313,7 @@ export function BatchAddLaunchOptions({
               ref={addButtonRef}
               style={{ flex: 1 }}
               disabled={!api.canSubmit}
-              onClick={api.submit}
+              onClick={ifSupported(api.submit)}
             >
               Add to Decky Launch Options
             </DialogButtonPrimary>
@@ -376,7 +391,7 @@ function showImportDialog(
   { save, signal }: { save?: RecipeImportSave; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve) => {
-    if (signal?.aborted) {
+    if (signal?.aborted || !canReview(initialRecipe)) {
       resolve(false)
       return
     }

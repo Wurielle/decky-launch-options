@@ -381,10 +381,21 @@ Dispatch `dlo-add-recipe` with a recipe object to review and import its launch o
 together. Either list can be omitted: a recipe can contain launch options, merge rules, or both. The existing
 `dlo-add-launch-options` event remains available for importing a launch option array.
 
+Recipes in a store or a `dlo-add-recipe` event can include an optional top-level `environments` array.
+Desktop requires its operating system (`windows` or `linux`). Decky requires both `decky` and the operating
+system it runs on. For example, `["linux", "decky"]` supports Linux desktop and Decky on Linux, while
+`["windows", "linux", "decky"]` supports both applications on both systems. An empty array or `["decky"]`
+alone supports neither application. Omit the field to keep a recipe available everywhere.
+
+Decky skips explicitly tagged recipes when it cannot identify the operating system. Unknown host IDs are
+ignored. Malformed or unsupported recipes are skipped even during preset recovery. Previously imported
+options and saved selections are preserved.
+
 ```typescript
 window.dispatchEvent(new CustomEvent('dlo-add-recipe', {
     detail: {
         name: 'MangoHud',
+        environments: ['linux', 'decky'],
         launchOptions: [
             { id: 'mangohud-cpu-temp', name: 'CPU temperature', on: 'MANGOHUD_CONFIG="cpu_temp"' },
             { id: 'mangohud-gpu-temp', name: 'GPU temperature', on: 'MANGOHUD_CONFIG="gpu_temp"' },

@@ -15,6 +15,7 @@ import { settle } from "launch-options-core/testing/machine"
 import {
   fixture,
   dialog,
+  dialogForPlatform,
   nodes,
   openRecipe,
   button,
@@ -75,9 +76,95 @@ test("recipe review shows commands and merge delimiters, then saves both in one 
   assert.equal(fixture.modals[0].closed, true)
 })
 
+test("an unsupported catalog shows the existing empty state and no import controls", () => {
+  fixture.catalog = [{ ...recipe, environments: ["linux", "windows"] }]
+  const list = nodes(
+    StoreRecipes({
+      store: {
+        type: "github",
+        github: { repository: "example/recipes", branch: "main" },
+      },
+    }),
+  )
+  assert.ok(list.includes("No recipes found."))
+  assert.equal(button(list, recipe.name), undefined)
+})
+
+test("unsupported direct recipes cannot open a review or change a saved profile", async () => {
+  fixture.settings.launchOptions = [
+    launchOptionFactory(recipe.launchOptions[0]),
+  ]
+  fixture.settings.profiles["42"] = {
+    state: { overlay: true },
+    originalLaunchOptions: "original",
+  }
+  const before = structuredClone(fixture.settings)
+  for (const environments of [
+    [],
+    ["decky"],
+    ["windows", "decky"],
+    ["linux"],
+    ["windows", "future"],
+    ["linux", "decky", null],
+    ["linux", "decky", "future--host"],
+    ["linux", "decky", "future-"],
+    "decky",
+    undefined,
+  ]) {
+    const input = { ...recipe, environments }
+    assert.equal(await dialog.importRecipe(input), false)
+    dialog.batchCreateLaunchOptions(input)
+  }
+  assert.deepEqual(fixture.modals, [])
+  assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.notifications, [])
+  assert.deepEqual(fixture.settings, before)
+})
+
+test("Windows Decky imports a Windows and Decky recipe and rejects Linux and Decky", async () => {
+  const windows = await dialogForPlatform("windows")
+  const input = { ...recipe, environments: ["linux", "decky"] }
+  assert.equal(await windows.importRecipe(input), false)
+  assert.deepEqual(fixture.modals, [])
+  const review = windows.importRecipe({
+    ...recipe,
+    environments: ["windows", "decky"],
+  })
+  await click(nodes(fixture.modals[0].element), "Add to Decky Launch Options")
+  assert.equal(await review, true)
+  assert.equal(fixture.writes.length, 1)
+})
+
+test("an unknown OS rejects all tagged recipes and keeps untagged imports available", async () => {
+  const unknown = await dialogForPlatform(undefined)
+  const input = { ...recipe, environments: ["linux", "windows", "decky"] }
+  assert.equal(await unknown.importRecipe(input), false)
+  assert.deepEqual(fixture.modals, [])
+  const review = unknown.importRecipe(recipe)
+  await click(nodes(fixture.modals[0].element), "Add to Decky Launch Options")
+  assert.equal(await review, true)
+  assert.equal(fixture.writes.length, 1)
+})
+
+for (const skipReview of [false, true]) {
+  test(`approval rechecks a third-party recipe before saving (skip review: ${skipReview})`, async () => {
+    const input = { ...recipe, environments: ["linux", "decky"] }
+    const tree = openRecipe(input)
+    if (skipReview) await click(tree, "Add all without review")
+    input.environments = ["windows", "decky"]
+    if (skipReview) fixture.modals[1].element.props.onOK()
+    else await click(tree, "Add to Decky Launch Options")
+    await settle()
+    assert.ok(fixture.modals.every((modal) => modal.closed))
+    assert.deepEqual(fixture.writes, [])
+    assert.deepEqual(fixture.notifications, [])
+  })
+}
+
 test("clicking a store recipe sends the whole recipe through the new event into the review and save", async () => {
   const source = {
     ...recipe,
+    environments: ["future", "decky", "linux"],
     environmentVariableMerges: [
       { id: "custom", name: "CUSTOM_CONFIG", delimiter: "::" },
     ],
@@ -287,6 +374,7 @@ test("cancel and declining the shortcut confirmation import nothing", async () =
 test("Add all without review imports the rules along with the launch options", async () => {
   const tree = openRecipe({
     ...recipe,
+    environments: ["decky", "linux"],
     environmentVariableMerges: [
       { id: "custom", name: "EXAMPLE_CONFIG", delimiter: "::" },
     ],

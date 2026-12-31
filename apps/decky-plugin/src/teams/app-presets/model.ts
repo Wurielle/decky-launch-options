@@ -1,6 +1,6 @@
 import { isEqual } from "es-toolkit"
 import { launchOptionFactory, profileFactory } from "launch-options-core/shared"
-import { parseRecipes } from "../recipe-store/recipes"
+import { parseRecipes, supportsDecky } from "../recipe-store/recipes"
 import type { LaunchOption, Recipe, Settings } from "launch-options-core/shared"
 import {
   getLaunchOptionState,
@@ -154,6 +154,7 @@ export function prepareRecipeImport(
   preserveGlobals?: Settings,
 ): Recipe {
   parseRecipes([recipe])
+  if (!supportsDecky(recipe)) throw new Error("Recipe unavailable.")
   if (!recipe.id) throw new Error("This recipe has no stable ID.")
   const key = storeKey(store)
   return {
