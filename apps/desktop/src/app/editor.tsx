@@ -512,7 +512,9 @@ function Details(props: EditorProps & { session: DesktopCore }) {
             </Button>
             {expanded && (
               <CurrentCommandContent
-                command={session.previewCommand()}
+                appId={appId}
+                source={session.previewSource()}
+                windowsCommands={session.windowsCommands}
                 windowsShortcut={session.windowsShortcut}
                 className={styles.commandText}
               />

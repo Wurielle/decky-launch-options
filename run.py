@@ -5,7 +5,8 @@ import re
 import shutil
 import stat
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import NamedTuple, Optional
 
 WINDOWS = sys.platform == 'win32'
 if WINDOWS:
@@ -364,10 +365,12 @@ def split_command_args(raw_command):
         from ctypes import wintypes
 
         # argv[0] has special quoting rules. Parse every option as an argument.
-        split = ctypes.windll.shell32.CommandLineToArgvW
+        # Indexing gives us private function pointers. Setting the signatures
+        # must not mutate ctypes' shared functions when previewing a draft.
+        split = ctypes.windll.shell32['CommandLineToArgvW']
         split.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
         split.restype = ctypes.POINTER(wintypes.LPWSTR)
-        free = ctypes.windll.kernel32.LocalFree
+        free = ctypes.windll.kernel32['LocalFree']
         free.argtypes = [wintypes.HLOCAL]
         free.restype = wintypes.HLOCAL
         count = ctypes.c_int()
@@ -460,6 +463,16 @@ def is_dlo_command(part):
     return os.path.realpath(os.path.expanduser(part)) == os.path.realpath(DLO_COMMAND_PATH)
 
 
+def _is_preview_runner(part):
+    """Recognize the launcher's own spelling without expanding or probing a supplied path."""
+    if WINDOWS:
+        path = PureWindowsPath(part)
+        return (path.parent in (PureWindowsPath(SETTINGS_FOLDER_PATH),
+                                PureWindowsPath('~/.dlo'), PureWindowsPath('%USERPROFILE%/.dlo'))
+                and path.name.lower() in ('run', 'run.cmd', 'run.py'))
+    return PurePosixPath(part) in (PurePosixPath('~/.dlo/run'), PurePosixPath(SETTINGS_FOLDER_PATH) / 'run')
+
+
 def is_windows_runner(command):
     # Also catch cmd.exe /d /s /c ""...\.dlo\run.cmd" %command%" where
     # CommandLineToArgvW alone cannot recover the inner quoted path.
@@ -468,7 +481,7 @@ def is_windows_runner(command):
     return bool(re.search(r'(?i)(?:^|[/\\])\.dlo[/\\]run(?:\.cmd|\.py)?(?=["\s]|$)', prefix))
 
 
-def parse_launch_option(raw_command):
+def parse_launch_option(raw_command, *, is_runner=is_dlo_command):
     """
     Parse a launch option string into its components.
 
@@ -494,7 +507,7 @@ def parse_launch_option(raw_command):
         if is_windows_runner(launch_command):
             # Preserve other options around a directly invoked launcher.
             # A nested cmd.exe invocation must be skipped as a unit.
-            if parts and is_dlo_command(parts[0]):
+            if parts and is_runner(parts[0]):
                 parts = parts[1:]
             elif '%command%' in parts:
                 parts = parts[parts.index('%command%'):]
@@ -659,24 +672,33 @@ def get_shell_command_log_details(executable_args):
     }
 
 
-def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=None):
-    base_args = sys.argv[1:]
+class _Command(NamedTuple):
+    env: dict
+    setup: list
+    prefixes: list
+    override: Optional[list]
+    suffix: list
+
+
+def _compose_command(settings, appid, *, is_runner):
+    """Compose the draft before environment changes or wrapper availability checks."""
 
     # Safely access settings structure
     if not settings or "profiles" not in settings or "launchOptions" not in settings:
-        return base_args, {}
+        return _Command({}, [], [], None, [])
 
     profile = settings["profiles"].get(str(appid), {})
     profile_state = profile.get("state", {})
     profile_original_launch_options = profile.get("originalLaunchOptions", "")
     override_command = profile.get("overrideCommand", "")
+    override = None
     if (
         profile.get("overrideCommandEnabled") is True
         and isinstance(override_command, str)
         and override_command.strip()
         and not (WINDOWS and is_windows_runner(override_command))
     ):
-        base_args = split_command_args(override_command)
+        override = split_command_args(override_command)
     is_non_steam_app = is_non_steam_appid(appid)
 
     # Collections for all launch option components
@@ -695,11 +717,11 @@ def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=
             if protected_original_args and not (WINDOWS and is_windows_runner(profile_original_launch_options)):
                 all_suffix_groups.append(protected_original_args)
         else:
-            parsed = parse_launch_option(profile_original_launch_options)
+            parsed = parse_launch_option(profile_original_launch_options, is_runner=is_runner)
             # An original saved with DLO's own command in it would start DLO
             # again from itself, over and over, so the game never starts.
             parsed['prefix'] = [
-                part for part in parsed['prefix'] if not is_dlo_command(part)
+                part for part in parsed['prefix'] if not is_runner(part)
             ]
             add_env_vars(all_env_var_values, environment_merge_rules, parsed['env_vars'])
             all_pre_commands.extend(parsed['pre_commands'])
@@ -769,7 +791,7 @@ def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=
                 raw_command = opt["on"] if is_enabled else opt["off"]
 
         if raw_command and raw_command.strip():
-            parsed = parse_launch_option(raw_command)
+            parsed = parse_launch_option(raw_command, is_runner=is_runner)
             launch_option_parts.append((priority, parsed))
 
     # Sort by priority descending (higher priority = leftmost prefix command).
@@ -790,55 +812,89 @@ def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=
         if parsed['suffix']:
             all_suffix_groups.append(parsed['suffix'])
 
-    all_env_vars = finalize_env_vars(all_env_var_values, environment_merge_rules)
+    return _Command(finalize_env_vars(all_env_var_values, environment_merge_rules),
+                    all_pre_commands, all_prefixes, override, merge_suffix_args(all_suffix_groups))
+
+
+def _windows_recipe_script(executable, *, preview):
+    wrapper = PureWindowsPath(executable)
+    folder = PureWindowsPath(SETTINGS_FOLDER_PATH).parent / '.dlor'
+    if wrapper.name.lower() in ('run', 'run.cmd') and (
+        wrapper.parent == folder or (preview and wrapper.parent == PureWindowsPath('~/.dlor'))
+    ):
+        return folder / 'run.py'
+
+
+def _prefix_args(prefix, *, preview, skipped_prefixes=None):
+    # Show even unavailable wrappers in the draft. Only a launch expands user
+    # paths, checks the executable and reports missing wrappers.
+    args = prefix if preview else [os.path.expanduser(part) for part in prefix]
+    script = _windows_recipe_script(args[0], preview=preview) if WINDOWS else None
+    if script is not None:
+        if preview or Path(script).is_file():
+            python = (PureWindowsPath(SETTINGS_FOLDER_PATH) / 'python' / 'python.exe'
+                      if preview else sys.executable)
+            return [str(python), '-IB', str(script), *args[1:]]
+    elif preview or shutil.which(args[0]) or os.path.isfile(args[0]):
+        return args
+    if skipped_prefixes is not None:
+        skipped_prefixes.append(args)
+    return []
+
+
+def _preview_word(word, *, prefix=False):
+    # Only the unknown Steam command gets a bare marker. A matching argument
+    # inside an override (or after the marker) is literal data.
+    if word == '%command%':
+        return '"%command%"'
+    if WINDOWS:
+        import subprocess
+        token = subprocess.list2cmdline([word])
+        # Also quote literal operators, so e.g. an argument containing &&
+        # doesn't look like a setup command. Escape trailing slashes as usual.
+        if not token.startswith('"') and re.search(r"""[&|;<>^'"\r\n]|\\$""", word):
+            token = '"' + token + '\\' * (len(word) - len(word.rstrip('\\'))) + '"'
+        return token
+    import shlex
+    if prefix and word.startswith('~/'):
+        return '~/' + shlex.quote(word[2:])
+    return shlex.quote(word)
+
+
+def preview_command(settings, appid: int) -> str:
+    """Render the composed command without reading Steam, settings, or game arguments."""
+    command = _compose_command(settings, appid, is_runner=_is_preview_runner)
+    words = [f'{key}={_preview_word(value)}' if re.fullmatch(r'[\w.-]+', key)
+             else _preview_word(f'{key}={value}') for key, value in command.env.items()]
+    for prefix in command.prefixes:
+        words.extend(_preview_word(arg, prefix=True) for arg in _prefix_args(prefix, preview=True))
+    if command.override is None:
+        words.append('%command%')
+    else:
+        words.extend(_preview_word(arg) for arg in command.override)
+    words.extend(_preview_word(arg) for arg in command.suffix)
+    return ' && '.join([*command.setup, ' '.join(words)])
+
+
+def get_final_args_details(settings, appid, skipped_prefixes=None, pre_commands=None):
+    command = _compose_command(settings, appid, is_runner=is_dlo_command)
 
     # On Windows pass a separate child environment so a failed override
     # cannot change the fallback command's environment.
     if not WINDOWS:
-        os.environ.update(all_env_vars)
+        os.environ.update(command.env)
 
-    # Build final command: prefixes + base_args + suffixes
     final_args = []
-
-    # Add all prefixes
-    for prefix in all_prefixes:
-        # Expand a leading ~ like the shell does, leaving e.g. PROGRA~1 alone
-        expanded_prefix = [os.path.expanduser(part) for part in prefix]
-
-        # Check if the command/executable exists
-        if expanded_prefix:
-            first_part = expanded_prefix[0]
-            if WINDOWS:
-                recipe = Path(SETTINGS_FOLDER_PATH).parent / '.dlor' / 'run'
-                if Path(first_part) in (recipe, recipe.with_suffix('.cmd')):
-                    script = recipe.with_suffix('.py')
-                    if script.is_file():
-                        final_args.extend([sys.executable, '-IB', str(script), *expanded_prefix[1:]])
-                    elif skipped_prefixes is not None:
-                        skipped_prefixes.append(expanded_prefix)
-                    continue
-            # Check if it's an executable in PATH or an existing file
-            if shutil.which(first_part) or os.path.isfile(first_part):
-                final_args.extend(expanded_prefix)
-            # Skip a missing wrapper so the game still starts, but report it
-            elif skipped_prefixes is not None:
-                skipped_prefixes.append(expanded_prefix)
-        else:
-            final_args.extend(expanded_prefix)
-
-    # Add base game command
-    final_args.extend(base_args)
-
-    # Add suffix args after the base command. A bare -- is a shared boundary:
-    # ordinary args from every option belong before it, while explicitly
-    # separated args stay after it.
-    final_args.extend(merge_suffix_args(all_suffix_groups))
+    for prefix in command.prefixes:
+        final_args.extend(_prefix_args(prefix, preview=False, skipped_prefixes=skipped_prefixes))
+    final_args.extend(sys.argv[1:] if command.override is None else command.override)
+    final_args.extend(command.suffix)
 
     if WINDOWS:
         if pre_commands is not None:
-            pre_commands.extend(all_pre_commands)
-        return final_args, all_env_vars
-    return wrap_pre_commands(all_pre_commands, final_args), all_env_vars
+            pre_commands.extend(command.setup)
+        return final_args, command.env
+    return wrap_pre_commands(command.setup, final_args), command.env
 
 
 def get_final_args(settings, appid):

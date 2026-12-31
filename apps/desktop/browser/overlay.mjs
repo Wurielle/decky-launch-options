@@ -104,6 +104,8 @@ export function preview(read) {
 
   return async (request) => {
     const { command } = request
+    if (command === "preview_command")
+      return read({ command, appId: request.appId, settings: request.settings })
     if (command === "get_library") {
       const library = await read({ command })
       if (user !== library.activeUser) {

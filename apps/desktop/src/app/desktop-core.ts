@@ -660,6 +660,7 @@ export async function openCore(
     ...core,
     sync: { ...core.sync, applyManagedCommand },
     appId: id,
+    windowsCommands: windows || !shared,
     windowsShortcut,
     editOriginal: shared ? editOriginal : undefined,
     get rejectedOriginal() {
@@ -670,8 +671,9 @@ export async function openCore(
       // settings file. Do not refresh the expected values on a retry.
       if (rejectedOriginal) editOriginal(rejectedOriginal.value)
     },
-    // Preview the live draft without changing the authoritative Steam snapshot.
-    previewCommand() {
+    // Managed previews send the live draft to the runner, even when the browser
+    // simulates direct writes. Only Windows shortcuts preview a direct write.
+    previewSource(): Settings | string {
       const draft = core.settings.store.state
       if (windowsShortcut) {
         // After Revert, Apply will recapture the restored field. Include
@@ -691,7 +693,7 @@ export async function openCore(
         return compose(draft)
       }
       return automatic(draft) || launcher?.status(current) === "managed"
-        ? compose(draft)
+        ? draft
         : current
     },
     onNotify: events.notify,

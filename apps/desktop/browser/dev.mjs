@@ -44,9 +44,14 @@ const backend = spawn(
   fixtures ? ["--fixtures"] : [],
   {
     cwd: home,
-    env: fixtures
-      ? { ...process.env, HOME: home, USERPROFILE: home }
-      : process.env,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      TEMP: home,
+      TMP: home,
+      TMPDIR: home,
+      ...(fixtures && { HOME: home, USERPROFILE: home }),
+    },
     stdio: ["pipe", "pipe", "ignore"],
   },
 )
@@ -186,7 +191,14 @@ async function stop(code) {
   stopping = true
   server.close()
   server.closeAllConnections()
-  backend.kill()
+  // EOF lets Rust reap its preview interpreter and release the temporary runtime.
+  if (backend.exitCode === null && backend.signalCode === null) {
+    const exited = new Promise((resolve) => backend.once("exit", resolve))
+    backend.stdin.end()
+    const fallback = setTimeout(() => backend.kill(), 6000)
+    await exited
+    clearTimeout(fallback)
+  }
   await watcher?.close()
   process.exit(code)
 }

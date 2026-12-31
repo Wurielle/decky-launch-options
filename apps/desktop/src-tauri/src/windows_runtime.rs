@@ -12,10 +12,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle,
 };
 
-const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/windows-assets.rs"));
+pub(crate) const ASSETS: &[(&str, &[u8])] =
+    include!(concat!(env!("OUT_DIR"), "/windows-assets.rs"));
 // Retain prior hashes from windows-assets.sha256 here
 // on upgrades. Never trust a version number or manifest in the user's profile.
 const PREVIOUS: &str = "\
+755f44d0e1029b72e536b41804b3ce0e2ec844f2d3ef7466cf4cc24dad56b72b  .dlo/run.py
 ae4e9bbd5ec31b0eb96c4878dc8682a8bcb0bd01d7e85ad5e1609615cc6cfa36  .dlo/run.py
 0868176f00c1e5d5da0df34845b1550158b526c62b982871471b1f09c97e2c39  .dlo/run.py
 9270658511524a09568ce70b04ff369615bf2c0582d81ca8d8a4839dd2e543ac  .dlor/run.py";

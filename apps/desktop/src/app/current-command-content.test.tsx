@@ -1,5 +1,8 @@
 import { desktopSystem } from "./theme"
 import { ChakraProvider } from "@chakra-ui/react"
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
+import type { Settings } from "launch-options-core/shared"
+import { normalizeSettings } from "launch-options-core/utils"
 import {
   act,
   cleanup,
@@ -12,9 +15,13 @@ import {
 import { afterEach, expect, test, vi } from "vitest"
 import { CurrentCommandContent } from "./current-command-content"
 
-const view = (command: string) => (
+const view = (source: Settings | string, appId = "100") => (
   <ChakraProvider value={desktopSystem}>
-    <CurrentCommandContent command={command} className="commandText" />
+    <CurrentCommandContent
+      appId={appId}
+      source={source}
+      className="commandText"
+    />
   </ChakraProvider>
 )
 const preview = () =>
@@ -41,9 +48,77 @@ async function select(mode: "Inline" | "Pretty") {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
+  clearMocks()
   Reflect.deleteProperty(navigator, "clipboard")
   vi.restoreAllMocks()
   localStorage.clear()
+})
+
+test("coalesces drafts and never lets previous edits or profiles restore stale output or Copy", async () => {
+  vi.useFakeTimers()
+  localStorage.setItem("dlo.desktop.currentCommandMode", "inline")
+  const draft = (originalLaunchOptions: string) =>
+    normalizeSettings({
+      profiles: {
+        100: { originalLaunchOptions, state: {} },
+        201: { originalLaunchOptions: "-other", state: {} },
+      },
+    })
+  const requests: ((value: string) => void)[] = []
+  const invoke = vi.fn(
+    () => new Promise<string>((resolve) => requests.push(resolve)),
+  )
+  mockIPC(invoke)
+  const tick = () =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+  const pending = () => {
+    expect(screen.getByText("Loading...")).toBeTruthy()
+    expect(screen.queryByLabelText("Launch command preview")).toBeNull()
+    expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
+  }
+  const { rerender, unmount } = render(view(draft("-one")))
+  rerender(view(draft("-two")))
+  rerender(view(draft("-three")))
+  pending()
+  expect(invoke).not.toHaveBeenCalled()
+  await tick()
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("preview_command", {
+    appId: 100,
+    settings: expect.objectContaining({
+      profiles: { 100: { state: {}, originalLaunchOptions: "-three" } },
+    }),
+  })
+  await act(async () => requests[0]("%command% -three"))
+  expect(field().value).toBe("%command% -three")
+  expect(copy().disabled).toBe(false)
+  rerender(view(draft("-four")))
+  pending()
+  await tick()
+  const latest = draft("-five")
+  rerender(view(latest))
+  await tick()
+  await act(async () => requests[2]("%command% -five"))
+  await act(async () => requests[1]("-stale"))
+  expect(field().value).toBe("%command% -five")
+  rerender(view(latest, "201"))
+  pending()
+  await tick()
+  expect(invoke).toHaveBeenLastCalledWith("preview_command", {
+    appId: 201,
+    settings: expect.objectContaining({
+      profiles: { 201: { state: {}, originalLaunchOptions: "-other" } },
+    }),
+  })
+  rerender(view("-manual"))
+  await act(async () => requests[3]("-stale"))
+  expect(field().value).toBe("-manual")
+  rerender(view(latest))
+  unmount()
+  await tick()
+  expect(invoke).toHaveBeenCalledTimes(4)
 })
 
 test("switches between the exact preview and ordered, individually readable tokens", async () => {

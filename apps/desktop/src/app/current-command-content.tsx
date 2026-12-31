@@ -1,9 +1,20 @@
-import { Box, Flex, IconButton, SegmentGroup, Textarea } from "@chakra-ui/react"
+import {
+  Box,
+  Button,
+  Flex,
+  IconButton,
+  SegmentGroup,
+  Textarea,
+} from "@chakra-ui/react"
+import type { Settings } from "launch-options-core/shared"
 import { parseCommandDisplay } from "launch-options-core/utils"
 import { Copy } from "lucide-react"
-import { memo, useEffect, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import styles from "./current-command-content.module.css"
 import { DesktopTooltip } from "./desktop-tooltip"
+import { windowsTokens } from "./options"
+import { previewRunnerCommand } from "./runner"
+import { ErrorBanner, StateMessage } from "./state-message"
 import { Toast } from "./toast"
 
 const preference = "dlo.desktop.currentCommandMode"
@@ -100,17 +111,60 @@ function InlineCommand({ command }: { command: string }) {
   )
 }
 
+function useCommandPreview(appId: string, source: Settings | string) {
+  const [attempt, setAttempt] = useState(0)
+  // The settings store replaces the draft on edit. Match by request identity
+  // during render so an outdated command is never copyable, even before cleanup.
+  const request = useMemo(
+    () => (typeof source === "string" ? null : { appId, source, attempt }),
+    [appId, source, attempt],
+  )
+  const [result, setResult] = useState<{
+    request: NonNullable<typeof request>
+    command?: string
+  }>()
+  useEffect(() => {
+    if (!request) return
+    let active = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const command = await previewRunnerCommand(
+          request.appId,
+          request.source,
+        )
+        if (active) setResult({ request, command })
+      } catch {
+        if (active) setResult({ request })
+      }
+    }, 150)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [request])
+  if (typeof source === "string") return { command: source }
+  if (result?.request !== request) return {}
+  if (typeof result.command !== "string")
+    return { retry: () => setAttempt((value) => value + 1) }
+  return { command: result.command }
+}
+
 export const CurrentCommandContent = memo(function CurrentCommandContent({
-  command,
+  appId,
+  source,
   className,
+  windowsCommands = false,
   windowsShortcut = false,
 }: {
-  command: string
+  appId: string
+  source: Settings | string
   className?: string
+  windowsCommands?: boolean
   windowsShortcut?: boolean
 }) {
   const [mode, setMode] = useState(initialMode)
-  const preview = command.trim() ? command : windowsShortcut ? "" : "%command%"
+  const { command, retry } = useCommandPreview(appId, source)
+  const preview = command?.trim() ? command : windowsShortcut ? "" : "%command%"
 
   return (
     <Flex
@@ -149,7 +203,19 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
           _checked={{ bg: "bg.emphasized", color: "brand.emphasis" }}
         />
       </SegmentGroup.Root>
-      {mode === "inline" ? (
+      {command === undefined ? (
+        <Box px="3" pb="2" overflowY="auto">
+          {retry ? (
+            <ErrorBanner message="Failed to load launch command">
+              <Button size="xs" onClick={retry}>
+                Retry
+              </Button>
+            </ErrorBanner>
+          ) : (
+            <StateMessage role="status">Loading...</StateMessage>
+          )}
+        </Box>
+      ) : mode === "inline" ? (
         <InlineCommand command={preview} />
       ) : (
         <Box
@@ -172,7 +238,9 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
                 <span data-kind="default">Default</span>
               </li>
             )}
-            {parseCommandDisplay(preview).map(({ kind, text }, index) => {
+            {parseCommandDisplay(
+              windowsCommands ? windowsTokens(preview) : preview,
+            ).map(({ kind, text }, index) => {
               const isDefault = kind === "command" && text === "%command%"
               return (
                 <li key={index}>

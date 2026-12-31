@@ -171,7 +171,14 @@ test("drains edits during a slow write, skipping superseded jobs and verifying i
   await settle()
   actions.setAppValueIdState("123", "mode", "high")
   await settle()
-  expect(core.previewCommand()).toBe("-original -log -high")
+  expect(core.previewSource()).toMatchObject({
+    profiles: {
+      "123": {
+        originalLaunchOptions: "-original",
+        state: { log: true, high: true },
+      },
+    },
+  })
   expect(save).toHaveBeenCalledTimes(1)
   expect(done).not.toHaveBeenCalled()
   release()
@@ -219,7 +226,7 @@ test("keeps discrete changes local while automatic management is disabled", asyn
   actions.setAppLaunchOptionState("123", "log", true)
   await core.flush()
   expect(save).not.toHaveBeenCalled()
-  expect(core.previewCommand()).toBe("-original")
+  expect(core.previewSource()).toBe("-original")
 })
 
 test("shortcut management is independent, persists opt-in and writes a direct override only on Apply", async () => {
@@ -270,7 +277,7 @@ test("shortcut management is independent, persists opt-in and writes a direct ov
     undefined,
     "identity",
   )
-  expect(core.previewCommand()).toBe(file + " -old")
+  expect(core.previewSource()).toBe(file + " -old")
   expect(core.preferences.state.autoManageByScope["steam-non-steam"]).toBe(
     false,
   )

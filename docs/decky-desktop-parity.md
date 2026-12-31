@@ -139,8 +139,26 @@ Desktop browser previews keep store data in the current tab across reloads.
   audited plugin puts Advanced and Presets before Local, Global and groups.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
 - **Desktop tools.** Keep Active, group search, cross-group launch option
-  search and the composed **Current launch command** preview with Pretty,
-  Inline and copy. For an empty or whitespace-only preview, follow the
+  search and the **Current launch command** preview. When expanded, use
+  [Python composition](../run.py) if automatic management is on for this
+  app or its field already contains the managed launcher. Otherwise show
+  the current manual field. Windows shortcuts always preview the direct
+  **Apply** result. Both manual and direct previews bypass Python.
+
+  Send `preview_command` the app ID, option definitions, merge rules and
+  only that app's draft profile, if present. The [isolated interpreter](../apps/desktop/src-tauri/src/preview.rs)
+  shows the intended command without checking the filesystem for wrappers.
+  Keep `%command%` for Steam's command unless an override replaces it.
+  Never execute the draft, reread Steam or save settings for a preview.
+
+  Keep the **Pretty** / **Inline** selector visible and remember the choice
+  locally. Default to **Pretty**. Show **Loading...** while pending and
+  **Failed to load launch command** with **Retry** on failure. Retry only
+  the current preview. Hide stale output and copy in both states. Ignore
+  late results after edits, app changes or collapse. **Inline → Copy to
+  clipboard** copies the entire preview regardless of selection.
+
+  For an empty or whitespace-only preview, follow the
   Windows shortcut exception below where applicable. Otherwise **Pretty**
   shows one **Default** row with `%command%`. **Inline** displays `%command%` and
   **Copy to clipboard** copies that value. This fallback affects presentation

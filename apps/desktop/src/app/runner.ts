@@ -43,6 +43,19 @@ export async function readRunner(activeUser: number) {
   return snapshot
 }
 
+// Never send other apps' profiles or saved account metadata to the runner.
+export function previewRunnerCommand(id: string, draft: Settings) {
+  const profile = draft.profiles[id]
+  return invoke<string>("preview_command", {
+    appId: Number(id),
+    settings: {
+      profiles: profile ? { [id]: profile } : {},
+      launchOptions: draft.launchOptions,
+      environmentVariableMerges: draft.environmentVariableMerges,
+    },
+  })
+}
+
 // Only the native command authorizes Reset. Other spellings, shell wrappers
 // and references to the Python entry point must never become Original.
 function windowsStatus(command: string, launcher: string) {

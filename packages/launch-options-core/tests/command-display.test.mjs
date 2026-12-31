@@ -46,6 +46,37 @@ test("keeps Windows paths, escaped spaces, empty arguments and literal quotes", 
   ])
 })
 
+test("keeps Windows tokens intact and labels Python script arguments before the game", () => {
+  const tokens = [
+    "MODE=one;two",
+    "C:\\Users\\O'Brien\\.dlo\\python\\python.exe",
+    "-IB",
+    "C:\\Users\\O'Brien\\.dlor\\run.py",
+    "example",
+    "install",
+    "--",
+    "%command%",
+  ]
+  const parsed = parseCommandDisplay(tokens)
+  assert.deepEqual(
+    parsed.map(({ text }) => text),
+    tokens,
+  )
+  assert.deepEqual(
+    parsed.map(({ kind }) => kind),
+    [
+      "env",
+      "command",
+      "argument",
+      "argument",
+      "argument",
+      "argument",
+      "separator",
+      "command",
+    ],
+  )
+})
+
 test("treats plain game flags and a suffix after -- as arguments", () => {
   assert.deepEqual(rows("  +exec\tauto.cfg -v -- mangohud A=1  "), [
     ["argument", "+exec"],

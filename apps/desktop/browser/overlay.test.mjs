@@ -1,6 +1,28 @@
 import { expect, test } from "vitest"
 import { preview, refreshSettings } from "./overlay.mjs"
 
+test("draft previews only forward a read, even without a library or account", async () => {
+  const command = "preview_command"
+  const settings = {
+    profiles: {},
+    launchOptions: [],
+    environmentVariableMerges: [],
+  }
+  const invoke = preview(async (request) => {
+    expect(request).toEqual({ command, appId: 7, settings })
+    return "%command%"
+  })
+  expect(
+    await invoke({
+      command,
+      appId: 7,
+      settings,
+      path: "other.py",
+      activeUser: 42,
+    }),
+  ).toBe("%command%")
+})
+
 test("refresh preserves only edited profiles and option definitions", () => {
   const base = {
     profiles: { 1: { a: 1 }, 2: { a: 2 } },

@@ -4,10 +4,10 @@ import {
   resolveLaunchOptions,
 } from "launch-options-core/utils"
 
-// Keep the source spelling for previews and direct writes. On Windows only
+// Keep the source spelling for display, direct writes and legacy checks. Only
 // double quotes group arguments. Backslashes escape a quote in odd runs,
 // never a space or apostrophe in a path.
-function windowsTokens(value: string) {
+export function windowsTokens(value: string) {
   const tokens: string[] = []
   let start = 0
   let quoted = false

@@ -12,6 +12,9 @@ mod linux_ipc;
 mod native;
 #[path = "../src-tauri/src/offline.rs"]
 mod offline;
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[path = "../src-tauri/src/preview.rs"]
+mod preview;
 #[cfg(target_os = "linux")]
 #[path = "../src-tauri/src/runner.rs"]
 mod runner;
@@ -27,6 +30,10 @@ mod steam_library;
 mod store;
 #[path = "../src-tauri/src/vdf.rs"]
 mod vdf;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(dead_code)]
+#[path = "../src-tauri/src/windows_runtime.rs"]
+mod windows_runtime;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,6 +87,11 @@ mod platform {
 )]
 enum Request {
     GetLibrary,
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    PreviewCommand {
+        app_id: u32,
+        settings: preview::Draft,
+    },
     ReadStoreJson {
         url: String,
     },
@@ -127,6 +139,8 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
     let steam = Steam::discover()?;
     Ok(match request {
         Artwork { .. } | ReadStoreJson { .. } => return Err("Invalid request".into()),
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        PreviewCommand { .. } => return Err("Invalid request".into()),
         GetLibrary => {
             let mut snapshot = steam.snapshot()?;
             // Only the native Windows app uses its bundled runner. Keep
@@ -230,11 +244,25 @@ fn dispatch(cache: &artwork::Cache, request: Request) -> Result<Value, String> {
 // Framing lets us return the desktop artwork response as raw JPEG or PNG bytes.
 fn main() -> io::Result<()> {
     let cache = artwork::Cache::default();
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    let preview = preview::Preview::default();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let request =
             serde_json::from_str(&line?).map_err(|_| "Unsupported browser request".to_owned());
         let reply = match request {
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            Ok(Request::PreviewCommand { app_id, settings }) => {
+                // Preview is independent of Steam, including in read-only sessions.
+                let home = if platform::fixtures() {
+                    std::env::current_dir().ok()
+                } else {
+                    std::env::home_dir()
+                };
+                serde_json::to_vec(&tauri::async_runtime::block_on(
+                    preview.render(home, app_id, settings),
+                ))?
+            }
             Ok(Request::ReadStoreJson { url }) => {
                 serde_json::to_vec(&tauri::async_runtime::block_on(store::read(&url)))?
             }
@@ -248,5 +276,7 @@ fn main() -> io::Result<()> {
         out.write_all(&reply)?;
         out.flush()?;
     }
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    tauri::async_runtime::block_on(preview.stop());
     Ok(())
 }

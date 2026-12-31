@@ -65,6 +65,8 @@ class WindowsRunner(unittest.TestCase):
             {'id': 'other', 'on': '-wrong', 'valueId': 'group', 'enableGlobally': True},
             {'id': 'restricted', 'requireExplicitSelection': True, 'off': '-wrong'},
         ]
+        self.assertEqual(run.preview_command(self.settings, 42),
+                         'DLO_TEST="base;low;high value" %command% -old -high -low')
         self.launch([*self.flags, '-old', '-high', '-low'], 'base;low;high value')
         self.open_key.assert_called_once_with(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam\ActiveProcess')
         self.query.assert_called_once_with(self.open_key.return_value.__enter__.return_value, 'ActiveUser')
@@ -72,6 +74,52 @@ class WindowsRunner(unittest.TestCase):
         self.assertIn('AppID: 42', log)
         self.assertIn('DLO_TEST=base;low;high value', log)
         self.assertIn('雪', log)
+
+    def test_preview_uses_only_the_draft_and_known_launcher_paths(self):
+        self.profile['originalLaunchOptions'] = (
+            r'"%USERPROFILE%\.DLO\RUN.CMD" ~\missing %command% -original'
+        )
+        self.settings['launchOptions'] = [
+            {'id': 'setup', 'enableGlobally': True,
+             'on': r'echo "a && b" && set "X=1" && Mixed.Case=One ~/.DLOR/run.CMD first install -- %command%'},
+            {'id': 'second', 'off': r'mixed.case=Two ~/.dlor/run mod install -- %command%'},
+        ]
+        self.settings['environmentVariableMerges'] = [{'name': ' Mixed.case ', 'delimiter': ','}]
+        before = json.dumps(self.settings)
+        helper = f'"{self.dlo}\\python\\python.exe" -IB "{self.home}\\.dlor\\run.py"'
+        expected = (r'echo "a && b" && set "X=1" && MIXED.CASE=One,Two ~\missing '
+                    f'{helper} first install -- {helper} mod install -- %command% -original')
+        for target in ('builtins.open', 'pathlib.Path.open', 'os.stat', 'os.path.expandvars',
+                       'os.path.expanduser', 'os.path.realpath', 'shutil.which', 'run.get_settings',
+                       'run.get_steam_appid', 'run.write_logs', 'run.windows_shell',
+                       'run.windows_spawn', 'subprocess.Popen'):
+            self.enterContext(patch(target, side_effect=AssertionError(target)))
+        with patch.object(sys, 'argv', None), patch.object(os, 'environ', None):
+            self.assertEqual(run.preview_command(self.settings, 42), expected)
+        self.assertEqual(json.dumps(self.settings), before)
+        self.open_key.assert_not_called()
+        self.query.assert_not_called()
+
+    def test_preview_override_round_trips_native_arguments(self):
+        executable = str(self.home / 'my override.exe')
+        args = [executable, r'a\b\c', 'a"b', '', 'C:\\Game Files\\', 'C:\\', 'x&&y\\', '%PATH%', '--preview']
+        self.profile.update(originalLaunchOptions='  ', overrideCommandEnabled=False,
+                            overrideCommand=subprocess.list2cmdline(args))
+        self.assertEqual(run.preview_command(self.settings, 42), '%command%')
+        self.profile.update(overrideCommandEnabled=True, originalLaunchOptions='%command% -old -- -tail')
+        self.settings['launchOptions'] = [
+            {'id': 'option', 'enableGlobally': True,
+             'on': r'OptiScaler_V-Sync_X="two words" %command% -new -- -extra -- -last'}
+        ]
+        preview = run.preview_command(self.settings, 42)
+        self.assertIn(r'"x&&y\\"', preview)
+        self.assertNotIn('%command%', preview)
+        argv, env = run.get_final_args_details(self.settings, 42)
+        self.assertEqual(env, {'OPTISCALER_V-SYNC_X': 'two words'})
+        self.assertEqual(argv, [*args, '-old', '-new', '--', '-tail', '-extra', '--', '-last'])
+        self.assertEqual(run.split_command_args(preview), ['OPTISCALER_V-SYNC_X=two words', *argv])
+        self.profile['overrideCommand'] = 'tool.exe "%command%"'
+        self.assertIn('tool.exe "%command%" -old', run.preview_command(self.settings, 42))
 
     def test_invalid_context_never_guesses_an_account_or_app(self):
         self.settings['launchOptions'] = [{'id': 'global', 'on': '-wrong', 'enableGlobally': True}]
@@ -196,9 +244,12 @@ class WindowsRunner(unittest.TestCase):
     def test_recursion_guards_and_missing_recipe(self):
         self.settings['launchOptions'] = [{'id': 'recipe', 'on': '~/.dlor/run mod install -- %command% -new',
                                            'enableGlobally': True}]
+        expected = (f'"{self.dlo}\\python\\python.exe" -IB "{self.home}\\.dlor\\run.py" '
+                    'mod install -- %command% -new')
         for command in ('~/.dlo/run %command%', r'"%USERPROFILE%\.DLO\RUN.CMD" %command%',
                         f'cmd.exe /d /s /c ""{self.dlo}\\run.cmd" %command%"'):
             self.profile.update(originalLaunchOptions=command, overrideCommandEnabled=True, overrideCommand=command)
+            self.assertEqual(run.preview_command(self.settings, 42), expected)
             self.launch([*self.flags, '-new'])
             self.assertIn('[Skipped Wrappers', self.log.read_text(encoding='utf-8'))
         self.profile['originalLaunchOptions'] = f'"{self.dlo}\\run.cmd" %command% -old'
@@ -265,6 +316,9 @@ Path.home().joinpath('helper.json').write_text(json.dumps([
         os.environ.pop('DLOR_OPTISCALER_PROXY', None)
         result = self.home / 'helper.json'
         self.profile['originalLaunchOptions'] = command
+        preview = (f'"{self.dlo}\\python\\python.exe" -IB "{dlor}\\run.py" '
+                   f'dlor-optiscaler install {pin} -- %command%')
+        self.assertEqual(run.preview_command(self.settings, 42), f'STEAMDECK=0 {preview}')
         self.launch()
         self.assertEqual(json.loads(result.read_text()), [[str(install)], '0', None, 'existing'])
         result.unlink()
@@ -277,6 +331,8 @@ Path.home().joinpath('helper.json').write_text(json.dumps([
             {'id': 'dlor-optiscaler-proxy-winmm', 'valueId': 'dlor-optiscaler-proxy',
              'on': 'DLOR_OPTISCALER_PROXY="winmm"'},
         ]
+        expected = f'STEAMDECK=0 DLOR_OPTISCALER_PROXY=winmm {preview}'
+        self.assertEqual(run.preview_command(self.settings, 42), expected)
         self.launch()
         self.assertEqual(json.loads(result.read_text()), [[str(install)], '0', 'winmm', 'existing'])
         self.assertEqual(len(list((dlor / 'logs/run').glob('*.log'))), 2)
@@ -284,6 +340,7 @@ Path.home().joinpath('helper.json').write_text(json.dumps([
 
         setup = 'set "DLO_TEST=setup"'
         self.settings['launchOptions'][1]['on'] = f'{setup} && {command}'
+        self.assertEqual(run.preview_command(self.settings, 42), f'{setup} && {expected}')
         self.launch(env='setup')
         self.settings['launchOptions'][1]['on'] = f'{wine} && exit /b 19 && {launch}'
         self.account.write_text(json.dumps(self.settings))

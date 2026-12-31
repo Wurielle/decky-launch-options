@@ -1,4 +1,4 @@
-// Only mock the native boundary. Keep composition, migration, per-account
+// Only mock the native boundary. Keep direct writes, migration, per-account
 // state and shutdown flush real for both preview and native Windows.
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import type { StoreAppSnapshot } from "launch-options-core/adapters"
@@ -9,6 +9,7 @@ import {
   type DesktopCore,
 } from "../../src/app/desktop-core"
 import { readRunner, type RunnerSnapshot } from "../../src/app/runner"
+import { matchesWindowsDirectCommand } from "../../src/app/options"
 import * as steam from "../../src/app/steam"
 
 let editor: DesktopCore | undefined
@@ -46,10 +47,20 @@ test("Windows direct override survives reopen, keeps original arguments and stay
   await core.flush()
   const expected = original.replace("%command%", formatted)
   expect(save).toHaveBeenCalledExactlyOnceWith(7, 42, expected, original)
-  expect(core.previewCommand()).toBe(expected)
+  expect(core.previewSource()).toMatchObject({
+    profiles: {
+      7: {
+        overrideCommandEnabled: true,
+        overrideCommand: formatted,
+        originalLaunchOptions: original,
+      },
+    },
+  })
 
   const other = await open("-different", 43)
-  expect(other.previewCommand()).toBe("-different")
+  expect(other.previewSource()).toMatchObject({
+    profiles: { 7: { originalLaunchOptions: "-different" } },
+  })
   expect(other.settings.actions.getAppOverrideCommand("7")).toBeFalsy()
   const reopened = await open(expected)
   expect(reopened.settings.actions.getAppOriginalLaunchOptions("7")).toBe(
@@ -199,7 +210,9 @@ test("Windows migrates direct commands on managed edits, then changes only accou
   const host = native(composed, null)
   const core = await host.reload()
   await core.flush()
-  expect(core.previewCommand()).toBe(original)
+  expect(core.previewSource()).toMatchObject({
+    profiles: { 7: { originalLaunchOptions: original } },
+  })
   expect(host.save).not.toHaveBeenCalled()
   expect(host.write).not.toHaveBeenCalled()
   expect(host.snapshot().status).toBe("unmanaged")
@@ -229,7 +242,9 @@ test("Windows migrates direct commands on managed edits, then changes only accou
   expect(localStorage.getItem(key)).toBe(legacy)
   expect(localStorage.getItem(key + ".migrated")).toBe("true")
   const reopened = await host.reload()
-  expect(reopened.previewCommand()).toBe(original + " -log")
+  expect(reopened.previewSource()).toMatchObject({
+    profiles: { 7: { originalLaunchOptions: original, state: { log: true } } },
+  })
   expect(host.snapshot()).toMatchObject({
     status: "managed",
     isExactManagedCommand: true,
@@ -239,9 +254,15 @@ test("Windows migrates direct commands on managed edits, then changes only accou
   reopened.settings.actions.setAppOverrideCommand("7", path)
   reopened.settings.actions.setAppOverrideCommandEnabled("7", true)
   await reopened.flush()
-  expect(reopened.previewCommand()).toBe(
-    original.replace("%command%", path) + " -log",
-  )
+  expect(reopened.previewSource()).toMatchObject({
+    profiles: {
+      7: {
+        overrideCommandEnabled: true,
+        overrideCommand: path,
+        state: { log: true },
+      },
+    },
+  })
   expect(host.write).toHaveBeenCalledOnce()
   expect(host.file().profiles[7].originalLaunchOptions).toBe(original)
 })
@@ -392,7 +413,7 @@ test("Windows shortcut browser simulation previews the same direct arguments as 
   core.settings.actions.setAppLaunchOptionState(id, "log", true)
   await core.flush()
   expect(save).not.toHaveBeenCalled()
-  expect(core.previewCommand()).toBe(expected)
+  expect(core.previewSource()).toBe(expected)
   await core.sync.applyManagedCommand(live)
   expect(save).toHaveBeenCalledExactlyOnceWith(
     shortcutApp,
@@ -478,7 +499,7 @@ test("Windows shortcut Apply strips the option placeholder and keeps executable 
   await core.sync.applyManagedCommand(host.snapshot())
   const direct = args + " -log"
   expect(host.snapshot().currentCommand).toBe(direct)
-  expect(core.previewCommand()).toBe(direct)
+  expect(core.previewSource()).toBe(direct)
   const reopened = await host.reload()
   expect(host.write).toHaveBeenCalledOnce()
   expect(reopened.settings.actions.getAppOriginalLaunchOptions(host.id)).toBe(
@@ -489,7 +510,7 @@ test("Windows shortcut Apply strips the option placeholder and keeps executable 
   reopened.settings.actions.setAppOverrideCommandEnabled(host.id, true)
   await reopened.flush()
   expect(host.write).toHaveBeenCalledOnce()
-  expect(reopened.previewCommand()).toBe(path + " " + args + " -log")
+  expect(reopened.previewSource()).toBe(path + " " + args + " -log")
   await reopened.sync.applyManagedCommand(host.snapshot())
   expect(host.snapshot().currentCommand).toBe(path + " " + args + " -log")
   await reopened.sync.revertToOriginal(host.snapshot())
@@ -503,7 +524,7 @@ test("Windows shortcut strips markers on automatic edits and restores exact Orig
   const core = await host.reload()
   await core.flush()
   const { id } = host
-  expect(core.previewCommand()).toBe('-name "資料 café"')
+  expect(core.previewSource()).toBe('-name "資料 café"')
   expect(host.write).not.toHaveBeenCalled()
   expect(host.save).not.toHaveBeenCalled()
   core.preferences.setState((draft) => {
@@ -511,11 +532,11 @@ test("Windows shortcut strips markers on automatic edits and restores exact Orig
   })
   await core.flush()
   expect(host.save.mock.calls[0][0].originals).toContain(raw)
-  expect(host.snapshot().currentCommand).toBe(core.previewCommand())
+  expect(host.snapshot().currentCommand).toBe(core.previewSource())
   core.settings.actions.setAppLaunchOptionState(id, "log", true)
   await core.flush()
   expect(host.snapshot().currentCommand).toBe('-name "資料 café" -log')
-  expect(core.previewCommand()).toBe(host.snapshot().currentCommand)
+  expect(core.previewSource()).toBe(host.snapshot().currentCommand)
   expect(host.file().profiles[id].originalLaunchOptions).toBe(raw)
   const reopened = await host.reload()
   expect(host.write).toHaveBeenCalledTimes(2)
@@ -528,7 +549,7 @@ test("Windows shortcut strips markers on automatic edits and restores exact Orig
   await reopened.flush()
   expect(host.snapshot().currentCommand).toBe(raw)
   expect(host.snapshot().status).toBe("unmanaged")
-  expect(reopened.previewCommand()).toBe('-name "資料 café" -log')
+  expect(reopened.previewSource()).toBe('-name "資料 café" -log')
   await reopened.sync.applyManagedCommand(host.snapshot())
   expect(host.snapshot().currentCommand).toBe('-name "資料 café" -log')
   expect(host.file().profiles[id].originalLaunchOptions).toBe(raw)
@@ -554,7 +575,7 @@ test("Windows shortcut upgrade recognizes the previous composition without recap
   const core = await host.reload()
   await core.flush()
   expect(host.write).not.toHaveBeenCalled()
-  expect(core.previewCommand()).toBe("-old -log")
+  expect(core.previewSource()).toBe("-old -log")
   await core.sync.applyManagedCommand(host.snapshot())
   expect(host.write.mock.calls[0][0].launchOptions).toBe("-old -log")
   expect(host.file().profiles[host.id].originalLaunchOptions).toBe("-old")
@@ -626,7 +647,7 @@ test("Windows shortcut settings survive a failed verified direct write", async (
   expect(host.snapshot().currentCommand).toBe(path + " -old")
 })
 
-test("Windows preview keeps backslashes, quoted arguments and case-insensitive variable merges", async () => {
+test("Windows legacy detection keeps backslashes, quoted arguments and case-insensitive variable merges", async () => {
   const host = native(
     'Mode=base "%command%" -path "C:\\Game Data\\\\" -label "A \\"B\\""',
     {
@@ -638,9 +659,13 @@ test("Windows preview keeps backslashes, quoted arguments and case-insensitive v
   const core = await host.reload()
   core.settings.actions.setAppLaunchOptionState("7", "log", true)
   await core.flush()
-  expect(core.previewCommand()).toBe(
-    'MODE=base;test %command% -path "C:\\Game Data\\\\" -label "A \\"B\\"" -log',
-  )
+  expect(
+    matchesWindowsDirectCommand(
+      core.settings.store.state,
+      "7",
+      'MODE=base;test %command% -path "C:\\Game Data\\\\" -label "A \\"B\\"" -log',
+    ),
+  ).toBe(true)
   expect(host.snapshot().currentCommand).toBe(windowsCommand)
 })
 
@@ -665,7 +690,10 @@ test("catalog migration and Apply never capture a previous composition as empty 
   })
   expect(host.write).not.toHaveBeenCalled()
   const core = await host.reload()
-  expect(core.previewCommand()).toBe("-new")
+  expect(core.previewSource()).toMatchObject({
+    launchOptions: [{ on: "-new" }],
+    profiles: { 7: { originalLaunchOptions: "", state: { log: true } } },
+  })
   await core.sync.applyManagedCommand(host.snapshot())
   expect(host.file().profiles[7].originalLaunchOptions).toBe("")
   expect(host.write.mock.calls[0][0].launchOptions).toBe(windowsCommand)
@@ -698,7 +726,9 @@ test("disabled Windows management permits one-time Apply, Revert and re-Apply", 
   )
   expect(host.save.mock.lastCall![0].managed).toBe(true)
   expect(host.snapshot().currentCommand).toBe(windowsCommand)
-  expect(core.previewCommand()).toBe(original + " -log")
+  expect(core.previewSource()).toMatchObject({
+    profiles: { 7: { originalLaunchOptions: original, state: { log: true } } },
+  })
   expect(host.file().profiles[7].disableAutoManageLaunchOptions).toBe(true)
   await core.sync.revertToOriginal(host.snapshot())
   await core.flush()

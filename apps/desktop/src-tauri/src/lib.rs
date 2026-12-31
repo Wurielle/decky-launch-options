@@ -16,6 +16,8 @@ const DESKTOP_ID: &str = if cfg!(dev) {
 mod linux_ipc;
 mod offline;
 mod platform;
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+mod preview;
 #[cfg(target_os = "linux")]
 mod runner;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -81,6 +83,16 @@ async fn get_live_launch_options(
     shortcut_id: Option<String>,
 ) -> Result<String, String> {
     with_steam(move |steam| steam.target_options(app_id, active_user, shortcut_id.as_deref())).await
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[tauri::command]
+async fn preview_command(
+    preview: tauri::State<'_, preview::Preview>,
+    app_id: u32,
+    settings: preview::Draft,
+) -> Result<String, String> {
+    preview.render(std::env::home_dir(), app_id, settings).await
 }
 
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
@@ -199,6 +211,8 @@ pub fn run() {
     if desktop::updates::supported(context.config()) {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    let builder = builder.manage(preview::Preview::default());
     builder
         .setup(move |app| {
             #[cfg(target_os = "linux")]
@@ -236,6 +250,8 @@ pub fn run() {
             open_app_folder,
             get_live_launch_options,
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            preview_command,
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             read_runner,
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             save_runner_catalog,
@@ -245,6 +261,12 @@ pub fn run() {
             runner_history,
             save_launch_options
         ])
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            if matches!(event, tauri::RunEvent::Exit) {
+                tauri::async_runtime::block_on(app.state::<preview::Preview>().stop());
+            }
+        });
 }

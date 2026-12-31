@@ -129,7 +129,10 @@ test("Linux saves the shared profile before applying only the exact runner, with
   const { core, save, apply, edit, file, runner, snapshot } =
     await setup("-old")
   await core.flush()
-  expect(core.previewCommand()).toBe("LOG=1 %command% -old")
+  expect(core.previewSource()).toMatchObject({
+    profiles: { "7": { originalLaunchOptions: "-old" } },
+    launchOptions: catalog.launchOptions,
+  })
   expect(snapshot().currentCommand).toBe("-old")
   expect(save).not.toHaveBeenCalled()
   expect(apply).not.toHaveBeenCalled()
@@ -155,7 +158,9 @@ test("Linux saves the shared profile before applying only the exact runner, with
     launchOptions: command,
     expectedSettings: runner().settings,
   })
-  expect(core.previewCommand()).toBe("LOG=1 %command% -old -test")
+  expect(core.previewSource()).toMatchObject({
+    profiles: { "7": { originalLaunchOptions: "-old", state: { test: true } } },
+  })
   expect(file().profiles["7"]).toEqual({
     originalLaunchOptions: "-old",
     state: { test: true },
@@ -187,20 +192,21 @@ test("Linux saves the shared profile before applying only the exact runner, with
 
 test("only resets an exact managed Steam value after opting out and with no Original", async () => {
   const { core, snapshot, save, apply, runner } = await setup(command)
-  expect(core.previewCommand()).toBe("LOG=1 %command%")
+  expect(core.previewSource()).toBe(core.settings.store.state)
   await expect(core.sync.resetToEmpty(snapshot())).rejects.toThrow()
   core.settings.actions.setAppDisableAutoManageLaunchOptions("7", true)
   await core.flush()
   expect(save.mock.lastCall![0].managed).toBe(false)
   expect(runner().warning).toBe("Launcher unavailable")
   expect(apply).not.toHaveBeenCalled()
-  expect(core.previewCommand()).toBe("LOG=1 %command%")
+  expect(core.previewSource()).toBe(core.settings.store.state)
   await core.sync.resetToEmpty(snapshot())
   await core.flush()
   expect(apply).toHaveBeenCalledWith(
     expect.objectContaining({ launchOptions: "", expectedValue: command }),
   )
   expect(snapshot().status).toBe("unmanaged")
+  expect(core.previewSource()).toBe("")
 })
 
 test("reverts the saved Original without losing profile state or capturing the runner", async () => {
@@ -274,7 +280,9 @@ test("keeps last applied legacy command distinct from Original when moving deskt
   localStorage.setItem(key, legacy)
   localStorage.setItem(key + ".applied.7", "LOG=0 %command% -saved")
   const { core, edit, file, save } = await setup("LOG=0 %command% -saved", null)
-  expect(core.previewCommand()).toBe("LOG=1 %command% -saved")
+  expect(core.previewSource()).toMatchObject({
+    profiles: { "7": { originalLaunchOptions: "-saved" } },
+  })
   expect(save).not.toHaveBeenCalled()
   await edit()
   expect(file().profiles["7"].originalLaunchOptions).toBe("-saved")

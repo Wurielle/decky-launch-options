@@ -73,6 +73,23 @@ override `shared.py`. If setup reports a conflict, review and back up the
 affected file before moving it aside and retrying. Keep the profile's
 settings and backups in place.
 
+## Managed command preview
+
+The [desktop preview](../apps/desktop/src-tauri/src/preview.rs) and browser
+server each run bundled Python in a private temporary directory with
+embedded copies of `run.py` and `shared.py`. They pass the draft as JSON
+and never load the installed launcher or execute the displayed commands.
+The paths shown for `~/.dlor/run` point to the intended launch location
+under the Windows profile, even before installation. This example shows
+the OptiScaler install command for a profile with spaces.
+
+```text
+"C:\Users\Alex Smith\.dlo\python\python.exe" -IB "C:\Users\Alex Smith\.dlor\run.py" dlor-optiscaler install -- %command%
+```
+
+The preview omits the same Wine-only OptiScaler setup step as the launcher.
+Windows non-Steam shortcuts use a direct argument preview instead.
+
 ## Recipe commands
 
 Use `~/.dlor/run <recipe> <script> [commit] -- %command%` inside a managed

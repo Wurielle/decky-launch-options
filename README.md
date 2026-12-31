@@ -777,6 +777,17 @@ to off. To edit a dropdown, open its **⋮** menu and choose **Edit**. Under **D
 you can change the fallback, reorder values, or edit, duplicate or remove an individual value.
 Value changes save independently of the common fields.
 
+Expand **Current launch command** to see each part in **Pretty** or copy
+the whole preview in **Inline**. If automatic management is on or the app
+already uses the launcher, Python combines this app's draft options.
+Otherwise you see the current manual command. Windows non-Steam shortcuts
+always preview what **Apply** would write directly.
+
+`%command%` stands for Steam's command unless an override replaces it.
+Missing wrappers can appear here because the launcher checks for them
+only at launch. Previewing never runs the displayed commands or saves
+launch options.
+
 On **Linux**, the packaged desktop app and the Decky plugin each bundle the same
 [shared launchers](docs/shared-linux-runners.md). At startup, either app can install
 `~/.dlo/run`, its Python files and `~/.dlor/run` offline. You can install compatible
@@ -788,8 +799,9 @@ newer scripts and reports conflicts.
 On Linux, the native development app (`desktop:tauri-dev`) waits for a managed edit or
 one-time **Apply** to install missing launchers. Opening a page never changes Steam's
 launch options. The managed Steam field is `~/.dlo/run %command%`.
-**Current launch command** previews the combined options. The launcher reads the shared settings at
-game start, so later changes need no rewrite of the Steam field.
+The launcher reads the shared settings at game start, so later changes need
+no rewrite of the Steam field. The preview uses `/usr/bin/python3` on Linux
+and [bundled Python](docs/windows-python.md#managed-command-preview) on Windows x64.
 
 On **Windows x64**, the [native launcher](docs/decky-desktop-parity.md#windows-x64)
 uses the active Steam account and game ID at launch. Development builds
@@ -898,7 +910,9 @@ it private. The first run builds a separate Rust example. Orca is optional.
 The preview reads the real Steam library, account, launch options and cached artwork using
 the desktop backend. On Linux it also reads the shared catalog and the active account's
 profiles and backup history.
-Windows preview simulates direct commands and skips the native launcher and account files.
+Windows simulates direct writes and skips the installed launcher and account files.
+The browser server runs the desktop preview code in its own isolated Python
+process. Fixtures use a temporary home for displayed paths.
 **Edits stay in server memory** and survive page reloads. Refresh reads untouched records
 again. The preview cannot write to Steam or your runner, launch games or open folders.
 Browser preferences are tab-local. To use only sample data and temporary files, run

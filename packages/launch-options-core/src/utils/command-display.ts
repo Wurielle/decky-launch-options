@@ -92,7 +92,8 @@ function classify(words: string[], rows: CommandDisplayRow[]) {
       index < marker &&
       !/^[-+]/.test(words[index - 1]) &&
       /^[\w.-]+$/.test(text) &&
-      !/^(ba|z|da)?sh$/.test(executable)
+      !/^(ba|z|da)?sh$/.test(executable) &&
+      !/^python(?:\.exe)?"?$/i.test(executable)
     )
       return "text"
     return "argument"
@@ -103,11 +104,15 @@ function classify(words: string[], rows: CommandDisplayRow[]) {
 
 /**
  * Display hints for a composed Steam launch string, in source order.
+ * Hosts with different quoting rules can supply source tokens directly.
  * Each row retains the original token spelling. This is not a shell parser
  * and the rows must never be used to rebuild or execute a command.
  */
-export function parseCommandDisplay(command: string): CommandDisplayRow[] {
-  const { words, unfinished } = scan(command)
+export function parseCommandDisplay(
+  command: string | string[],
+): CommandDisplayRow[] {
+  const { words, unfinished } =
+    typeof command === "string" ? scan(command) : { words: command }
   const rows: CommandDisplayRow[] = []
   let start = 0
   words.forEach((text, index) => {

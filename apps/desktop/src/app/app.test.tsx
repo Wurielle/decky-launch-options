@@ -104,6 +104,7 @@ function start(snapshot: LibrarySnapshot | null = library, native = false) {
       ? vi.fn().mockResolvedValue(snapshot)
       : vi.fn().mockRejectedValue("Unavailable"),
     read_runner: vi.fn(),
+    preview_command: vi.fn().mockResolvedValue("-current"),
     read_store_json: vi.fn(),
     pick_file: vi.fn(),
     pick_log_file: vi.fn(),
@@ -370,6 +371,7 @@ test("counts inherited options on untouched cards and updates every app after a 
   await openEditor()
   openInlineCommand()
   expect(inlinePreview().value).toBe("-current")
+  expect(api.preview_command).not.toHaveBeenCalled()
   await selectGroup("Graphics")
   const picker = screen.getByLabelText<HTMLButtonElement>("Mode")
   await choose(picker, "None")
@@ -1193,10 +1195,21 @@ test("merge manager persists settings only and details use the changed delimiter
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   fireEvent.click(button("Edit launch options for Skylight"))
   await waitForOptions("-base")
+  api.preview_command.mockResolvedValue("TEST=one;two %command% -base")
   openInlineCommand()
   await waitFor(() =>
     expect(inlinePreview().value).toBe("TEST=one;two %command% -base"),
   )
+  expect(api.preview_command).toHaveBeenCalledExactlyOnceWith({
+    appId: 100,
+    settings: {
+      profiles: { "100": { state: {}, originalLaunchOptions: "-base" } },
+      launchOptions,
+      environmentVariableMerges: [
+        expect.objectContaining({ name: "TEST", delimiter: ";" }),
+      ],
+    },
+  })
   fireEvent.click(button(mergeNav))
   fireEvent.click(await screen.findByText("TEST"))
   await screen.findByDisplayValue(";")
@@ -1736,8 +1749,15 @@ test("keeps app, tab and search activity aligned with the contributing commands"
   expect(
     screen.getAllByRole("checkbox").map((el) => el.getAttribute("aria-label")),
   ).toEqual(["Window mode", "Blank mode"])
+  api.preview_command.mockResolvedValue(
+    "-current -windowed -shared -fast -auto",
+  )
   openInlineCommand()
-  expect(inlinePreview().value).toBe("-current -windowed -shared -fast -auto")
+  await waitFor(() =>
+    expect(inlinePreview().value).toBe(
+      "-current -windowed -shared -fast -auto",
+    ),
+  )
   await selectGroup("Graphics")
   expect(screen.getByLabelText("Preset mode").textContent).toBe("Fast")
   searchOptions("mode")
@@ -1901,7 +1921,7 @@ test("updates the editor while a previous Steam write is still being verified", 
     JSON.stringify({
       launchOptions: [
         launchOptionFactory({ name: "Alpha", on: "-alpha" }),
-        launchOptionFactory({ name: "Log", on: "-log" }),
+        launchOptionFactory({ id: "log", name: "Log", on: "-log" }),
       ],
     }),
   )
@@ -1917,13 +1937,19 @@ test("updates the editor while a previous Steam write is still being verified", 
     },
   )
   await openEditor()
+  api.preview_command.mockImplementation(async ({ settings }) =>
+    settings.profiles[100].state.log
+      ? "%command% -current -log"
+      : "%command% -current",
+  )
   openInlineCommand()
-  const preview = inlinePreview()
   const log = screen.getByLabelText<HTMLInputElement>("Log")
   log.focus()
   fireEvent.click(log)
   await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(1))
-  await waitFor(() => expect(preview.value).toBe("-current -log"))
+  await waitFor(() =>
+    expect(inlinePreview().value).toBe("%command% -current -log"),
+  )
   expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
   expect(log.checked).toBe(true)
   expect(log.closest("[data-checked]")).toBeTruthy()
@@ -1931,7 +1957,7 @@ test("updates the editor while a previous Steam write is still being verified", 
   expect(screen.getAllByRole("listitem")[0].contains(log)).toBe(true)
   expect(document.activeElement).toBe(log)
   fireEvent.click(log)
-  await waitFor(() => expect(preview.value).toBe("-current"))
+  await waitFor(() => expect(inlinePreview().value).toBe("%command% -current"))
   expect(log.checked).toBe(false)
   expect(log.closest("[data-checked]")).toBeNull()
   expect(groupButton("Local").textContent).toBe("Local1")
@@ -2358,6 +2384,123 @@ test("prevents Run after failed verification and rereads the Steam value", async
   await waitForOptions("-current")
 })
 
+test("Windows managed games show and copy the runner result without applying it or saving the profile", async () => {
+  const api = start({ ...library, usesRunner: true }, true)
+  const home = "C:\\Users\\Alex Smith"
+  const windowsCommand = '"' + home + '\\.dlo\\run.cmd" %command%'
+  const profile = {
+    state: { install: true },
+    originalLaunchOptions: "-old",
+    disableAutoManageLaunchOptions: true,
+  }
+  const option = launchOptionFactory({
+    id: "install",
+    name: "Install",
+    on: "SteamDeck=0 ~/.dlor/run dlor-optiscaler install -- %command%",
+  })
+  api.read_runner.mockResolvedValue({
+    activeUser: library.activeUser,
+    home,
+    windowsCommand,
+    ready: true,
+    settings: JSON.stringify({
+      profiles: { 100: profile, 201: { originalLaunchOptions: "-private" } },
+      launchOptions: [option],
+      environmentVariableMerges: [],
+      extra: "unrelated",
+    }),
+  })
+  api.get_live_launch_options.mockResolvedValue(windowsCommand)
+  const python = '"' + home + '\\.dlo\\python\\python.exe"'
+  const script = '"' + home + '\\.dlor\\run.py"'
+  const command =
+    "STEAMDECK=0 " +
+    python +
+    " -IB " +
+    script +
+    " dlor-optiscaler install -- %command% -old"
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  })
+  api.preview_command.mockResolvedValue(command)
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await waitForOptions("-old")
+  expect(api.preview_command).not.toHaveBeenCalled()
+  fireEvent.click(button("Current launch command"))
+  const pretty = await screen.findByRole("region", {
+    name: "Launch command preview",
+  })
+  expect(
+    Array.from(pretty.querySelectorAll("li"), (row) =>
+      Array.from(row.children, (node) => node.textContent),
+    ),
+  ).toEqual([
+    ["env", "STEAMDECK=0"],
+    ["command", python],
+    ["argument", "-IB"],
+    ["argument", script],
+    ["argument", "dlor-optiscaler"],
+    ["argument", "install"],
+    ["separator", "--"],
+    ["Default", "%command%"],
+    ["argument", "-old"],
+  ])
+  fireEvent.click(screen.getByRole("radio", { name: "Inline" }))
+  await waitFor(() => expect(inlinePreview().value).toBe(command))
+  fireEvent.click(button("Copy to clipboard"))
+  await screen.findByText("Copied to clipboard")
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(command)
+  expect(api.preview_command).toHaveBeenCalledExactlyOnceWith({
+    appId: 100,
+    settings: {
+      profiles: { 100: profile },
+      launchOptions: [option],
+      environmentVariableMerges: [],
+    },
+  })
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+})
+
+test("hiding the command discards late results and Retry reloads only the preview", async () => {
+  const api = start()
+  let release!: (value: string) => void
+  api.preview_command
+    .mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+    )
+    .mockRejectedValueOnce("unavailable")
+    .mockResolvedValueOnce("%command% -recovered")
+  await openEditor()
+  openInlineCommand()
+  await waitFor(() => expect(api.preview_command).toHaveBeenCalledOnce())
+  fireEvent.click(button("Current launch command"))
+  fireEvent.click(button("Current launch command"))
+  await screen.findByText("Failed to load launch command")
+  await act(async () => release("-stale"))
+  expect(screen.queryByLabelText("Launch command preview")).toBeNull()
+  expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
+  fireEvent.click(button("Retry"))
+  expect(screen.getByText("Loading...")).toBeTruthy()
+  await waitFor(() =>
+    expect(inlinePreview().value).toBe("%command% -recovered"),
+  )
+  expect(api.preview_command).toHaveBeenCalledTimes(3)
+  expect(api.get_live_launch_options).toHaveBeenCalledOnce()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(localStorage.getItem("dlo.desktop.steam.1234")).toBeNull()
+})
+
 test("previews inherited commands before editing without saving a profile or overwriting Steam", async () => {
   const key = "dlo.desktop.steam.1234"
   const saved = JSON.stringify({
@@ -2383,6 +2526,13 @@ test("previews inherited commands before editing without saving a profile or ove
   localStorage.setItem(key, saved)
   const api = start()
   api.get_live_launch_options.mockResolvedValueOnce("")
+  api.preview_command.mockImplementation(async ({ appId, settings }) =>
+    appId === 201
+      ? "HUD=1 %command% -low"
+      : settings.launchOptions[2].enableGlobally
+        ? "HUD=1 %command% -current -high"
+        : "HUD=1 %command% -current -low",
+  )
   fireEvent.click(
     await screen.findByRole("button", {
       name: "Edit launch options for Lighthouse",
@@ -2391,10 +2541,10 @@ test("previews inherited commands before editing without saving a profile or ove
   await waitForOptions("")
   openInlineCommand()
   const command = () => inlinePreview().value
-  expect(command()).toBe("HUD=1 %command% -low")
+  await waitFor(() => expect(command()).toBe("HUD=1 %command% -low"))
   fireEvent.click(button("Back to apps"))
   await openEditor()
-  expect(command()).toBe("HUD=1 %command% -current -low")
+  await waitFor(() => expect(command()).toBe("HUD=1 %command% -current -low"))
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
   await selectGroup("Advanced")
@@ -2444,9 +2594,13 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
   api.get_live_launch_options
     .mockResolvedValueOnce("-current -skip")
     .mockResolvedValueOnce("-live")
+  api.preview_command.mockResolvedValue("-current -skip")
   await openEditor()
   openInlineCommand()
-  expect(inlinePreview().value).toBe("-current -skip")
+  await waitFor(() => expect(inlinePreview().value).toBe("-current -skip"))
+  expect(api.preview_command.mock.lastCall![0].settings.profiles).toEqual({
+    100: { originalLaunchOptions: "-current", state: { hud: false } },
+  })
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
     await screen.findByRole("button", {
@@ -2455,6 +2609,7 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
   )
   await waitForOptions("-draft")
   expect(inlinePreview().value).toBe("-live")
+  expect(api.preview_command).toHaveBeenCalledOnce()
   expect(localStorage.getItem(key)).toBe(saved)
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
@@ -2566,7 +2721,7 @@ test("remembers the current command disclosure across apps and restarts", async 
   const disclosure = () => button("Current launch command")
   expect(disclosure().getAttribute("aria-expanded")).toBe("false")
   openInlineCommand()
-  expect(inlinePreview().value).toBe("-current")
+  await waitFor(() => expect(inlinePreview().value).toBe("-current"))
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
     await screen.findByRole("button", {
@@ -4069,10 +4224,21 @@ test("filters shortcuts, applies the literal runner once and reopens the saved e
   )
   await waitForOptions(shortcut.launchOptions)
   expect(screen.queryByText("Inactive")).toBeNull()
-  openInlineCommand()
-  expect(inlinePreview().value).toBe(
+  api.preview_command.mockResolvedValue(
     "'/opt/Game Beta/Orbit' " + shortcut.launchOptions,
   )
+  openInlineCommand()
+  await waitFor(() =>
+    expect(inlinePreview().value).toBe(
+      "'/opt/Game Beta/Orbit' " + shortcut.launchOptions,
+    ),
+  )
+  expect(
+    api.preview_command.mock.lastCall![0].settings.profiles[shortcut.appId],
+  ).toMatchObject({
+    overrideCommandEnabled: true,
+    overrideCommand: "'/opt/Game Beta/Orbit'",
+  })
   await selectGroup("Advanced")
   fireEvent.click(screen.getByText("Enable %command% override"))
   await waitFor(() =>
@@ -4128,6 +4294,7 @@ test("Windows shortcut blank composition stays empty in Pretty, Inline and Apply
   )
   expect(screen.queryByText("Apply DLO command")).toBeNull()
   expect(inlinePreview().value).toBe("")
+  expect(api.preview_command).not.toHaveBeenCalled()
 })
 
 test("keeps unavailable shortcuts read-only and the ordinary library usable", async () => {
