@@ -79,12 +79,8 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: node apps/desktop/release/artifacts.mjs unsigned
-      # On Linux a concurrent fork can inherit a fixture's writable helper
-      # descriptor until exec. Race tests still spawn their own threads.
       - name: Run native tests
-        run: >-
-          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-          ${{ runner.os == 'Linux' && '-- --test-threads=1' || '' }}
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Reject unsigned, corrupt or version-mismatched updates
         run: >-
           cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml

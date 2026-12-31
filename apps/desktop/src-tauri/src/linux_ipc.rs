@@ -194,16 +194,53 @@ impl Session {
         let path = dir.path().join("steam-ipc");
         fs::write(&path, HELPER)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        let mut child = self
-            .command(&path)
+        let mut command = self.command(&path);
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        let mut child = retry_busy_executable(|| command.spawn())?;
         let sent = child.stdin.take().unwrap().write_all(request.as_bytes());
         let output = child.wait_with_output()?;
         sent?;
         Ok(output)
+    }
+}
+
+// A concurrent fork can inherit the helper's write descriptor until exec.
+// Retry only a refused exec, never a request sent to a running helper.
+fn retry_busy_executable<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for ms in [1, 4, 16, 64] {
+        match spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            result => return result,
+        }
+    }
+    spawn()
+}
+
+#[test]
+fn busy_executable_retries_stop_at_success_other_errors_or_the_limit() {
+    let busy = || std::io::Error::from_raw_os_error(libc::ETXTBSY);
+    let mut attempts = 0;
+    let result = retry_busy_executable(|| {
+        attempts += 1;
+        if attempts == 1 { Err(busy()) } else { Ok(()) }
+    });
+    result.unwrap();
+    assert_eq!(attempts, 2);
+
+    for (code, expected) in [(libc::EACCES, 1), (libc::ETXTBSY, 5)] {
+        let mut attempts = 0;
+        let error = retry_busy_executable::<()>(|| {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(code))
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(code));
+        assert_eq!(attempts, expected);
     }
 }
 
