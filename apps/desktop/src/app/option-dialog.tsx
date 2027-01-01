@@ -566,7 +566,8 @@ function OptionForm({
             }
             action="Confirm"
           >
-            {prompt.type === "deleteValue"
+            {prompt.type === "deleteValue" ||
+            (prompt.valueId && !prompt.deleteGroup)
               ? `Do you want to remove the "${prompt.name}" dropdown value?`
               : prompt.deleteGroup
                 ? `Do you want to remove ${prompt.ids.length} launch option${prompt.ids.length === 1 ? "" : "s"}?`
