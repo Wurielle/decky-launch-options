@@ -1,12 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import {
-  recipeImportMachine,
-  connect,
-} from "../src/machines/recipe-import.ts"
+import { recipeImportMachine, connect } from "../src/machines/recipe-import.ts"
 import { launchOptionFactory, profileFactory } from "../src/shared.ts"
 import { createLaunchOptionActions } from "../src/settings/launch-option-actions.ts"
+import { resolveLaunchOptions } from "../src/utils/launch-options.ts"
+import { normalizeSettings } from "../src/utils/settings.ts"
 import { profileKey, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
@@ -192,4 +191,16 @@ test("a partial import cannot replay a reviewed global against a restored omitte
   assert.equal(api().hasGlobalOptions, false)
   assert.deepEqual(globalIds(platform.data.launchOptions), ["a"])
   assert.equal(platform.data.launchOptions.length, 1)
+})
+
+test("invalid commands are rejected on batch save and ignored in existing settings", () => {
+  const bad = { id: "bad", on: 123, off: {}, enableGlobally: true }
+  const draft = normalizeSettings()
+  const actions = createLaunchOptionActions((recipe) => recipe(draft))
+  assert.throws(() => actions.batchCreateLaunchOptions([bad]), /command/i)
+  assert.deepEqual(draft.launchOptions, [])
+  assert.deepEqual(resolveLaunchOptions([bad]).activeOptions, [])
+  const [stored] = normalizeSettings({ launchOptions: [bad] }).launchOptions
+  assert.equal(stored.on, "")
+  assert.equal(stored.off, "")
 })
