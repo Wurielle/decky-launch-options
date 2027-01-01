@@ -929,9 +929,12 @@ def windows_spawn(argv, env):
     return subprocess.Popen(argv, env=env)
 
 
-def launch_windows(args, executable_args, applied_env_vars, pre_commands):
-    original_env = os.environ.copy()
-    env = {**original_env, **applied_env_vars}
+def launch_windows(args, executable_args, applied_env_vars, pre_commands, *, original_env=None):
+    # After setup, os.environ belongs to the composed launch. Keep Steam's
+    # original environment separate in case the executable fails to start.
+    if original_env is None:
+        original_env = os.environ.copy()
+    env = {**os.environ, **applied_env_vars}
     try:
         if pre_commands:
             # Resume inside the shell's environment and working directory so
@@ -939,7 +942,7 @@ def launch_windows(args, executable_args, applied_env_vars, pre_commands):
             # parser. Neither the game's argv nor the wrappers are shell text.
             env['_DLO_PYTHON'] = sys.executable
             env['_DLO_ENGINE'] = os.path.abspath(__file__)
-            env['_DLO_NEXT'] = json.dumps([args, executable_args], ensure_ascii=False)
+            env['_DLO_NEXT'] = json.dumps([args, executable_args, original_env], ensure_ascii=False)
             resume = '"%_DLO_PYTHON%" -IB "%_DLO_ENGINE%" --after-setup'
             child = windows_shell(' && '.join([*pre_commands, resume]), env)
         else:
@@ -1016,10 +1019,10 @@ def main():
     if WINDOWS and args == ['--after-setup']:
         if '_DLO_NEXT' not in os.environ:
             return 1
-        original, command = json.loads(os.environ.pop('_DLO_NEXT'))
+        original, command, original_env = json.loads(os.environ.pop('_DLO_NEXT'))
         os.environ.pop('_DLO_PYTHON', None)
         os.environ.pop('_DLO_ENGINE', None)
-        return launch_windows(original, command, {}, [])
+        return launch_windows(original, command, {}, [], original_env=original_env)
 
     appid = None
     skipped_prefixes = []

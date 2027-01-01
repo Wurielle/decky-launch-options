@@ -51,9 +51,10 @@ class WindowsRunner(unittest.TestCase):
     def launch(self, flags=None, env=None):
         self.account.write_text(json.dumps(self.settings), encoding='utf-8')
         self.trace.unlink(missing_ok=True)
+        original = os.getenv('DLO_TEST')
         self.assertEqual(run.main(), 37)
         self.assertEqual(json.loads(self.trace.read_text()), [self.flags if flags is None else flags, env])
-        self.assertNotIn('DLO_TEST', os.environ)
+        self.assertEqual(os.getenv('DLO_TEST'), original)
 
     def test_account_options_and_log(self):
         import winreg
@@ -205,6 +206,18 @@ class WindowsRunner(unittest.TestCase):
         self.launch()
         self.profile['overrideCommand'] = f'"{self.home}\\missing wrapper.cmd"'
         self.launch()
+
+    def test_failed_override_after_setup_restores_original_environment(self):
+        self.profile.update(
+            originalLaunchOptions='set "DLO_TEST=%DLO_TEST%-setup" && DLO_TEST=composed %command% -new',
+            overrideCommandEnabled=True,
+            overrideCommand=subprocess.list2cmdline([*self.args[:3], 'replacement']),
+        )
+        self.launch(['replacement', '-new'], 'composed-setup')
+        self.profile['overrideCommand'] = f'"{self.home}\\missing game.exe"'
+        self.launch()
+        os.environ['DLO_TEST'] = 'original'
+        self.launch(env='original')
 
     def test_bad_settings_or_unwritable_log_still_launch(self):
         self.settings['profiles'] = []
