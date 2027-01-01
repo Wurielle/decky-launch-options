@@ -1735,6 +1735,13 @@ test("places Active above Local but opens each app on Local by default", async (
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
+function expectNoGameWrites(api: ReturnType<typeof start>) {
+  expect(localStorage.getItem("dlo.desktop.steam.1234")).toBeNull()
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}
+
 test("Home tab saves immediately and only changes future app visits", async () => {
   const key = "dlo.desktop.preferences"
   const previous = JSON.stringify({
@@ -1766,6 +1773,17 @@ test("Home tab saves immediately and only changes future app visits", async () =
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
   fireEvent.click(button("Back to apps"))
+  await openEditor()
+  expect(groupButton("Active").getAttribute("aria-pressed")).toBe("true")
+  expect(localStorage.getItem(key)).toBe(saved)
+  expectNoGameWrites(api)
+})
+
+test("the saved Home tab survives manual tab changes and reopening the app", async () => {
+  const key = "dlo.desktop.preferences"
+  const saved = JSON.stringify({ defaultTab: "active" })
+  localStorage.setItem(key, saved)
+  const api = start()
   await screen.findByRole("heading", { name: "All apps" })
   fireEvent.click(button("Settings"))
   expect(
@@ -1782,10 +1800,7 @@ test("Home tab saves immediately and only changes future app visits", async () =
   await openEditor()
   expect(groupButton("Active").getAttribute("aria-pressed")).toBe("true")
   expect(localStorage.getItem(key)).toBe(saved)
-  expect(localStorage.getItem("dlo.desktop.steam.1234")).toBeNull()
-  expect(api.save_runner_catalog).not.toHaveBeenCalled()
-  expect(api.save_runner_settings).not.toHaveBeenCalled()
-  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expectNoGameWrites(api)
 })
 
 test("keeps Active live across sources, dropdown changes, search and clearing Original", async () => {
