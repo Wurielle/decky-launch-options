@@ -289,7 +289,7 @@ test("a failed backup preserves the last verified Original on disk and the repla
   expect(events.updated).not.toHaveBeenCalled()
 })
 
-test("Linux saves the shared profile before applying only the exact runner, without writing on view", async () => {
+test("opening a Linux core for inspection is read-only and an edit saves the shared profile before applying the exact runner", async () => {
   const { core, save, apply, edit, file, runner, snapshot } =
     await setup("-old")
   await core.flush()

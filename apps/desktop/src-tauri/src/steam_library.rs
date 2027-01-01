@@ -506,6 +506,12 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             Ok((u64::from(app) << 32) | 0x02000000)
         } else {
             self.validate_app(app)?;
+            // Managed Run may have waited for Apply. Recheck the account
+            // before handing off to Steam, without a read-only fallback.
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            if let Some(user) = user {
+                self.validate_runner_user(user, true)?;
+            }
             Ok(app.into())
         }
     }

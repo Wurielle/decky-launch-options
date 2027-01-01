@@ -75,9 +75,10 @@ or `The environment variable merge` in its place.
   off for the scope or this app, keep
   `{scope label} is off and the DLO command is not present in the app's launch options.`
   using the host's switch label. Hide the warning for managed, ambiguous,
-  loading and read-only fields. A confirmed Apply removes it. Opening desktop
-  details only reads the field. If a writable Windows game's required live
-  read fails, show the existing read error and **Reload**.
+  loading and read-only fields. A confirmed Apply removes it. If a writable
+  Windows game's required live read fails, show
+  `Could not reload launch options. {reason}` and **Reload**. Never offer
+  Apply based on a cached value.
 - On a live Decky upgrade from 1.18 or 1.19, wait for the old unload before
   startup recovery or Apply. Reject a failed or stalled handoff after 15 seconds
   and release subsequent requests. The old window-local record contains only
@@ -300,11 +301,42 @@ Desktop browser previews keep store data in the current tab across reloads.
   disabled. Keep the same account settings, backups and recovery as for
   [Windows games](#windows-x64).
 - **Integration and timing.** Decky may automatically apply on a Steam app
-  page or context menu. Desktop applies on eligible edits or explicit
-  **Apply**. Opening a desktop page must never write launch options.
+  page or context menu. Desktop uses the [actions below](#desktop-automatic-apply).
   Keep developer tools in the Decky panel and desktop Settings. The
   **README.md** action and **Debug launch options** sample import remain
   Decky-only by decision.
+
+### Desktop automatic Apply
+
+Check for a missing launcher when the user opens an app's details, chooses
+**Reload** in details, presses **Run** in the grid, list or details, or
+changes the app's launch options. Apply only to a verified, writable,
+unmanaged target. Require automatic management for the current account
+and scope and respect per-app opt-outs. No prior profile is required.
+This covers Steam games on Linux and Windows x64 and opted-in Linux
+shortcuts. Windows shortcuts keep direct arguments. Opening or running
+one never installs the DLO launcher.
+
+Use the same safeguards as **Advanced → Apply**. Verify the current Steam
+field, preserve Original and save required backups before writing. Recheck
+the account, target, settings and prior field so stale work cannot replace
+newer edits. Leave managed commands, including supported wrappers, and
+ambiguous commands alone. Wait for automatic work to settle before showing
+**Inactive**. A successful automatic Apply needs no toast.
+
+**Run** waits for pending edits and any required Apply before handing off to
+Steam. A failed save or required Apply stops that launch. Skipping automatic
+Apply alone does not block an otherwise valid launch. If automatic Apply
+fails in details, report
+`Failed to apply DLO command. {reason}` and offer **Apply DLO command**
+under **Inactive** if the field is still verified and unmanaged. A failed
+Apply from the grid or list reports
+`Could not run {name}. Failed to apply DLO command. {reason}`.
+
+Installation, desktop startup, window focus, library scans and refreshes,
+search, previews and opening Settings, the catalog or other pages never
+trigger a Steam write. Launching a game outside the desktop app does not
+trigger desktop automatic Apply.
 
 ### Accepted wording
 
@@ -380,8 +412,11 @@ through Steam's command. Keep logs and recipe caches outside account folders.
 Upgrade all writers and the shared launcher together before adopting
 version 2. Older clients expect profiles in the catalog or still write
 the previous account files. Startup, launcher setup, library reads and
-history lists do not migrate legacy settings. A first edit can upgrade a
-recognized installed launcher even when editing only the catalog.
+history lists do not migrate legacy settings. Preparing a missing launcher
+for [desktop automatic Apply](#desktop-automatic-apply) is a managed write.
+Its verified profile or backup save can trigger migration before the Steam
+field changes. A first edit can upgrade a recognized installed launcher
+even when editing only the catalog.
 
 - **Linux.** The first verified settings or catalog save, backup save or
   backup deletion claims the old profiles and entire history for one
@@ -417,12 +452,14 @@ cannot restore moved history, host preferences or Steam launch fields.
 ### Windows x64
 
 The native desktop app installs the [bundled runtime](windows-python.md)
-at packaged startup and checks it on a managed game edit or **Apply**.
-Development startup skips installation. Neither installation nor reading
-a page converts existing direct commands. Preserve the saved Original
-when converting a previously composed command. Never capture the launcher
-as Original or wrap it again. Keep one-time **Apply** independent of the
-automatic management preference.
+at packaged startup. Development startup skips installation. Runtime setup
+and ordinary reads leave Steam fields alone. Check the runtime on managed
+game edits, [automatic Apply](#desktop-automatic-apply) and explicit **Apply**.
+An eligible game can switch to the launcher on the first details visit
+or **Run**, even with an empty field and no profile. Preserve the saved
+Original when converting a previously composed command. Never capture the
+launcher as Original or wrap it again. Keep one-time **Apply** independent
+of the automatic management preference.
 
 Use the [native launcher](../apps/desktop/src-tauri/src/runner_windows.rs)
 as the source of the Steam field. It quotes the system `cmd.exe` and the

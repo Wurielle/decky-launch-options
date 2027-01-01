@@ -34,7 +34,7 @@ import {
   pickFile,
 } from "./desktop-platform"
 import { matchesWindowsDirectCommand, steamCommand } from "./options"
-import { saveOptions, type InstalledGame } from "./steam"
+import { readOptions, saveOptions, type InstalledGame } from "./steam"
 
 export const autoManageLabel = "Auto-manage launch options"
 export const shortcutManageLabel = "Auto-manage Non-Steam App Launch Options"
@@ -64,6 +64,12 @@ const preferences = (account?: number) =>
   )
 export const libraryPreferences = (account?: number) =>
   createPreferencesStore({ preferences: preferences(account) }, scopes)
+
+export function launcherEnabled(account: number, shortcutId?: string) {
+  return libraryPreferences(account).state.autoManageByScope[
+    scopeFor(shortcutId)
+  ]
+}
 const appliedCommandKey = (account: number, id: string) =>
   settingsKey(account) + ".applied." + id
 function stored(account: number): Settings {
@@ -334,10 +340,11 @@ export async function openCore(
       listener(snapshot())
       return () => listeners.delete(listener)
     },
-    async writeAppCommand(app, value, applied = false) {
+    async writeAppCommand(app, value, applied = false, verify?: () => void) {
       if (!writable || app !== id)
         throw new Error("Launch options are read-only.")
       await serialize(async () => {
+        verify?.()
         if (
           windows &&
           shared &&
@@ -619,13 +626,17 @@ export async function openCore(
   // Desktop already captured Original when opening this profile. Preserve any
   // edits to it. Installing the runner and writing a direct command both
   // require a durable profile before the native compare-and-set.
-  function applyManagedCommand(reviewed: StoreAppSnapshot) {
+  function applyManagedCommand(
+    reviewed: StoreAppSnapshot,
+    eligible?: () => boolean,
+  ) {
     return core.sync.runForProfile(id, async () => {
       await core.settings.flush()
       if (rejectedOriginal) throw rejectedOriginal.error
       const live = snapshot()
       if (
         disposed ||
+        (eligible && !eligible()) ||
         !writable ||
         !reviewed.isAuthoritative ||
         reviewed.appId !== id ||
@@ -640,10 +651,12 @@ export async function openCore(
         throw new Error("Launch options changed or could not be verified")
       const original = current
       let version = revision
+      let saved = core.settings.flush()
       if (original.trim()) await core.settings.saveBackup(id, original)
       function verifyApply() {
         if (
           disposed ||
+          (eligible && (!eligible() || saved !== core.settings.flush())) ||
           version !== revision ||
           current !== original ||
           core.settings.isWritePending()
@@ -662,6 +675,7 @@ export async function openCore(
         })
         // Only the Original update above may advance the scheduled revision.
         version += 1
+        saved = core.settings.flush()
         verifyApply()
       }
       if (shared)
@@ -672,7 +686,7 @@ export async function openCore(
       else localStorage.setItem(key, JSON.stringify(data))
       verifyApply()
       const value = launcher?.command ?? compose(data)
-      await store.writeAppCommand(id, value, true)
+      await store.writeAppCommand(id, value, true, verifyApply)
       failure = undefined
       events.synced()
       return {
@@ -684,9 +698,58 @@ export async function openCore(
       }
     })
   }
+  // Opening a core for inspection is read-only. Only a deliberate visit or
+  // Run requests this operation. Use the same backup and checked setter as
+  // explicit Apply, without turning a failed visit into a failed edit.
+  let preparing: Promise<boolean> | undefined
+  function ensureLauncher(isCurrent: () => boolean, refresh = false) {
+    if (preparing) return preparing
+    if (!launcher || !writable || !automatic(core.settings.store.state))
+      return Promise.resolve(false)
+    const eligible = () =>
+      !disposed &&
+      isCurrent() &&
+      automatic(core.settings.store.state) &&
+      launcherEnabled(account, shortcutId)
+    const finish = core.sync.beginAutomaticApply(id)
+    preparing = (async () => {
+      if (refresh) {
+        const before = current
+        const live = await readOptions(appId, account, true, shortcutId)
+        if (!eligible() || before !== current)
+          throw new Error("Launch options changed or could not be verified")
+        if (live !== current) {
+          // A removed launcher can be reinstalled without replacing Original.
+          // Never absorb a different custom field into an open editor.
+          if (live && launcher.status(live) !== "managed")
+            throw new Error(
+              "App launch options changed. Review them before applying.",
+            )
+          current = live
+          events.updated(live)
+          for (const listener of listeners) listener(snapshot())
+        }
+      }
+      if (!eligible())
+        throw new Error("Launch options changed or could not be verified")
+      const reviewed = snapshot()
+      if (reviewed.status === "unmanaged")
+        await applyManagedCommand(reviewed, eligible)
+      return true
+    })().finally(() => {
+      preparing = undefined
+      finish()
+    })
+    return preparing
+  }
   return {
     ...core,
     sync: { ...core.sync, applyManagedCommand },
+    automaticEnabled: () => automatic(core.settings.store.state),
+    ensureLauncher,
+    get preparing() {
+      return preparing
+    },
     appId: id,
     windowsCommands: windows || !shared,
     windowsShortcut,

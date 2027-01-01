@@ -89,6 +89,8 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
     assert_eq!(snapshot.games[0].launch_options, "live");
     assert_eq!(steam.options(7, 42).unwrap(), "live");
     assert!(steam.options(7, 43).is_err());
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap(), 7);
+    assert!(steam.launch_id(7, Some(43), None).is_err());
     assert!(steam.save(7, 43, "new", "live").is_err());
     assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), STALE);
     for next in [
@@ -189,6 +191,29 @@ fn scans_both_library_formats_deduplicates_and_checks_ids() {
         assert_eq!(steam.options(8, 42).unwrap(), "keep");
         assert!(steam.options(9, 42).is_err());
     }
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn managed_game_launch_rechecks_the_account_without_a_read_only_fallback() {
+    let (_dir, mut steam) = fixture();
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap(), 7);
+    assert!(steam.launch_id(99, Some(42), None).is_err());
+    for user in [0, 43] {
+        assert_eq!(steam.launch_id(7, Some(user), None).unwrap_err(), CHANGED);
+    }
+
+    // The disk account still matches, but the client cannot be verified.
+    steam.inspect = || Ok(State::Running);
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap_err(), EXIT_STEAM);
+    steam.inspect = || Err("unknown".into());
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap_err(), "unknown");
+    assert_eq!(steam.launch_id(7, None, None).unwrap(), 7);
+
+    steam.inspect = || Ok(State::Closed);
+    fs::create_dir(steam.root.join("userdata/43")).unwrap();
+    assert!(steam.launch_id(7, Some(42), None).is_err());
+    assert_eq!(steam.launch_id(7, None, None).unwrap(), 7);
 }
 
 #[test]
@@ -755,6 +780,8 @@ fn shortcuts_roundtrip_preserves_every_other_byte_including_sibling_and_tags() {
         steam.launch_id(ID, Some(42), id).unwrap(),
         0xc000002a02000000
     );
+    assert!(steam.launch_id(ID, None, id).is_err());
+    assert!(steam.launch_id(ID, Some(43), id).is_err());
     assert_eq!(
         steam.target_folder(ID, Some(42), id).unwrap(),
         steam.root.canonicalize().unwrap()

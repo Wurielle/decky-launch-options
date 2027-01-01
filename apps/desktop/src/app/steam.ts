@@ -62,8 +62,15 @@ function target({ appId, shortcutId }: InstalledGame, activeUser: number) {
   return shortcutId ? { appId, activeUser, shortcutId } : { appId }
 }
 
-export const runApp = (app: InstalledGame, activeUser: number) =>
-  invoke<void>("run_app", target(app, activeUser))
+export const runApp = (
+  app: InstalledGame,
+  activeUser: number,
+  managed = false,
+) =>
+  invoke<void>("run_app", {
+    ...target(app, activeUser),
+    ...(managed && isTauri() && { activeUser }),
+  })
 
 export const openAppFolder = (app: InstalledGame, activeUser: number) =>
   invoke<void>("open_app_folder", target(app, activeUser))

@@ -1,9 +1,10 @@
 import { isTauri } from "@tauri-apps/api/core"
 import { TauriEvent } from "@tauri-apps/api/event"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { readRunner, type RunnerSnapshot } from "./runner"
+import { readRunner, runnerLibrary, type RunnerSnapshot } from "./runner"
 import { useEffect, useRef, useState } from "react"
 import {
+  launcherEnabled,
   openCatalog,
   openCore,
   type Catalog,
@@ -21,6 +22,14 @@ import type { Notification } from "launch-options-core/adapters"
 
 export type Manager = "launchOptions" | "environmentVariableMerges"
 export type Destination = number | Manager | "recipeStore" | "recipeStores"
+
+function applyError(error: unknown) {
+  return (
+    "Failed to apply DLO command. " +
+    (error instanceof Error ? error.message : String(error))
+  )
+}
+
 export function useLibrary() {
   const { toast, notify } = useToast()
   const [library, setLibrary] = useState<LibrarySnapshot>()
@@ -41,6 +50,10 @@ export function useLibrary() {
     currentSession && "appId" in currentSession ? currentSession : undefined
   const catalog = manager ? currentSession : undefined
   const active = useRef<DesktopCore | Catalog>()
+  const opening = useRef<Promise<void>>()
+  const launch = useRef(0)
+  const preparingRun = useRef<Promise<boolean>>()
+  const latestLibrary = useRef<LibrarySnapshot>()
   const request = useRef(0)
   const refreshList = useRef<() => void>()
   const account = useRef<number>()
@@ -71,6 +84,12 @@ export function useLibrary() {
   async function leave(reload = false) {
     const previous = active.current
     const id = ++request.current
+    // Cancel a list Run before its next write. If a checked setter already
+    // started, read the destination only after it has settled.
+    if (preparingRun.current) {
+      await preparingRun.current.catch(() => {})
+      if (id !== request.current) return false
+    }
     try {
       await previous?.flush()
     } catch (error) {
@@ -89,6 +108,13 @@ export function useLibrary() {
     setSession(undefined)
     setNotice(undefined)
     return true
+  }
+  function open(target: Destination, reload = false) {
+    const pending = read(target, library, reload)
+    opening.current = pending
+    void pending.finally(() => {
+      if (opening.current === pending) opening.current = undefined
+    })
   }
   async function read(
     target: Destination,
@@ -111,7 +137,13 @@ export function useLibrary() {
     setOperation("read")
     const { activeUser, canWrite } = snapshot
     const app = snapshot.games.find((app) => app.appId === target)
-    const writable = canWrite && !!activeUser && !app?.readOnlyReason
+    if (typeof target === "number" && !app) {
+      setSelectedId(undefined)
+      setOperation("idle")
+      return
+    }
+    const writable =
+      canWrite && !!activeUser && !app?.readOnlyReason && !libraryError
     const events = {
       updateRunner: (runner: RunnerSnapshot) =>
         setLibrary((prev) =>
@@ -157,6 +189,12 @@ export function useLibrary() {
         return
       }
       active.current = core
+      if ("ensureLauncher" in core) {
+        const valid = () => id === request.current && active.current === core
+        void core.ensureLauncher(valid).catch((error) => {
+          if (valid() && core.automaticEnabled()) setNotice(applyError(error))
+        })
+      }
       setSession({ id, core })
     } catch (error) {
       if (id === request.current)
@@ -198,10 +236,12 @@ export function useLibrary() {
         )
           lastRun.current = undefined
         account.current = next.activeUser
+        latestLibrary.current = next
         setLibrary(next)
         setLibraryError(undefined)
       } catch (error) {
         if (id !== request.current) return
+        latestLibrary.current = undefined
         setLibraryError(String(error))
       } finally {
         pending = undefined
@@ -254,6 +294,47 @@ export function useLibrary() {
       unlisten?.()
     }
   }, [selectedId])
+  // A list Run has no editor. Give just this target a short-lived session
+  // with the same fresh account snapshot, backups and conditional writes.
+  async function prepareListRun(
+    app: InstalledGame,
+    activeUser: number,
+    valid: () => boolean,
+  ) {
+    const { appId, shortcutId } = app
+    const runner = await readRunner(activeUser)
+    if (!valid()) return false
+    if (
+      (shortcutId && runner.windowsCommand) ||
+      runnerLibrary(runner, activeUser).settings.profiles[appId]
+        ?.disableAutoManageLaunchOptions
+    )
+      return false
+    const value = await readOptions(appId, activeUser, true, shortcutId)
+    if (!valid()) return false
+    const core = await openCore(
+      activeUser,
+      appId,
+      value,
+      true,
+      {
+        updated: (next) => update(activeUser, appId, next),
+        updateRunner: (runner) =>
+          setLibrary((prev) =>
+            prev?.activeUser === activeUser ? { ...prev, runner } : prev,
+          ),
+        synced: () => {},
+        notify,
+      },
+      runner,
+      shortcutId,
+    )
+    try {
+      return await core.ensureLauncher(valid)
+    } finally {
+      core.dispose()
+    }
+  }
   return {
     notify,
     toast,
@@ -272,14 +353,68 @@ export function useLibrary() {
     setShowRedists,
     refresh: () => refreshList.current?.(),
     run: async (app: InstalledGame) => {
-      if (!library) return
+      if (
+        !library ||
+        opening.current ||
+        preparingRun.current ||
+        libraryError ||
+        (game &&
+          (game.appId !== app.appId || !session || active.current !== session))
+      )
+        return
       const id = request.current
+      const attempt = ++launch.current
       const current = () =>
-        id === request.current && account.current === library.activeUser
+        id === request.current &&
+        account.current === library.activeUser &&
+        (!game || active.current === session)
+      let managed = false
+      let drainingEdits = false
       try {
-        if (game) await active.current?.flush()
+        if (game && session) {
+          const visit = session.preparing
+          if (visit) await visit
+          drainingEdits = true
+          await session.flush()
+          if (!current() || attempt !== launch.current) return
+          drainingEdits = false
+          managed = await session.ensureLauncher(current, true)
+          drainingEdits = true
+          await session.flush()
+        } else if (
+          library.usesRunner &&
+          library.canWrite &&
+          !app.readOnlyReason &&
+          !(app.shortcutId && library.runner?.windowsCommand) &&
+          launcherEnabled(library.activeUser, app.shortcutId)
+        ) {
+          const valid = () =>
+            current() &&
+            !!latestLibrary.current?.canWrite &&
+            latestLibrary.current.games.some(
+              (item) =>
+                item.appId === app.appId &&
+                item.shortcutId === app.shortcutId &&
+                !item.readOnlyReason,
+            )
+          preparingRun.current = prepareListRun(app, library.activeUser, valid)
+          try {
+            managed = await preparingRun.current
+          } finally {
+            preparingRun.current = undefined
+          }
+          if (!valid()) return
+        }
+      } catch (error) {
         if (!current()) return
-        await runApp(app, library.activeUser)
+        if (!game) throw applyError(error)
+        // A failed edit already reports the save error and keeps its draft.
+        if (!drainingEdits) setNotice(applyError(error))
+        return
+      }
+      try {
+        if (!current() || attempt !== launch.current) return
+        await runApp(app, library.activeUser, managed)
       } catch (error) {
         if (current()) throw error
         return
@@ -289,11 +424,10 @@ export function useLibrary() {
       refreshList.current?.()
     },
     reload: () => {
-      if (!locked && selectedId !== undefined && library)
-        void read(selectedId, library, true)
+      if (!locked && selectedId !== undefined && library) open(selectedId, true)
     },
     select: (target: Destination) => {
-      if (!locked && target !== selectedId) void read(target, library)
+      if (!locked && target !== selectedId) open(target)
     },
     back: async (after?: () => void) => {
       if (locked || !(await leave())) return
@@ -301,7 +435,16 @@ export function useLibrary() {
       setOperation("idle")
       after?.()
     },
-    flush: () => active.current?.flush(),
+    async flush() {
+      // Close and install must cover an entry still reading its profile as
+      // well as the verified writes it starts. Never launch after closing.
+      launch.current++
+      if (opening.current) await opening.current
+      if (preparingRun.current) await preparingRun.current
+      const core = active.current
+      if (core && "preparing" in core && core.preparing) await core.preparing
+      await core?.flush()
+    },
   }
 }
 export type LibraryState = ReturnType<typeof useLibrary>
