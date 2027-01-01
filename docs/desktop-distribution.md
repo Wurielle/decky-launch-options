@@ -20,9 +20,10 @@ the corresponding lines in PowerShell. Checksums detect corruption but cannot
 authenticate the publisher. These packages and [CI builds](#download-a-ci-build)
 are unsigned. Your OS may warn or block installation.
 
-Upgrade manually. Quit the app from the tray, then run the same Windows installer
-type, upgrade the deb or rpm with your package manager, or replace the AppImage
-at the same path and make it executable again. There are no in-app update checks.
+Upgrade manually. Choose **Quit** in the tray menu or close the window if
+the tray is unavailable. Then run the same Windows installer type, upgrade
+the deb or rpm with your package manager, or replace the AppImage at the
+same path and make it executable again. There are no in-app update checks.
 
 Keep the AppImage executable at a stable, user-writable path. It needs a compatible
 Linux runtime and FUSE for normal mounting. Linux also requires Bash, Python 3,
@@ -42,8 +43,14 @@ not restore the old settings layout.
 Use one installer type per machine and keep its location across upgrades. The
 AppImage can be replaced in place and login registration targets the image itself. The
 Windows installer keeps the product identity and executable location. All formats
-use `io.github.wurielle.launchoptions` for desktop preferences. An upgrade preserves
-a previous opt-out from starting at login.
+use `io.github.wurielle.launchoptions` for desktop preferences.
+
+On upgrade from a version with **Show tray icon**, **Start minimized**
+defaults on even if the old switch was off. Your **Close to tray** and
+**Start at login** choices stay the same. If the installer starts the app,
+choose **Open Launch Options** from the tray or launch the app again.
+Without a tray, use the taskbar or dock. Turn off **Settings → Start minimized**
+to open the window on future starts. The tray icon stays available either way.
 
 ## In-app updates for signed releases
 

@@ -17,37 +17,51 @@ fn preference_generations_order_snapshots_even_when_values_repeat() {
     };
     let first = desktop.preferences();
     let second = desktop.preferences();
+    desktop.settings.options.start_minimized = false;
     desktop.settings.options.close_to_tray = false;
     let saved = desktop.preferences();
-    assert_eq!(serde_json::to_value(first).unwrap()["generation"], 1);
+    let first = serde_json::to_value(first).unwrap();
+    assert_eq!(first["generation"], 1);
+    assert_eq!(first["startMinimized"], true);
+    assert!(first.get("showTrayIcon").is_none());
+    assert_eq!(first["trayAvailable"], false);
+    assert_eq!(first["trayError"], TRAY_ERROR);
     assert_eq!(second.generation, 2);
     assert_eq!(saved.generation, 3);
+    assert!(second.start_minimized && !saved.start_minimized);
+    assert_eq!(saved.tray_error, Some(TRAY_ERROR));
+    assert!(desktop.window == WindowState::Open);
     assert!(second.close_to_tray && !saved.close_to_tray);
 }
 
 #[test]
-fn only_login_with_a_usable_tray_skips_taskbar_startup() {
-    assert!(!start_in_tray(false, true));
-    assert!(!start_in_tray(false, false));
-    assert!(!start_in_tray(true, false));
-    assert!(start_in_tray(true, true));
+fn fresh_launch_uses_the_start_preference_and_tray_availability() {
+    assert_eq!(initial_window(true, true), InitialWindow::Hidden);
+    assert_eq!(initial_window(true, false), InitialWindow::Minimized);
+    assert_eq!(initial_window(false, true), InitialWindow::Normal);
+    assert_eq!(initial_window(false, false), InitialWindow::Normal);
+}
+
+#[test]
+fn losing_the_tray_only_reveals_a_hidden_window() {
+    assert!(stranded(WindowState::Hidden, false));
+    assert!(!stranded(WindowState::Hidden, true));
+    assert!(!stranded(WindowState::Open, false));
+    assert!(!stranded(WindowState::Quitting, false));
 }
 
 #[test]
 fn closing_requires_a_live_icon_and_quit_always_exits() {
-    for show_tray_icon in [false, true] {
+    for start_minimized in [false, true] {
         for close_to_tray in [false, true] {
             let options = Options {
-                show_tray_icon,
+                start_minimized,
                 close_to_tray,
                 ..Options::default()
             };
             assert!(!should_hide(options, true, true));
             assert!(!should_hide(options, false, false));
-            assert_eq!(
-                should_hide(options, true, false),
-                show_tray_icon && close_to_tray
-            );
+            assert_eq!(should_hide(options, true, false), close_to_tray);
         }
     }
 }
@@ -58,10 +72,10 @@ fn tray_preferences_survive_restart_and_refuse_external_changes() {
     let path = dir.path().join("desktop-preferences.json");
     let load = || Settings::read(Some(path.clone()));
     let mut current = load().unwrap();
-    assert!(current.options.show_tray_icon && current.options.close_to_tray);
+    assert!(current.options.start_minimized && current.options.close_to_tray);
     assert!(!path.exists());
     let off = Options {
-        show_tray_icon: false,
+        start_minimized: false,
         close_to_tray: true,
         ..Options::default()
     };
@@ -71,12 +85,43 @@ fn tray_preferences_survive_restart_and_refuse_external_changes() {
     reopened.set(Options::default()).unwrap();
     assert_eq!(current.set(off).unwrap_err(), SAVE);
     assert_eq!(load().unwrap().options, Options::default());
-    fs::write(&path, "{").unwrap();
-    assert!(matches!(load(), Err(LOAD)));
-    assert!(reopened.set(off).is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    for corrupt in ["{", r#"{"startMinimized":"yes","closeToTray":true}"#] {
+        fs::write(&path, corrupt).unwrap();
+        assert!(matches!(load(), Err(LOAD)));
+        assert!(reopened.set(off).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+    }
     fs::write(&path, serde_json::to_string(&off).unwrap()).unwrap();
     assert_eq!(load().unwrap().options, off);
+}
+
+#[test]
+fn legacy_icon_opt_out_does_not_opt_out_of_hidden_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("desktop-preferences.json");
+    let old = r#"{"showTrayIcon":false,"closeToTray":false,"automaticUpdates":false}"#;
+    fs::write(&path, old).unwrap();
+    let mut settings = Settings::read(Some(path.clone())).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    assert!(settings.options.start_minimized);
+    assert!(!settings.options.close_to_tray);
+    assert!(!settings.options.automatic_updates);
+    let key: Key = serde_json::from_str(r#""startMinimized""#).unwrap();
+    assert!(matches!(key, Key::StartMinimized));
+    settings
+        .set(Options {
+            start_minimized: false,
+            ..settings.options
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+        serde_json::json!({"startMinimized":false,"closeToTray":false,"automaticUpdates":false})
+    );
+    assert_eq!(
+        Settings::read(Some(path)).unwrap().options,
+        settings.options
+    );
 }
 
 #[test]

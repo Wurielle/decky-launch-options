@@ -55,7 +55,7 @@ const library: LibrarySnapshot = {
 }
 
 const installed = {
-  showTrayIcon: true,
+  startMinimized: true,
   closeToTray: true,
   startAtLogin: true,
   trayAvailable: true,
@@ -93,12 +93,7 @@ function start(snapshot: LibrarySnapshot | null = library, native = false) {
     set_desktop_preference: vi
       .fn()
       .mockImplementation(async ({ key, value }) => {
-        preferences = {
-          ...preferences,
-          [key]: value,
-          trayAvailable:
-            key === "showTrayIcon" ? value : preferences.trayAvailable,
-        }
+        preferences = { ...preferences, [key]: value }
         return preferences
       }),
     get_library: snapshot
@@ -626,7 +621,9 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   const sort = settings.getByRole("combobox", { name: "Sort launch options" })
   const redists = settings.getByLabelText("Show redistributables")
   const theme = settings.getByRole("combobox", { name: "Theme" })
-  const tray = await settings.findByLabelText("Show tray icon")
+  const minimized = await settings.findByLabelText("Start minimized")
+  expect(settings.queryByText("Show tray icon")).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
   const close = settings.getByLabelText("Close to tray")
   const login = settings.getByLabelText("Start at login")
   const developer = settings.getByRole("button", { name: "Developer options" })
@@ -640,7 +637,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
-  ).toEqual([redists, theme, tray, close, login, developer])
+  ).toEqual([redists, theme, minimized, close, login, developer])
   expect(settings.getAllByText(/steam/i)).toHaveLength(1)
   expect(
     settings.getByLabelText<HTMLInputElement>(
@@ -665,35 +662,35 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(screen.getByText("Runtime")).toBeTruthy()
 })
 
-test("desktop switches autosave independently of the library and preserve close preference while hidden", async () => {
+test("startup and close preferences save independently without a library or changing the current window", async () => {
   const api = start(null, true)
   await screen.findByText("Try again")
   expect(api.get_desktop_preferences).not.toHaveBeenCalled()
   fireEvent.click(button("Settings"))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
   const login = screen.getByLabelText<HTMLInputElement>("Start at login")
   expect(screen.queryByText(/simulated in this preview/)).toBeNull()
   expect(screen.queryByText("Check for updates automatically")).toBeNull()
-  expect([tray.checked, close.checked, login.checked]).toEqual([
+  expect([minimized.checked, close.checked, login.checked]).toEqual([
     true,
     true,
     true,
   ])
   expect(api.set_desktop_preference).not.toHaveBeenCalled()
-  fireEvent.click(tray)
-  await waitFor(() => expect(close.disabled).toBe(true))
-  expect(tray.checked).toBe(false)
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(close.disabled).toBe(false)
   expect(close.checked).toBe(true)
-  fireEvent.click(tray)
-  await waitFor(() => expect(close.disabled).toBe(false))
+  expect(login.checked).toBe(true)
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
   fireEvent.click(close)
   await waitFor(() => expect(close.checked).toBe(false))
   fireEvent.click(login)
   await waitFor(() => expect(login.checked).toBe(false))
   expect(api.set_desktop_preference.mock.calls.map(([args]) => args)).toEqual([
-    { key: "showTrayIcon", value: false },
-    { key: "showTrayIcon", value: true },
+    { key: "startMinimized", value: false },
     { key: "closeToTray", value: false },
     { key: "startAtLogin", value: false },
   ])
@@ -701,13 +698,20 @@ test("desktop switches autosave independently of the library and preserve close 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   fireEvent.click(button("Settings"))
   expect(
+    (await screen.findByLabelText<HTMLInputElement>("Start minimized")).checked,
+  ).toBe(false)
+  expect(screen.getByLabelText<HTMLInputElement>("Close to tray").checked).toBe(
+    false,
+  )
+  expect(
     (await screen.findByLabelText<HTMLInputElement>("Start at login")).checked,
   ).toBe(false)
+  expect(api.finish_window_close).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
   expect(api.save_runner_settings).not.toHaveBeenCalled()
 })
 
-test("desktop switches reflect changing host support, ignore stale reads and never enable hidden close", async () => {
+test("tray outages warn under Start minimized and disable Close to tray until recovery", async () => {
   const api = start(library, true)
   await screen.findByText("Skylight")
   let resolve!: (value: typeof installed) => void
@@ -729,16 +733,17 @@ test("desktop switches reflect changing host support, ignore stale reads and nev
     act(async () => emit("desktop-preferences-changed", snapshot))
   await changed(unavailable)
   await act(async () => resolve(installed))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
   const login = screen.getByLabelText<HTMLInputElement>("Start at login")
-  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+  expect([minimized.disabled, close.disabled, login.disabled]).toEqual([
     false,
     true,
     true,
   ])
   expect(close.checked).toBe(true)
-  expect(tray.getAttribute("aria-describedby")).toBe(
+  expect(minimized.getAttribute("aria-describedby")).toBe(
     screen.getByText(unavailable.trayError).id,
   )
   expect(login.getAttribute("aria-describedby")).toBe(
@@ -747,13 +752,24 @@ test("desktop switches reflect changing host support, ignore stale reads and nev
   fireEvent.click(screen.getByText("Close to tray"))
   fireEvent.click(screen.getByText("Start at login"))
   expect(api.set_desktop_preference).not.toHaveBeenCalled()
-  await changed(installed)
-  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+  api.set_desktop_preference.mockResolvedValueOnce({
+    ...unavailable,
+    startMinimized: false,
+  })
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(close.disabled).toBe(true)
+  expect(close.checked).toBe(true)
+  await changed({ ...installed, startMinimized: false })
+  expect([minimized.disabled, close.disabled, login.disabled]).toEqual([
     false,
     false,
     false,
   ])
   expect(screen.queryByText(unavailable.trayError)).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
+  expect(close.checked).toBe(true)
+  expect(minimized.checked).toBe(false)
 })
 
 test("desktop switches retry a failed read and recover a rejected save in place", async () => {
@@ -767,7 +783,7 @@ test("desktop switches retry a failed read and recover a rejected save in place"
   expectBannerAction("Reload")
   fireEvent.click(button("Reload"))
   const login = await screen.findByLabelText<HTMLInputElement>("Start at login")
-  expect(document.activeElement).toBe(screen.getByLabelText("Show tray icon"))
+  expect(document.activeElement).toBe(screen.getByLabelText("Start minimized"))
   expect(
     screen.getByText("Tray and login settings are simulated in this preview."),
   ).toBeTruthy()
@@ -785,6 +801,28 @@ test("desktop switches retry a failed read and recover a rejected save in place"
   fireEvent.click(login)
   await waitFor(() => expect(login.checked).toBe(false))
   expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("a rejected Start minimized save retains the confirmed state and focus until retry", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Settings"))
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
+  api.set_desktop_preference.mockRejectedValueOnce(
+    "Unable to save preferences.",
+  )
+  minimized.focus()
+  fireEvent.click(minimized)
+  const alert = await screen.findByRole("alert")
+  expect(alert.textContent).toBe("Unable to save preferences.")
+  expect(minimized.getAttribute("aria-describedby")).toBe(alert.id)
+  expect(document.activeElement).toBe(minimized)
+  expect(minimized.checked).toBe(true)
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
 })
 
 test("Windows startup approval disabled during save shows one alert and reloads the disabled switch", async () => {
@@ -843,16 +881,20 @@ test("native close waits for desktop preferences even after dismissing Settings 
   const api = start(library, true)
   await screen.findByText("Skylight")
   fireEvent.click(button("Settings"))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   let reject!: (reason: string) => void
   api.set_desktop_preference.mockImplementationOnce(
     () => new Promise((_, r) => (reject = r)),
   )
-  tray.focus()
-  fireEvent.click(tray)
-  await waitFor(() => expect(tray.getAttribute("aria-disabled")).toBe("true"))
-  expect(document.activeElement).toBe(tray)
-  fireEvent.click(tray)
+  minimized.focus()
+  fireEvent.click(minimized)
+  await waitFor(() =>
+    expect(minimized.getAttribute("aria-disabled")).toBe("true"),
+  )
+  expect(document.activeElement).toBe(minimized)
+  expect(minimized.checked).toBe(true)
+  fireEvent.click(minimized)
   expect(api.set_desktop_preference).toHaveBeenCalledTimes(1)
   fireEvent.click(button("Close settings"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
@@ -880,7 +922,7 @@ test("a launcher warning leaves the library and Settings accessible until recove
   await screen.findByText("Could not set up the shared launchers.")
   expect(button("Edit launch options for Skylight").disabled).toBe(false)
   fireEvent.click(button("Settings"))
-  await screen.findByLabelText("Show tray icon")
+  await screen.findByLabelText("Start minimized")
   fireEvent.click(button("Close settings"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   api.read_runner.mockResolvedValue({ ...runner, ready: true })

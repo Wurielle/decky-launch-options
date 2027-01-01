@@ -251,22 +251,38 @@ Desktop browser previews keep store data in the current tab across reloads.
   and before developer options. On runner hosts, desktop places **Copy DLO
   command** first in Settings, above **Home tab**. Keep Decky’s
   existing placement.
-- **Desktop window and startup.** After **Theme**, offer **Show tray icon**,
-  **Close to tray** and **Start at login**. These are local desktop settings,
-  independent of the library, Steam account and Decky preferences. Default
-  all three on in a supported installation and preserve opt-outs. Keep the
-  close preference when the icon is off or unavailable, but disable its
-  control and quit on close. Start an ordinary first launch minimized in the
-  taskbar or dock without taking focus. At login, start silently in the tray
-  with a usable icon and minimized otherwise. Preserve normal bounds and
-  maximization for restore. Keep one instance per session across installed
-  and development builds. A repeated login launch leaves that window alone.
-  A second ordinary launch or **Open Launch Options** in the tray restores
+- **Desktop window and startup.** Immediately after **Theme**, show
+  **Start minimized**, **Close to tray** and **Start at login**, in that
+  order. Default all three on in supported installations. Save each
+  independently in desktop preferences, outside the library, Steam account
+  and Decky preferences. If `startMinimized` is missing, default it to
+  `true` even if the old `showTrayIcon` was `false`. Preserve the saved
+  close and login choices.
+
+  Always create the tray icon when supported. Save **Start minimized**
+  immediately and apply it only on the next fresh start.
+  For manual, installer and login launches with **Start minimized** on,
+  keep the window hidden with no taskbar or dock entry and no focus. With
+  it off, open the window normally. Restore the saved bounds and maximized
+  state whenever the window opens.
+
+  If the tray is unavailable, show
+  `The system tray is unavailable. Closing the window will quit Launch Options.`
+  under **Start minimized**. Keep the switch editable. When enabled,
+  start minimized in the taskbar or dock without taking focus.
+  Disable **Close to tray** without changing its saved value and quit on
+  close. With a usable tray, closing hides the window if **Close to tray**
+  is on and quits otherwise.
+
+  Keep one instance per session across installed and development builds.
+  A repeated login launch leaves the existing window alone. A second
+  ordinary launch, tray activation or **Open Launch Options** restores
   the same window and requests focus, subject to compositor policy.
-  **Quit** exits even with **Close to tray** on. Flush pending
-  edits before either close or quit and keep the window accessible on
-  failure. Development runs disable login registration. Browser preview
-  simulates these preferences in the current tab without OS changes.
+  **Quit** exits even with **Close to tray** on. Flush pending edits before
+  either close or quit and keep the window accessible on failure.
+  **Start at login** controls login registration only. Development runs
+  disable registration. Browser preview simulates these preferences in
+  the current tab without OS changes.
   If Windows disables the registered startup entry, keep **Start at login**
   off and unavailable. Show `To start at login, turn on Launch Options in Windows Startup Apps.`
   Use the same message if Windows disables it while saving.
