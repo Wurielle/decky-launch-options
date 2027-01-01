@@ -48,7 +48,7 @@ export function PluginSettings() {
   return (
     <>
       <PanelSectionRow>
-        <Field childrenLayout="below" label="Default tab">
+        <Field childrenLayout="below" label="Home tab">
           <Dropdown
             rgOptions={defaultTabOptions}
             selectedOption={defaultTab}

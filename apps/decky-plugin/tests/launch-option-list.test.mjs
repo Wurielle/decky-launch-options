@@ -149,7 +149,7 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   assert.equal(page().activeTab, "local")
 })
 
-test("Decky uses the saved default on entry and keeps manual tab changes local to the page", async (t) => {
+test("Decky opens the saved home tab and keeps manual tab changes local to the page", async (t) => {
   const fixture = setup(t)
   const { preferences, platform, settings, events } = fixture
   platform.preferences.load = () => ({ defaultTab: "active" })

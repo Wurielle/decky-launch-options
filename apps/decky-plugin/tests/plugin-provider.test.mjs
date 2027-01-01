@@ -171,17 +171,17 @@ test("settings controls persist the provider's preferences and adapter scopes", 
   const [tab, sort, scopes, hierarchy, commands] =
     PluginSettings().props.children
   const field = (row) => row.props.children.props
-  const defaultTab = field(tab).children.props
+  const homeTab = field(tab).children.props
   const dropdown = field(sort).children.props
-  assert.equal(field(tab).label, "Default tab")
+  assert.equal(field(tab).label, "Home tab")
   assert.equal(field(sort).label, "Sort launch options")
-  assert.deepEqual(defaultTab.rgOptions, [
+  assert.deepEqual(homeTab.rgOptions, [
     { data: "local", label: "Local" },
     { data: "active", label: "Active" },
   ])
-  assert.equal(defaultTab.selectedOption, "local")
+  assert.equal(homeTab.selectedOption, "local")
   assert.equal(platform.preferences.saved, undefined)
-  defaultTab.onChange(defaultTab.rgOptions[1])
+  homeTab.onChange(homeTab.rgOptions[1])
   assert.equal(platform.preferences.saved.defaultTab, "active")
   assert.equal(dropdown.selectedOption, "global-active")
   assert.deepEqual(
@@ -202,7 +202,7 @@ test("settings controls persist the provider's preferences and adapter scopes", 
   })
 })
 
-test("a failed preference save keeps the default tab unchanged and shows a critical toast", async (t) => {
+test("a failed preference save keeps the home tab unchanged and shows a critical toast", async (t) => {
   const { platform, settings, renderProvider, modules, toasts } = fixture(t)
   await settings.load()
   renderProvider()
@@ -250,7 +250,7 @@ test("settings hide all scope toggles when the store cannot auto-manage", async 
   assert.deepEqual(
     rows.map((row) => row.props.children.props.label),
     [
-      "Default tab",
+      "Home tab",
       "Sort launch options",
       "Enable hierarchy display",
       "Show commands",

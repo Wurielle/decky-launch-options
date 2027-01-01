@@ -621,7 +621,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
   const settings = within(await screen.findByRole("dialog"))
-  const defaultTab = settings.getByRole("combobox", { name: "Default tab" })
+  const homeTab = settings.getByRole("combobox", { name: "Home tab" })
   const sort = settings.getByRole("combobox", { name: "Sort launch options" })
   const redists = settings.getByLabelText("Show redistributables")
   const theme = settings.getByRole("combobox", { name: "Theme" })
@@ -635,7 +635,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
       .getByRole("dialog")
       .querySelectorAll('button, input[type="checkbox"]'),
   )
-  expect(controls.slice(0, 2)).toEqual([defaultTab, sort])
+  expect(controls.slice(0, 2)).toEqual([homeTab, sort])
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
@@ -1735,7 +1735,7 @@ test("places Active above Local but opens each app on Local by default", async (
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
-test("Default tab saves immediately and only changes future app visits", async () => {
+test("Home tab saves immediately and only changes future app visits", async () => {
   const key = "dlo.desktop.preferences"
   const previous = JSON.stringify({
     launchOptionSort: "local-active",
@@ -1747,7 +1747,7 @@ test("Default tab saves immediately and only changes future app visits", async (
   expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
   expect(localStorage.getItem(key)).toBe(previous)
   fireEvent.click(button("Settings"))
-  const tab = await screen.findByRole("combobox", { name: "Default tab" })
+  const tab = await screen.findByRole("combobox", { name: "Home tab" })
   expect(tab.textContent).toBe("Local")
   fireEvent.click(tab)
   const list = within(await openListbox())
@@ -1769,7 +1769,7 @@ test("Default tab saves immediately and only changes future app visits", async (
   await screen.findByRole("heading", { name: "All apps" })
   fireEvent.click(button("Settings"))
   expect(
-    (await screen.findByRole("combobox", { name: "Default tab" })).textContent,
+    (await screen.findByRole("combobox", { name: "Home tab" })).textContent,
   ).toBe("Active")
   fireEvent.click(button("Close settings"))
   await openEditor()
@@ -4683,11 +4683,10 @@ test.each([
         .getByRole("button", { name: "Developer options" })
         .getAttribute("aria-expanded"),
     ).toBe("false")
-    const defaultTab = dialog.getByRole("combobox", { name: "Default tab" })
+    const homeTab = dialog.getByRole("combobox", { name: "Home tab" })
     expect(copy.closest("fieldset")?.firstElementChild).toBe(copy)
     expect(
-      copy.compareDocumentPosition(defaultTab) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      copy.compareDocumentPosition(homeTab) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
     act(() => copy.focus())
     fireEvent.click(copy)

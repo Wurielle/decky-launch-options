@@ -13,7 +13,7 @@ import { launchOptionFactory } from "../src/shared.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
-test("Default tab is a host preference used only when opening app details", async (t) => {
+test("Home tab is a host preference used only when opening app details", async (t) => {
   const fixture = setup(t)
   const { preferences, settings, platform, events } = fixture
   const open = () =>

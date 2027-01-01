@@ -17,12 +17,12 @@ separate patch to that revision. Verify upstream and deployed builds separately.
 
 ### Options and groups
 
-- Put **Default tab** immediately above **Sort launch options**. Offer
+- Put **Home tab** immediately above **Sort launch options**. Offer
   **Local** first (the default, including for older preferences), then
   **Active**. Save changes immediately in each host's UI preferences.
   Use the choice when opening an app's launch options. Leave the current
   tab alone when the preference changes. Switching tabs manually keeps the
-  saved default. Neither action changes launch options.
+  saved home tab. Neither action changes launch options.
 - Default to **Global - Active** sorting, hierarchy on,
   commands hidden, automatic management on for Steam apps and off for
   non-Steam shortcuts. Keep per-app opt-out independent.
@@ -229,7 +229,7 @@ Desktop browser previews keep store data in the current tab across reloads.
   Preserve Active in the current plugin too. Desktop
   Settings places **Theme** immediately after **Show redistributables**
   and before developer options. On runner hosts, desktop places **Copy DLO
-  command** first in Settings, above **Default tab**. Keep Decky’s
+  command** first in Settings, above **Home tab**. Keep Decky’s
   existing placement.
 - **Desktop window and startup.** After **Theme**, offer **Show tray icon**,
   **Close to tray** and **Start at login**. These are local desktop settings,

@@ -179,9 +179,9 @@ Open the plugin tab to manage your launch options and create a new launch option
 On your app page, click on the settings button and click on **Launch Options**.
 
 Launch Options opens on **Local** by default. To start on **Active**, change
-**Default tab** above **Sort launch options** in the plugin panel. The change
+**Home tab** above **Sort launch options** in the plugin panel. The change
 takes effect the next time you open an app's launch options. Switching tabs
-while editing leaves your default unchanged.
+while editing leaves your home tab unchanged.
 
 ![Screenshot of the settings for an app in Steam](./assets/app-page.png)
 
@@ -784,7 +784,7 @@ The installed app and development build share one window per desktop session.
 Choose **Quit** in the tray before switching builds. A repeat login launch
 leaves the existing window as it is.
 
-Select a card to edit its launch options. In **Settings → Default tab**, choose
+Select a card to edit its launch options. In **Settings → Home tab**, choose
 **Local** (the default) or **Active** for the next time you open an app.
 Desktop and Decky remember this choice separately.
 Use **Back to apps** to return to the same search

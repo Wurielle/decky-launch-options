@@ -161,7 +161,7 @@ function LibrarySettings({
                   )}
                   <DesktopSelect
                     inSettings
-                    label="Default tab"
+                    label="Home tab"
                     items={[
                       { value: "local", label: "Local" },
                       { value: "active", label: "Active" },
