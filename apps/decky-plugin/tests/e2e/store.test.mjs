@@ -148,6 +148,9 @@ test("Hollow Knight resets the Steam command and preset selection independently"
     DLO_QA_LOCAL: "yes",
   })
   await step(advanced(advancedTab(), resetSelection))
+  assert.equal(h().pendingConfirmation.type, "resetSelection")
+  assert.deepEqual(platform.data.profiles[hollow].state, selected)
+  await step(h().confirm)
   await settings.load()
   assert.equal(fields.get(hollow), "launcher")
   assert.deepEqual(platform.data.profiles[hollow].state, {})
@@ -208,7 +211,7 @@ test("Removing a custom store hides its presets and keeps Portal's imported opti
   await page.approve("Add store")
   click(await page.tab(custom.store.name), recipe.name)
   assert.ok(page.modal().includes(extra.on))
-  await page.approve("Add to Decky Launch Options")
+  await page.approve("Add to Launch Options")
   const installed = structuredClone(platform.data.launchOptions)
   assert.equal(installed.length, 1)
   assert.equal(installed[0].id, extra.id)

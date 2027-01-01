@@ -3,9 +3,14 @@ on:
   push:
     tags:
       - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.ref_type == 'tag' && !github.event.deleted
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -19,11 +24,27 @@ jobs:
       statuses: read
     outputs:
       store_sha: ${{ steps.store_range.outputs.to }}
+      version: ${{ steps.version.outputs.version }}
+      release_id: ${{ steps.regular.outputs.id }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify the shared version before publishing
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == v1.9.* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v1\.9\.(0|[1-9][0-9]*)$ ]] || exit 1
+            exit 0
+          fi
+          node apps/desktop/release/version.mjs check "$GITHUB_REF_NAME"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Create changelog for release
         if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
@@ -74,10 +95,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update release
+        id: regular
         if: ${{ !startsWith(github.ref_name, 'v1.9.') }}
         uses: ncipollo/release-action@v1
         with:
-          makeLatest: true
+          makeLatest: ${{ !contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           allowUpdates: true
           body: |
             ## 🔗 Artifact link
@@ -138,7 +161,6 @@ jobs:
 
             ${{ steps.compat_changelog.outputs.changelog }}
           token: ${{ secrets.GITHUB_TOKEN }}
-  #          prerelease: ${{ contains(github.ref, 'rc') || contains(github.ref, 'beta') || contains(github.ref, 'alpha')}}
 
   deploy:
     needs: [release]
@@ -170,6 +192,7 @@ jobs:
           echo "package_version=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
 
       - name: Set package.json version
+        if: startsWith(github.ref_name, 'v1.9.')
         uses: wurielle/package-version-action@v1
         with:
           version: ${{ steps.release_version.outputs.package_version }}
@@ -203,6 +226,91 @@ jobs:
           tag: ${{ env.RELEASE_VERSION }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  desktop:
+    needs: release
+    if: needs.release.outputs.version != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+
+  publish-desktop:
+    needs: [release, deploy, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: launch-options-${{ needs.release.outputs.version }}-linux-x64-unsigned-${{ github.sha }}
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: launch-options-${{ needs.release.outputs.version }}-windows-x64-unsigned-${{ github.sha }}
+          path: windows
+      - name: Verify installers and attach to the plugin release
+        uses: actions/github-script@v8
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+        with:
+          script: |
+            const { readFileSync, readdirSync } = require("node:fs")
+            const { createHash } = require("node:crypto")
+            const { VERSION, RELEASE_ID } = process.env
+            const tag = "v" + VERSION
+            const hash = data => createHash("sha256").update(data).digest("hex")
+            const files = []
+            let sums = ""
+            for (const [platform, prefix, formats] of [
+              ["linux", "launch-options-", ["appimage", "deb", "rpm"]],
+              ["windows", "launch-options-setup-", ["exe", "msi"]],
+            ]) {
+              const names = formats.map(ext => prefix + VERSION + "-" + platform + "-x64." + ext)
+              const entries = readdirSync(platform, { withFileTypes: true })
+              if (entries.length !== names.length + 1 || entries.some(e => !e.isFile()))
+                throw new Error("Unexpected files in " + platform)
+              let manifest = ""
+              for (const name of names) {
+                const data = readFileSync(platform + "/" + name)
+                if (!data.length) throw new Error("Empty " + name)
+                const digest = hash(data)
+                manifest += digest + "  " + name + "\n"
+                files.push({ name, data, digest })
+              }
+              if (manifest !== readFileSync(platform + "/sha256sums", "utf8"))
+                throw new Error("Invalid checksums for " + platform)
+              sums += manifest
+            }
+            files.push({ name: "sha256sums", data: Buffer.from(sums), digest: hash(sums) })
+
+            const api = github.rest.repos
+            const { data: commit } = await api.getCommit({ ...context.repo, ref: "tags/" + tag })
+            const { data: release } = await api.getReleaseByTag({ ...context.repo, tag })
+            if (context.ref !== "refs/tags/" + tag || commit.sha !== context.sha ||
+                String(release.id) !== RELEASE_ID || release.tag_name !== tag ||
+                !release.assets.some(a => a.name === "decky-launch-options.zip" &&
+                  a.state === "uploaded" && a.size > 0))
+              throw new Error("Expected the original tag and uploaded plugin")
+
+            // Preflight every conflict. Resume interrupted uploads without replacing assets.
+            function verify(asset, file) {
+              if (asset.name !== file.name || asset.state !== "uploaded" ||
+                  asset.digest !== "sha256:" + file.digest)
+                throw new Error("Release asset mismatch for " + file.name)
+            }
+            const pending = files.filter(file => {
+              const asset = release.assets.find(a => a.name === file.name)
+              if (asset) verify(asset, file)
+              return !asset
+            })
+            for (const file of pending) {
+              const { data } = await api.uploadReleaseAsset({
+                ...context.repo, release_id: release.id, name: file.name, data: file.data,
+                headers: { "content-type": "application/octet-stream" }
+              })
+              verify(data, file)
+            }
 
   release-with-store:
     name: Add store build to release

@@ -35,7 +35,7 @@ test("preset recovery displays the existing recipe review and waits for its pers
   const tree = nodes(fixture.modals[0].element)
   assert.ok(tree.includes("setup && %command%"))
   assert.equal(writes, 0)
-  button(tree, "Add to Decky Launch Options").props.onClick()
+  button(tree, "Add to Launch Options").props.onClick()
   await settle()
   assert.equal(writes, 1)
   await Promise.resolve()
@@ -44,6 +44,10 @@ test("preset recovery displays the existing recipe review and waits for its pers
   assert.equal(fixture.modals[0].closed, false)
   release()
   assert.equal(await operation, true)
+  assert.equal(
+    fixture.notifications[0].body,
+    "Renderer recipe has been imported.",
+  )
   assert.equal(fixture.modals[0].closed, true)
   assert.deepEqual(
     fixture.notifications.map((n) => n.title),
@@ -68,7 +72,7 @@ test("aborting preset review closes shortcut confirmations and captured stale ca
   )
   const tree = nodes(fixture.modals[0].element)
   const shortcut = button(tree, "Add all without review").props.onClick
-  const reviewed = button(tree, "Add to Decky Launch Options").props.onClick
+  const reviewed = button(tree, "Add to Launch Options").props.onClick
   const guardedSave = fixture.modals[0].element.props.children.props.save
   shortcut()
   shortcut()
@@ -131,13 +135,13 @@ test("cancelled shortcut callbacks stay inert and completed reviews save exactly
   const accepted = fixture.modals[2].element.props
   accepted.onOK()
   accepted.onOK()
-  button(tree, "Add to Decky Launch Options").props.onClick()
+  button(tree, "Add to Launch Options").props.onClick()
   await settle()
   assert.equal(writes, 1)
   release()
   assert.equal(await operation, true)
   accepted.onOK()
-  button(tree, "Add to Decky Launch Options").props.onClick()
+  button(tree, "Add to Launch Options").props.onClick()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(writes, 1)
 })
@@ -175,11 +179,11 @@ test("preset review shows a persistence error and retries the scoped import", as
     },
   )
   const modal = fixture.modals[0]
-  const retry = await click(nodes(modal.element), "Add to Decky Launch Options")
+  const retry = await click(nodes(modal.element), "Add to Launch Options")
   assert.equal(modal.closed, false)
   assert.ok(retry.includes("Cannot persist preset"))
   assert.deepEqual(fixture.notifications, [])
-  await click(retry, "Add to Decky Launch Options")
+  await click(retry, "Add to Launch Options")
   assert.equal(await operation, true)
   assert.equal(attempts, 2)
   assert.equal(modal.closed, true)
@@ -187,7 +191,7 @@ test("preset review shows a persistence error and retries the scoped import", as
   assert.deepEqual(fixture.notifications, [
     {
       title: "Recipe imported",
-      body: undefined,
+      body: "Recovery recipe has been imported.",
       duration: 5000,
       critical: false,
     },
@@ -226,7 +230,7 @@ for (const mode of ["warning", "late", "late warning", "aborted"]) {
         },
       )
       const modal = fixture.modals[0]
-      const submit = "Add to Decky Launch Options"
+      const submit = "Add to Launch Options"
       await click(nodes(modal.element), submit)
       if (mode !== "warning") {
         t.mock.timers.tick(5000)

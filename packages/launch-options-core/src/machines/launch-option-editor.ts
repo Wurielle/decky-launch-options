@@ -7,6 +7,7 @@ import {
 import { isEqual } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import { notificationName } from "./notification.ts"
 import {
   type ConfirmationEvent,
   connectConfirmation,
@@ -349,6 +350,7 @@ function submitDraft(editor: Editor, reviewed: LaunchOption[]) {
     })
   context.set("submitting", true)
   const option = launchOptionFactory(draft)
+  const name = notificationName(option.name) ?? "The launch option"
   actions(editor, (saved, warning) => {
     context.set("submitting", false)
     if (!saved) return reconcileCreate(editor)
@@ -360,6 +362,7 @@ function submitDraft(editor: Editor, reviewed: LaunchOption[]) {
       prop("onNotify")?.({
         tone: "success",
         title: "Launch option added",
+        body: `${name} has been added.`,
       })
   }).createLaunchOption(option, undefined, reviewed)
 }
@@ -677,6 +680,11 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           change(editor, "enableGlobally", true)
           return
         }
+        const count = targets.length
+        const name =
+          pending.type === "deleteValue"
+            ? (notificationName(targets[0].valueName) ?? "The dropdown value")
+            : (notificationName(targets[0].name) ?? "The launch option")
         const closeIfRemoved = (saved: Settings) => {
           // A later optimistic deletion can already have emptied the list.
           // Only close for the write that actually removed the last value.
@@ -707,9 +715,11 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
             prop("onNotify")?.({
               tone: "success",
               title:
-                pending.type === "delete" && pending.deleteGroup
-                  ? "Launch options removed"
-                  : "Launch option removed",
+                count > 1 ? "Launch options removed" : "Launch option removed",
+              body:
+                count > 1
+                  ? `${count} launch options have been removed.`
+                  : `${name} has been removed.`,
             })
           },
           closeIfRemoved,

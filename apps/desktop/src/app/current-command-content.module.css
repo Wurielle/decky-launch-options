@@ -1,0 +1,39 @@
+.mode:has(input:focus-visible) {
+  outline: 2px solid var(--dlo-accent);
+  outline-offset: 0;
+}
+
+.parts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.parts li {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: 0.5rem;
+  padding-block: 0.25rem;
+  line-height: 1.25rem;
+}
+
+.parts li + li {
+  border-top: 1px solid var(--dlo-border);
+}
+
+.parts span {
+  font-family: var(--chakra-fonts-body);
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--dlo-muted);
+  text-transform: capitalize;
+  user-select: none;
+}
+
+.parts [data-kind="command"] {
+  font-weight: 400;
+}
+
+.parts [data-kind="default"] {
+  font-weight: 600;
+}

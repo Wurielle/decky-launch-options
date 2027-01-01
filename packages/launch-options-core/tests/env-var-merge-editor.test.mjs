@@ -103,10 +103,13 @@ test("create buffers both fields and resets to a fresh draft after one successfu
   assert.notEqual(api().data.id, id)
   assert.equal(api().data.name, "")
   assert.equal(api().data.delimiter, "")
-  assert.deepEqual(
-    notifications.map((n) => n.tone),
-    ["success"],
-  )
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Environment variable merge added",
+      body: "WINEDLLOVERRIDES has been added.",
+    },
+  ])
 })
 
 test("a draft cannot overwrite an existing ID or create duplicate entries", async (t) => {
@@ -227,10 +230,31 @@ test("edit saves live without submit and only deletes on confirmation", async (t
   assert.equal(api().canDelete, false)
   assert.deepEqual(platform.data.environmentVariableMerges, [])
   assert.equal(deletes, 1)
-  assert.deepEqual(
-    notifications.map((n) => n.tone),
-    ["success"],
-  )
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Environment variable merge removed",
+      body: "The environment variable merge has been removed.",
+    },
+  ])
+})
+
+test("deletion reports the reviewed merge name after the editor clears", async (t) => {
+  const { api, notifications } = await editor(t)
+  api().setField("name", "LD_PRELOAD")
+  await settle()
+  api().requestDelete()
+  await settle()
+  api().confirm()
+  await settle()
+  assert.equal(api().data, null)
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Environment variable merge removed",
+      body: "LD_PRELOAD has been removed.",
+    },
+  ])
 })
 
 test("external edits refresh the editor and removal dismisses a stale confirmation", async (t) => {

@@ -5,6 +5,7 @@ import { Settings, StoredSettings } from "launch-options-core/shared"
 export const get_info = callable<
   [],
   {
+    ACTIVE_USER?: number | null
     DECKY_USER_HOME: string
     SETTINGS_FOLDER_NAME: string
     SETTINGS_FOLDER_PATH: string
@@ -18,28 +19,34 @@ export const get_info = callable<
     BACKUPS_PATH: string
   }
 >("get_info")
-export const get_settings = callable<[], StoredSettings | null>("get_settings")
-export const set_settings = callable<[Settings], void>("set_settings")
+export const get_settings = callable<
+  [expectedAccount?: number],
+  StoredSettings | null
+>("get_settings")
+export const set_settings = callable<
+  [settings: Settings, expectedAccount?: number],
+  void
+>("set_settings")
 export const has_shell_script = callable<[], boolean>("has_shell_script")
 export const get_debug_log = callable<[], string | null>("get_debug_log")
 export const get_shortcut_launch_options = callable<
-  [appid: string],
+  [appid: string, expectedAccount?: number],
   string | null
 >("get_shortcut_launch_options")
 export const backup_original_launch_options = callable<
-  [appid: string, command: string],
+  [appid: string, command: string, expectedAccount?: number],
   void
 >("backup_original_launch_options")
 export const get_original_launch_options_backups = callable<
-  [appid: string],
+  [appid: string, expectedAccount?: number],
   OriginalLaunchOptionsBackup[]
 >("get_original_launch_options_backups")
 export const delete_original_launch_options_backup = callable<
-  [appid: string, backupId: string],
+  [appid: string, backupId: string, expectedAccount?: number],
   void
 >("delete_original_launch_options_backup")
 export const delete_original_launch_options_backups = callable<
-  [appid: string],
+  [appid: string, expectedAccount?: number],
   void
 >("delete_original_launch_options_backups")
 

@@ -11,7 +11,6 @@ import {
 import { settle, startMachine } from "launch-options-core/testing/machine"
 import {
   applyProfileLaunchOptions,
-  launchOptionsLifecycle,
   restoreAppLaunchOptions,
 } from "../src/adapters/decky/steam.ts"
 
@@ -24,7 +23,8 @@ const info = {
 const fileURL = (name) => new URL(`../${name}`, import.meta.url)
 const dataURL = (source) =>
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
-let fixture,
+let launchOptionsLifecycle,
+  fixture,
   actions,
   dloApi,
   sequence = 0
@@ -67,7 +67,6 @@ beforeEach(async () => {
   })
   globalThis.__dloMutationFixture = fixture
   globalThis.window = new EventTarget()
-  launchOptionsLifecycle.active = true
   const listeners = new Set()
   globalThis.SteamClient = {
     Apps: {
@@ -115,6 +114,7 @@ beforeEach(async () => {
     export const openFilePicker = async (...args) => globalThis.__dloMutationFixture.pick(...args)
     export const callable = method => async (...args) => {
       const f=globalThis.__dloMutationFixture;
+      f.calls?.push([method, ...args]);
       if(method==='get_logs_directory')return '/logs';
       if(method==='read_log_file')return {path:args[0],content:'log text',truncated:false};
       if(method==='has_shell_script')return f.hasScript;
@@ -133,11 +133,27 @@ beforeEach(async () => {
     "./preferences": fileURL("src/adapters/decky/preferences.ts"),
   })
   const adapters = await sourceModule("src/adapters/decky/index.ts", {
+    "./account": fileURL("src/adapters/decky/account.ts"),
     "../../api": api,
     "./platform": platform,
     "./steam": fileURL("src/adapters/decky/steam.ts"),
   })
-  const { platformAdapter, storeAdapter } = await import(adapters)
+  fixture.rebind = async () =>
+    (await import(adapters + "#account")).createDeckyAdapters()
+  fixture.loadStores = async () =>
+    import(
+      await sourceModule("src/stores.ts", {
+        "./adapters/decky": adapters + "#account",
+        "./queries/preset-persistence": dataURL(
+          "export function createPresetPersistence(){return {}}",
+        ),
+        "launch-options-core": import.meta.resolve("launch-options-core"),
+      })
+    )
+  const { platformAdapter, storeAdapter } = (
+    await import(adapters)
+  ).createDeckyAdapters()
+  launchOptionsLifecycle = storeAdapter.lifecycle
   fixture.platform = platformAdapter
   fixture.store = storeAdapter
   const settingsService = createSettingsService(platformAdapter)
@@ -148,10 +164,13 @@ beforeEach(async () => {
     { state: fixture.prefs },
     () => launchOptionsLifecycle.active,
   )
-  fixture.services = { settingsService, launchOptionsSyncService: actions }
-  const stores = dataURL(
-    `export const {settingsService, launchOptionsSyncService} = globalThis.__dloMutationFixture.services; // ${sequence}`,
-  )
+  fixture.services = {
+    settings: settingsService,
+    sync: actions,
+    platform: platformAdapter,
+    store: storeAdapter,
+    lifecycle: launchOptionsLifecycle,
+  }
   dloApi = await import(
     await sourceModule("src/app-launch-options-api.ts", {
       "launch-options-core/shared": import.meta
@@ -161,9 +180,175 @@ beforeEach(async () => {
       "./adapters/decky": adapters,
       "launch-options-core/settings/profile-actions": import.meta
         .resolve("launch-options-core/settings/profile-actions"),
-      "./stores": stores,
     })
   )
+})
+
+async function bindAccount(id, backend = id) {
+  let current = id
+  let change
+  SteamClient.WebChat = { GetCurrentUserAccountID: async () => current }
+  SteamClient.User = {
+    RegisterForCurrentUserChanges: (listener) => {
+      change = listener
+    },
+  }
+  fixture.switchUser = (next) => {
+    current = next
+    change({ strSteamID: String(76561197960265728n + BigInt(next)) })
+  }
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: backend })
+  fixture.calls = []
+  return fixture.rebind()
+}
+
+test("Decky passes the Steam account to settings, backups and shortcut RPCs", async () => {
+  const { platformAdapter: platform } = await bindAccount(42)
+  fixture.release()
+  await platform.loadSettings()
+  await platform.saveSettings(fixture.settings)
+  await platform.listBackups("7")
+  await platform.saveBackup("7", "-original")
+  await platform.deleteBackup("7", "1.txt")
+  await platform.deleteAllBackups("7")
+  await platform.readShortcut("7")
+  assert.deepEqual(fixture.calls, [
+    ["get_info"],
+    ["get_settings", 42],
+    ["set_settings", fixture.settings, 42],
+    ["get_original_launch_options_backups", "7", 42],
+    ["backup_original_launch_options", "7", "-original", 42],
+    ["delete_original_launch_options_backup", "7", "1.txt", 42],
+    ["delete_original_launch_options_backups", "7", 42],
+    ["get_shortcut_launch_options", "7", 42],
+  ])
+})
+
+test("a backend identity mismatch blocks every account operation before dispatch", async () => {
+  const { platformAdapter: platform, storeAdapter: store } = await bindAccount(
+    42,
+    43,
+  )
+  await assert.rejects(platform.loadSettings(), /Library changed/)
+  await assert.rejects(
+    platform.saveSettings(fixture.settings),
+    /Library changed/,
+  )
+  await assert.rejects(platform.deleteAllBackups("7"), /Library changed/)
+  assert.equal(
+    await store.writeAppCommandIfCurrent(
+      "7",
+      "",
+      info.COMMAND,
+      () => true,
+      "steam",
+    ),
+    false,
+  )
+  assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.calls, [["get_info"]])
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await platform.loadSettings()
+  assert.deepEqual(fixture.calls.slice(-2), [
+    ["get_info"],
+    ["get_settings", 42],
+  ])
+})
+
+test("missing Steam identity leaves the new backend and Steam untouched", async () => {
+  const { platformAdapter: platform } = await bindAccount(0, null)
+  await assert.rejects(platform.loadSettings(), /Library changed/)
+  assert.deepEqual(fixture.calls, [["get_info"]])
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("a late current-user callback recovers an unsigned startup and reloads the account opt-outs without saving", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () =>
+        JSON.stringify({
+          showCommands: true,
+          autoManageByAccount: {
+            "steam.42": { steam: false, "steam-non-steam": true },
+          },
+        }),
+      setItem: () => assert.fail("login must not write preferences"),
+    },
+  })
+  t.after(() => {
+    if (descriptor)
+      Object.defineProperty(globalThis, "localStorage", descriptor)
+    else delete globalThis.localStorage
+  })
+  await bindAccount(0, null)
+  const {
+    preferences: preferencesStore,
+    settings: settingsService,
+    platform,
+  } = (await fixture.loadStores()).createPluginServices()
+  t.after(() => settingsService.dispose())
+  await assert.rejects(settingsService.load(), /Library changed/)
+  assert.equal(preferencesStore.state.showCommands, true)
+  assert.deepEqual(preferencesStore.state.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": false,
+  })
+  fixture.switchUser(42)
+  SteamClient.WebChat.GetCurrentUserAccountID = async () => 0
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await settingsService.load()
+  assert.equal(platform.account, 42)
+  assert.deepEqual(preferencesStore.state.autoManageByScope, {
+    steam: false,
+    "steam-non-steam": true,
+  })
+  assert.deepEqual(fixture.calls.at(-1), ["get_settings", 42])
+  assert.equal(fixture.saves, 0)
+  const reload = await fixture.rebind()
+  assert.equal(reload.platformAdapter.account, 42)
+  fixture.switchUser(43)
+  await assert.rejects(settingsService.load(), /Library changed/)
+  assert.equal(platform.account, 42)
+})
+
+test("Decky rejects an in-flight reply and a delayed Steam callback across a switch", async () => {
+  const { platformAdapter: platform, storeAdapter: store } =
+    await bindAccount(42)
+  await platform.loadSettings()
+  const pending = platform.saveSettings(fixture.settings)
+  await waitForSave()
+  const writing = store.writeAppCommandIfCurrent(
+    "7",
+    "",
+    info.COMMAND,
+    () => true,
+    "steam",
+  )
+  fixture.switchUser(43)
+  fixture.switchUser(42)
+  fixture.release()
+  await assert.rejects(pending, /Library changed/)
+  await assert.rejects(platform.saveBackup("7", "old"), /Library changed/)
+  assert.equal(await writing, false)
+  assert.deepEqual(fixture.writes, [])
+})
+
+test("a reused factory binds a new account without reviving the previous login", async () => {
+  const first = await bindAccount(42)
+  await first.platformAdapter.loadSettings()
+  fixture.switchUser(43)
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 43 })
+  const next = await fixture.rebind()
+  assert.equal(next.platformAdapter.awaitingLogin, true)
+  assert.equal(next.storeAdapter.lifecycle.isCurrent(), false)
+  await next.platformAdapter.loadSettings()
+  assert.deepEqual(fixture.calls.at(-1), ["get_settings", 43])
+  assert.equal(next.storeAdapter.lifecycle.isCurrent(), true)
+  assert.equal(first.storeAdapter.lifecycle.isCurrent(), false)
+  await assert.rejects(first.platformAdapter.loadSettings(), /Library changed/)
+  assert.equal((await fixture.rebind()).platformAdapter.account, 43)
 })
 
 test("Decky picks real paths, quotes POSIX arguments and handles cancellation", async () => {
@@ -238,6 +423,7 @@ test("empty originals are persisted and cached before DLO replaces Steam's field
       fixture.events.indexOf("steam write"),
   )
   await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
     1,
     fixture.client.getQueryData(["settings"]).profiles[1],
     info,
@@ -254,6 +440,29 @@ test("unloading during a slow save leaves displaced arguments intact", async () 
   await applying
   assert.equal(fixture.live, "--original")
   assert.deepEqual(fixture.writes, [])
+})
+
+test("automatic Apply preserves a prior profile when history fails and can retry", async () => {
+  fixture.live = "--before"
+  fixture.settings.profiles[1] = {
+    state: {},
+    originalLaunchOptions: "--stored",
+  }
+  fixture.release()
+  const before = structuredClone(fixture.settings)
+  const save = fixture.platform.saveBackup
+  fixture.platform.saveBackup = async () => {
+    throw Error("Permission denied")
+  }
+  await assert.rejects(actions.autoApplyIfEligible("1"), /Permission denied/)
+  assert.equal(fixture.live, "--before")
+  assert.equal(fixture.saves, 0)
+  assert.deepEqual(fixture.writes, [])
+  assert.deepEqual(fixture.settings, before)
+  fixture.platform.saveBackup = save
+  await actions.autoApplyIfEligible("1")
+  assert.equal(fixture.settings.profiles[1].originalLaunchOptions, "--before")
+  assert.equal(fixture.live, info.COMMAND)
 })
 
 test("a failed save cannot install DLO or publish an unsaved original", async () => {
@@ -297,6 +506,7 @@ test("manual Apply with auto-management off preserves existing profile and globa
   assert.deepEqual(fixture.settings.profiles[2], before.profiles[2])
   assert.equal(fixture.settings.launchOptions[0].on, "--flag")
   await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
     1,
     fixture.client.getQueryData(["settings"]).profiles[1],
     info,
@@ -393,7 +603,7 @@ function withApiOptions() {
     ],
     environmentVariableMerges: [],
   }
-  return dloApi.registerAppLaunchOptionsApi()
+  return dloApi.registerAppLaunchOptionsApi(fixture.services)
 }
 
 test("get-launch-options returns all configured launch options without writing", async () => {
@@ -540,6 +750,20 @@ test("set leaves Steam alone when auto-management is off for Steam apps", async 
   assert.equal(fixture.settings.profiles[620].state.fsr, true)
   assert.deepEqual(fixture.writes, [])
   assert.equal(fixture.live, "-novid")
+})
+
+test("the public API reports checked selections even when a different option supplies an Off command", async () => {
+  withApiOptions()
+  fixture.settings.launchOptions.push({ id: "unchecked", off: "--off" })
+  const result = await request(getEvent, { appid: 620 })
+  assert.deepEqual(ids(result), ["hud", "low"])
+  const { settings: settingsService } = fixture.services
+  assert.deepEqual(
+    settingsService.actions
+      .getAppActiveLaunchOptions("620")
+      .map((item) => item.id),
+    ["hud", "unchecked"],
+  )
 })
 
 test("get reports active options and wrapping without writing", async () => {
@@ -746,7 +970,7 @@ test("Set preserves an original edited while launcher readiness is pending", asy
   }
   const setting = request(setEvent, { appid: 620, state: { fsr: true } })
   await started.promise
-  const { settingsService } = fixture.services
+  const { settings: settingsService } = fixture.services
   settingsService.actions.setAppOriginalLaunchOptions("620", "--typed")
   await settingsService.flush()
   gate.resolve(true)
@@ -1074,7 +1298,7 @@ async function openManagedPage(t) {
     originalLaunchOptions: "--important",
   }
   fixture.live = info.COMMAND
-  await fixture.services.settingsService.load()
+  await fixture.services.settings.load()
   const snapshots = []
   t.after(
     fixture.store.subscribeApp("620", (snapshot) => snapshots.push(snapshot)),
@@ -1277,7 +1501,10 @@ test("commented forwarding and time option data cannot authorize a dismount writ
   ]) {
     fixture.live = command
     assert.equal((await request(getEvent, { appid: 620 })).managed, false)
-    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(
+      await restoreAppLaunchOptions(launchOptionsLifecycle, 620, profile, info),
+      undefined,
+    )
     assert.equal(fixture.live, command)
   }
   assert.deepEqual(fixture.writes, [])
@@ -1293,8 +1520,14 @@ for (const prefix of ["/usr/bin/time -p", "nice -n 5"]) {
     assert.equal((await request(getEvent, { appid: 620 })).managed, true)
     const result = await request(setEvent, { appid: 620, state: { fsr: true } })
     assert.equal(result.managed, true)
-    const restored = await restoreAppLaunchOptions(620, profile, info)
+    const restored = await restoreAppLaunchOptions(
+      launchOptionsLifecycle,
+      620,
+      profile,
+      info,
+    )
     await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
       620,
       profile,
       info,
@@ -1313,9 +1546,21 @@ test("a forwarded launcher can be unloaded, resumed and recovered if missing", a
   fixture.settings.profiles[1] = profile
   fixture.live = wrapper
   fixture.release()
-  const restored = await restoreAppLaunchOptions(1, profile, info)
+  const restored = await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile,
+    info,
+  )
   assert.equal(fixture.live, "--saved")
-  await applyProfileLaunchOptions(1, profile, info, { steam: false }, restored)
+  await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile,
+    info,
+    { steam: false },
+    restored,
+  )
   assert.equal(fixture.live, wrapper)
   fixture.hasScript = false
   await actions.autoApplyIfEligible("1")
@@ -1344,8 +1589,9 @@ test("unknown inline wrappers and expansions cannot authorize capture, startup o
   ]) {
     fixture.live = wrapper
     await actions.autoApplyIfEligible("1")
-    await restoreAppLaunchOptions(1, profile, info)
+    await restoreAppLaunchOptions(launchOptionsLifecycle, 1, profile, info)
     await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
       1,
       { ...profile, originalLaunchOptions: wrapper },
       info,
@@ -1401,7 +1647,7 @@ test("path mentions and lookalike executables are not managed commands", async (
 
 test("Get and Get All exclude pending UI edits even if the save later fails", async () => {
   withApiOptions()
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   await settings.load()
   const gate = Promise.withResolvers()
   fixture.platform.saveSettings = () => gate.promise
@@ -1420,7 +1666,7 @@ test("Get and Get All exclude pending UI edits even if the save later fails", as
 test("Set reports the confirmed selection while another UI edit is queued", async () => {
   withApiOptions()
   fixture.prefs.autoManageByScope.steam = false
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   const save = fixture.platform.saveSettings
   const started = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -1442,24 +1688,36 @@ test("Set reports the confirmed selection while another UI edit is queued", asyn
   assert.deepEqual(ids(await request(getEvent, { appid: 620 })), ["fsr", "low"])
 })
 
-test("a stalled history backup does not block Set or the next unrelated Get", async () => {
+test("stalled history blocks management but not an unrelated Get", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   withApiOptions()
   fixture.live = "--before"
   const backup = Promise.withResolvers()
-  fixture.platform.saveBackup = () => backup.promise
-  const [set, get] = await Promise.all([
-    request(setEvent, { appid: 620, state: { fsr: true } }),
-    request(getEvent, { appid: 400 }),
-  ])
-  assert.equal(set.managed, true)
+  const started = Promise.withResolvers()
+  fixture.platform.saveBackup = () => {
+    started.resolve()
+    return backup.promise
+  }
+  const setting = request(setEvent, { appid: 620, state: { fsr: true } })
+  await started.promise
+  const get = await request(getEvent, { appid: 400 })
   assert.equal(get.ok, true)
-  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "--before")
+  t.mock.timers.tick(5000)
+  const set = await setting
+  assert.equal(set.ok, false)
+  assert.equal(set.settingsSaved, true)
+  assert.equal(set.managed, null)
+  assert.match(set.error, /Saving backup timed out/)
   backup.resolve()
+  await settle()
+  assert.equal(fixture.settings.profiles[620].originalLaunchOptions, "")
+  assert.equal(fixture.live, "--before")
+  assert.deepEqual(fixture.writes, [])
 })
 
 test("Set rejects the whole request if an option has a pending UI deletion", async () => {
   withApiOptions()
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   await settings.load()
   const gate = Promise.withResolvers()
   const save = fixture.platform.saveSettings
@@ -1485,7 +1743,7 @@ test("Set rejects the whole request if an option has a pending UI deletion", asy
 
 test("Set revalidates the full selection when a failed save removes an option on replay", async () => {
   withApiOptions()
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   await settings.load()
   const gate = Promise.withResolvers()
   const save = fixture.platform.saveSettings
@@ -1515,7 +1773,7 @@ test("Set revalidates the full selection when a failed save removes an option on
 
 test("a stalled UI save and Set leave unrelated reads available and preserve same-app order", async () => {
   withApiOptions()
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   await settings.load()
   const gate = Promise.withResolvers()
   const save = fixture.platform.saveSettings
@@ -1545,7 +1803,7 @@ test("a stalled UI save and Set leave unrelated reads available and preserve sam
 
 test("Set cannot activate a new option before its creation is confirmed", async () => {
   withApiOptions()
-  const { settingsService: settings } = fixture.services
+  const { settings } = fixture.services
   await settings.load()
   const gate = Promise.withResolvers()
   const save = fixture.platform.saveSettings
@@ -1599,8 +1857,14 @@ for (const wrapper of [
       (await request(setEvent, { appid: 620, state: { fsr: true } })).managed,
       true,
     )
-    const restored = await restoreAppLaunchOptions(620, profile, info)
+    const restored = await restoreAppLaunchOptions(
+      launchOptionsLifecycle,
+      620,
+      profile,
+      info,
+    )
     await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
       620,
       profile,
       info,
@@ -1626,7 +1890,10 @@ test("scheduler query flags and HOME mentions cannot authorize destructive write
     fixture.live = value
     assert.equal((await request(getEvent, { appid: 620 })).managed, false)
     await actions.autoApplyIfEligible("620")
-    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(
+      await restoreAppLaunchOptions(launchOptionsLifecycle, 620, profile, info),
+      undefined,
+    )
     assert.equal(fixture.live, value)
   }
   assert.equal(fixture.saves, 0)
@@ -1673,12 +1940,16 @@ test("unresolved launcher references cannot become their own Original", async ()
     assert.equal(result.managed, false)
     await actions.autoApplyIfEligible("620")
     await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
       620,
       { ...profile, originalLaunchOptions: command },
       info,
       { steam: true },
     )
-    assert.equal(await restoreAppLaunchOptions(620, profile, info), undefined)
+    assert.equal(
+      await restoreAppLaunchOptions(launchOptionsLifecycle, 620, profile, info),
+      undefined,
+    )
     assert.equal(fixture.live, command)
     assert.equal(
       fixture.settings.profiles[620].originalLaunchOptions,
@@ -1716,7 +1987,7 @@ for (const shortcut of [false, true]) {
     const notes = []
     const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
       appId: "620",
-      settings: fixture.services.settingsService,
+      settings: fixture.services.settings,
       preferences: { state: fixture.prefs, subscribe: () => () => {} },
       store: fixture.store,
       platform: fixture.platform,

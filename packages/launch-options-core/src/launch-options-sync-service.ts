@@ -200,7 +200,7 @@ export function createLaunchOptionsSyncService(
   ) {
     const { profileKey, currentCommand } = snapshot
     const original = snapshot.status === "managed" ? null : currentCommand
-    // History is best-effort and cannot substitute for a restorable profile.
+    // History cannot substitute for a restorable profile.
     if (!capabilities.originalLaunchOptions && original) {
       if (automatic) return
       throw new Error("Cannot preserve this app's original launch options")
@@ -270,9 +270,8 @@ export function createLaunchOptionsSyncService(
       if (!canCapture()) return "unconfirmed" as const
 
       if (original.trim() && capabilities.backups) {
-        await settings
-          .saveBackup(profileKey, original, { dispatchOnly: true })
-          .catch(() => undefined)
+        // Never replace Original or the live command without a saved copy.
+        await settings.saveBackup(profileKey, original)
         if (!canCapture()) return "unconfirmed" as const
       }
 

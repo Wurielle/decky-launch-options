@@ -56,8 +56,11 @@ function fixture(t) {
     "@decky/ui": {
       useParams: () => params,
       ConfirmModal: "ConfirmModal",
+      ModalRoot: "ModalRoot",
+      DialogButton: "DialogButton",
+      DialogFooter: "DialogFooter",
       showModal({ type, props }, _parent, { fnOnClose }) {
-        assert.equal(type, "ConfirmModal")
+        assert.ok(type === "ConfirmModal" || type === "ModalRoot")
         const modal = {
           props,
           dismiss: fnOnClose,
@@ -71,12 +74,14 @@ function fixture(t) {
         return modal
       },
     },
-    "../adapters/decky": { platformAdapter: platform, storeAdapter: store },
-    "../stores": {
-      settingsService: settings,
-      preferencesStore: preferences,
-      launchOptionsSyncService: sync,
-    },
+  }
+  const services = {
+    settings,
+    sync,
+    platform,
+    store,
+    preferences,
+    lifecycle: { active: true },
   }
   const { PluginProvider, usePlugin, useConfirmation } = component(
     "plugin-provider",
@@ -84,10 +89,12 @@ function fixture(t) {
   )
   modules["./plugin-provider"] = { usePlugin }
   function renderProvider() {
-    context = PluginProvider({ children: "page" }).props.value
+    context = PluginProvider({ services, children: "page" })?.props.value
+    if (!context) return null
     return usePlugin()
   }
   return {
+    services,
     platform,
     store,
     settings,
@@ -128,6 +135,80 @@ test("the provider shares the startup load and exposes the same services", async
   ])
 })
 
+test("retired provider roots cannot load settings or notify alongside a fresh panel", async (t) => {
+  const old = fixture(t)
+  await old.settings.load()
+  const stale = old.renderProvider()
+  old.services.lifecycle.active = false
+  old.settings.dispose()
+  let reads = 0
+  old.settings.load = async () => {
+    reads++
+    throw Error("stale")
+  }
+  const fresh = fixture(t)
+  assert.equal(old.renderProvider(), null)
+  stale.onNotify({
+    tone: "error",
+    title: "Failed to load settings",
+    body: "stale",
+  })
+  fresh.renderProvider()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fresh.renderProvider().loading, false)
+  assert.equal(reads, 0)
+  assert.deepEqual(old.toasts, [])
+  assert.deepEqual(fresh.toasts, [])
+})
+
+for (const retired of [
+  "before mount",
+  "during load",
+  "during retry",
+  "never",
+]) {
+  test(`persistent settings errors with provider retirement ${retired}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture(t)
+    let reads = 0
+    f.settings.load = async () => {
+      reads++
+      throw Error("backend unavailable")
+    }
+    const retire = () => {
+      f.services.lifecycle.active = false
+      f.settings.dispose()
+    }
+    if (retired === "before mount") retire()
+    f.renderProvider()
+    if (retired === "during load") retire()
+    await new Promise((resolve) => setImmediate(resolve))
+    if (retired === "during retry") retire()
+    for (const ms of [500, 1000, 2000]) {
+      t.mock.timers.tick(ms)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    assert.equal(
+      reads,
+      retired === "never" ? 4 : retired === "before mount" ? 0 : 1,
+    )
+    assert.deepEqual(
+      f.toasts,
+      retired === "never"
+        ? [
+            {
+              title: "Failed to load settings",
+              body: "backend unavailable",
+              duration: 5000,
+              critical: true,
+            },
+          ]
+        : [],
+    )
+    f.unmount()
+  })
+}
+
 test("a standalone provider retries a failed startup settings load", async (t) => {
   const { platform, settings, renderProvider } = fixture(t)
   let reads = 0
@@ -165,9 +246,21 @@ test("settings controls persist the provider's preferences and adapter scopes", 
   await settings.load()
   renderProvider()
   const { PluginSettings } = component("plugin-settings", modules)
-  const [sort, scopes, hierarchy, commands] = PluginSettings().props.children
-  const dropdown = sort.props.children.props.children.props
+  const [tab, sort, scopes, hierarchy, commands] =
+    PluginSettings().props.children
   const field = (row) => row.props.children.props
+  const homeTab = field(tab).children.props
+  const dropdown = field(sort).children.props
+  assert.equal(field(tab).label, "Home tab")
+  assert.equal(field(sort).label, "Sort launch options")
+  assert.deepEqual(homeTab.rgOptions, [
+    { data: "local", label: "Local" },
+    { data: "active", label: "Active" },
+  ])
+  assert.equal(homeTab.selectedOption, "local")
+  assert.equal(platform.preferences.saved, undefined)
+  homeTab.onChange(homeTab.rgOptions[1])
+  assert.equal(platform.preferences.saved.defaultTab, "active")
   assert.equal(dropdown.selectedOption, "global-active")
   assert.deepEqual(
     scopes.map((row) => field(row).label),
@@ -182,8 +275,47 @@ test("settings controls persist the provider's preferences and adapter scopes", 
     autoManageByScope: { games: true, other: true },
     useHierarchy: false,
     showCommands: false,
+    defaultTab: "active",
     launchOptionSort: "local-active",
   })
+})
+
+test("a failed preference save keeps the home tab unchanged and shows a critical toast", async (t) => {
+  const { platform, settings, renderProvider, modules, toasts } = fixture(t)
+  await settings.load()
+  renderProvider()
+  platform.preferences.save = () => {
+    throw new Error("quota")
+  }
+  const { PluginSettings } = component("plugin-settings", modules)
+  const tab = () =>
+    PluginSettings().props.children[0].props.children.props.children.props
+  assert.equal(tab().selectedOption, "local")
+  tab().onChange({ data: "active" })
+  assert.equal(tab().selectedOption, "local")
+  assert.deepEqual(toasts, [
+    {
+      title: "Unable to save plugin preferences",
+      body: "Your plugin preferences could not be saved.",
+      duration: 5000,
+      critical: true,
+    },
+  ])
+})
+
+test("management switches wait for verified settings while display switches stay editable", async (t) => {
+  const { settings, renderProvider, modules } = fixture(t)
+  const { PluginSettings } = component("plugin-settings", modules)
+  renderProvider()
+  const [, , scopes, hierarchy, commands] = PluginSettings().props.children
+  for (const row of scopes)
+    assert.equal(row.props.children.props.disabled, true)
+  for (const row of [hierarchy, commands])
+    assert.ok(!row.props.children.props.disabled)
+  await settings.load()
+  renderProvider()
+  for (const row of PluginSettings().props.children[2])
+    assert.equal(row.props.children.props.disabled, false)
 })
 
 test("settings hide all scope toggles when the store cannot auto-manage", async (t) => {
@@ -195,7 +327,12 @@ test("settings hide all scope toggles when the store cannot auto-manage", async 
   const rows = PluginSettings().props.children.flat().filter(Boolean)
   assert.deepEqual(
     rows.map((row) => row.props.children.props.label),
-    ["Sort launch options", "Enable hierarchy display", "Show commands"],
+    [
+      "Home tab",
+      "Sort launch options",
+      "Enable hierarchy display",
+      "Show commands",
+    ],
   )
 })
 
@@ -258,22 +395,111 @@ test("cancel and host dismissal each cancel once, cleanup never cancels a later 
   ])
 })
 
+test("selection reset focuses Cancel and only an explicit Reset confirms once", (t) => {
+  const { useConfirmation, modals } = fixture(t)
+  const events = []
+  for (const [id, action] of [
+    "cancel",
+    "back",
+    "escape",
+    "dismiss",
+    "reset",
+  ].entries()) {
+    useConfirmation(
+      connectConfirmation(id, (event) => events.push(event)),
+      {
+        title: "Reset launch options selection",
+        description:
+          "Do you want to reset the launch options selection for this app?",
+        okText: "Reset",
+        cancelFirst: true,
+      },
+    )
+    const modal = modals[id]
+    const [header, body, footer] = modal.props.children
+    assert.equal(header.props.children, "Reset launch options selection")
+    assert.equal(
+      body.props.children,
+      "Do you want to reset the launch options selection for this app?",
+    )
+    const [cancel, reset] = footer.props.children
+    assert.equal(cancel.props.children, "Cancel")
+    assert.equal(reset.props.children, "Reset")
+    const focus = t.mock.fn()
+    cancel.props.ref({ focus })
+    assert.equal(focus.mock.callCount(), 1)
+    if (action === "back") modal.props.onCancel()
+    if (action === "escape") modal.props.onEscKeypress()
+    if (action === "dismiss") modal.dismiss()
+    if (action === "cancel") cancel.props.onClick()
+    if (action === "reset") reset.props.onClick()
+    reset.props.onClick()
+    modal.dismiss()
+    assert.equal(events.length, id + 1)
+    assert.deepEqual(events[id], {
+      type: action === "reset" ? "CONFIRM" : "CANCEL",
+      confirmationId: id,
+    })
+  }
+})
+
 test("the Steam patch passes the selected app or current library route to sync", (t) => {
-  const { sync, params, platform, modules } = fixture(t)
+  const { services, sync, params, platform, modules } = fixture(t)
   platform.observeInfo = (notify) => notify({})
   const ids = []
   sync.autoApplyIfEligible = async (id) => ids.push(id)
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
-  ApplyLaunchOptions({})
+  ApplyLaunchOptions({ services })
   params.appid = "620"
-  ApplyLaunchOptions({})
-  ApplyLaunchOptions({})
-  assert.equal(ApplyLaunchOptions({ appid: 42, children: "menu" }), "menu")
+  ApplyLaunchOptions({ services })
+  ApplyLaunchOptions({ services })
+  assert.equal(
+    ApplyLaunchOptions({ services, appid: 42, children: "menu" }),
+    "menu",
+  )
   assert.deepEqual(ids, ["620", "42"])
 })
 
+test("the Steam patch reports an automatic Apply backup failure", async (t) => {
+  const { services, sync, platform, modules, toasts } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
+  sync.autoApplyIfEligible = async () => {
+    throw Error("Cannot access ~/.dlo: Permission denied")
+  }
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ services, appid: 42 })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(toasts, [
+    {
+      title: "Failed to apply DLO command",
+      body: "Cannot access ~/.dlo: Permission denied",
+      duration: 5000,
+      critical: true,
+    },
+  ])
+})
+
+test("a retired patch ignores automatic Apply errors and late mounts", async (t) => {
+  const { services, sync, platform, modules, toasts } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
+  const pending = Promise.withResolvers()
+  let calls = 0
+  sync.autoApplyIfEligible = () => {
+    calls++
+    return pending.promise
+  }
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ appid: 42, services })
+  services.lifecycle.active = false
+  ApplyLaunchOptions({ appid: 620, services })
+  pending.reject(Error("late failure"))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls, 1)
+  assert.deepEqual(toasts, [])
+})
+
 test("metadata recovery only triggers auto-apply for the still-mounted app", (t) => {
-  const { sync, platform, modules, unmount } = fixture(t)
+  const { services, sync, platform, modules, unmount } = fixture(t)
   const listeners = new Set()
   platform.observeInfo = (notify) => {
     listeners.add(notify)
@@ -282,8 +508,8 @@ test("metadata recovery only triggers auto-apply for the still-mounted app", (t)
   const ids = []
   sync.autoApplyIfEligible = async (id) => ids.push(id)
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
-  ApplyLaunchOptions({ appid: 42 })
-  ApplyLaunchOptions({ appid: 620 })
+  ApplyLaunchOptions({ services, appid: 42 })
+  ApplyLaunchOptions({ services, appid: 620 })
   assert.deepEqual(ids, [])
   for (const notify of listeners) notify({})
   assert.deepEqual(ids, ["620"])

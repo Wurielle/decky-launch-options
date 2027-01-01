@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from runner_test_support import ROOT, install_runner, plugin
+from runner_test_support import ROOT, install_runner, plugin, runner_home
 
 
 class RunnerTests(unittest.TestCase):
@@ -288,22 +288,32 @@ printf 'printf end >> "$HOME/helpers"\\n' >> "$2"
         self.assertEqual(result.returncode, 0)
         self.assertEqual((self.home / "helper-umask").read_text().strip(), "0022")
 
-    def test_plugin_startup_repairs_launcher(self):
-        with patch.object(plugin.decky, "DECKY_USER_HOME", str(self.home)), \
-                patch.object(plugin.Plugin, "prepare", new_callable=AsyncMock):
-            (self.home / ".dlor/run").write_text("old launcher")
+    def test_plugin_startup_repairs_missing_launcher(self):
+        launcher = self.home / ".dlor/run"
+        launcher.unlink()
+        with runner_home(self.home), patch.object(
+            plugin.Plugin, "backup_existing_original_launch_options", new_callable=AsyncMock
+        ):
             asyncio.run(plugin.Plugin()._main())
-            self.assertTrue((self.home / ".dlor/run").read_text().startswith("#!/bin/bash"))
+        self.assertTrue(launcher.read_text().startswith("#!/bin/bash"))
         self.assertEqual(self.run_game().returncode, 0)
+
+    def test_plugin_startup_preserves_unknown_launcher(self):
+        launcher = self.home / ".dlor/run"
+        launcher.write_text("custom launcher")
+        with runner_home(self.home), self.assertRaisesRegex(RuntimeError, "Unrecognized"):
+            asyncio.run(plugin.Plugin()._main())
+        self.assertEqual(launcher.read_text(), "custom launcher")
 
     def test_packaged_plugin_installs_runner_without_recipe_sources(self):
         package = self.home / "plugin"
         package.mkdir()
-        # Match Decky CLI: defaults/dlor-run.sh becomes dlor-run.sh in the ZIP.
-        (package / "dlor-run.sh").write_bytes((ROOT / "defaults/dlor-run.sh").read_bytes())
-        with patch.object(plugin, "__file__", str(package / "main.py")), \
-                patch.object(plugin.decky, "DECKY_USER_HOME", str(self.home)):
-            plugin._install_runner()
+        # Decky flattens defaults into the packaged plugin directory.
+        for name in plugin.runner_install.FILES:
+            source = ROOT / "defaults" / name if name.endswith(".sh") else ROOT / name
+            (package / name).write_bytes(source.read_bytes())
+        (self.home / ".dlor/run").unlink()
+        install_runner(self.home, package)
         self.assertEqual(self.run_game().returncode, 0)
 
 

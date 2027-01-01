@@ -1,3 +1,4 @@
+import type { PluginServices } from "../../../../stores"
 import {
   ButtonItem,
   DialogButton,
@@ -23,6 +24,7 @@ import {
 import { UpdateLaunchOptionForm } from "../../../../components/update-launch-option-form"
 import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launch-option-group-form"
 import {
+  activeViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
 } from "launch-options-core/machines"
@@ -34,6 +36,10 @@ import { LaunchOptionsBackupsModal } from "../../components/launch-options-backu
 import { ModalWrapper } from "../../components/modal-wrapper"
 
 type AppApi = ReturnType<typeof connectAppLaunchOptions>
+
+function applyDisabled(api: AppApi) {
+  return api.state !== "ready" || api.readOnly || !!api.pendingConfirmation
+}
 
 // Keep badge styling local: Steam beta no longer exports its TabCount CSS map.
 const tabCountStyle = {
@@ -72,6 +78,14 @@ function confirmationDialog(pending: AppApi["pendingConfirmation"]) {
             title: "Remove launch option",
             description: `Do you want to remove the "${pending.name || "Unnamed"}" launch option?`,
           }
+    case "resetSelection":
+      return {
+        title: "Reset launch options selection",
+        description:
+          "Do you want to reset the launch options selection for this app?",
+        okText: "Reset",
+        cancelFirst: true,
+      }
     case "deleteAllBackups":
       return {
         title: "Delete original launch options backups",
@@ -81,10 +95,14 @@ function confirmationDialog(pending: AppApi["pendingConfirmation"]) {
   }
 }
 
-function showForm(title: string, render: (close: () => void) => ReactNode) {
+function showForm(
+  services: PluginServices,
+  title: string,
+  render: (close: () => void) => ReactNode,
+) {
   const close = () => modal.Close()
   const modal = showModal(
-    <ModalWrapper title={title} onClose={close}>
+    <ModalWrapper services={services} title={title} onClose={close}>
       {render(close)}
     </ModalWrapper>,
   )
@@ -99,6 +117,7 @@ function OptionsTab({
   id: string
   group?: string
 }) {
+  const { services } = usePlugin()
   const [focusTarget, setFocusTarget] = useState<{
     id: string
     version: number
@@ -112,10 +131,21 @@ function OptionsTab({
         version: (target?.version ?? 0) + 1,
       })),
     onEdit: (id: string) =>
-      showForm("Edit launch option", (close) => (
+      showForm(services, "Edit launch option", (close) => (
         <UpdateLaunchOptionForm id={id} onDelete={close} deleteByValueId />
       )),
   }
+
+  const activeOnly = id === activeViewId
+  const original = api.capabilities.originalLaunchOptions && (
+    <Field childrenLayout="below" label="Original launch options">
+      <TextField
+        value={api.originalLaunchOptions}
+        disabled={api.readOnly}
+        onChange={(event) => api.setOriginalLaunchOptions(event.target.value)}
+      />
+    </Field>
+  )
 
   return (
     <LaunchOptionFocusList
@@ -123,11 +153,15 @@ function OptionsTab({
       style={{ height: "100%" }}
     >
       {api.showInactiveAutoManageWarning && api.scopeLabel && (
-        <InactiveAutoManageWarning scopeLabel={api.scopeLabel} />
+        <InactiveAutoManageWarning
+          scopeLabel={api.scopeLabel}
+          onApply={api.showApply ? api.apply : undefined}
+          disabled={applyDisabled(api)}
+        />
       )}
       <AddLaunchOptionRow
         onAdd={() =>
-          showForm("Add launch option", (close) => (
+          showForm(services, "Add launch option", (close) => (
             <CreateLaunchOptionForm
               defaultValue={{
                 enableGlobally: id === "global",
@@ -143,7 +177,7 @@ function OptionsTab({
                 {
                   label: "Edit",
                   onSelected: () =>
-                    showForm("Edit group", (close) => (
+                    showForm(services, "Edit group", (close) => (
                       <UpdateLaunchOptionGroupForm
                         group={group}
                         onSubmit={(nextGroup) => {
@@ -162,27 +196,29 @@ function OptionsTab({
             : undefined
         }
       />
-      {id === "local" && api.capabilities.originalLaunchOptions && (
-        <Field childrenLayout="below" label="Original launch options">
-          <TextField
-            value={api.originalLaunchOptions}
-            disabled={api.readOnly}
-            onChange={(event) =>
-              api.setOriginalLaunchOptions(event.target.value)
-            }
-          />
-        </Field>
-      )}
-      {group ? (
+      {id === "local" && original}
+      {activeOnly || group ? (
         api.groupSectionOrder.map((scope) => {
-          const items = api.groupedItems[group][scope]
-          if (!items.length) return null
+          const items = group
+            ? api.groupedItems[group][scope]
+            : api.activeItems(scope)
+          const activeOriginal =
+            activeOnly &&
+            scope === "local" &&
+            !!api.originalLaunchOptions.trim() &&
+            original
+          if (!items.length && !activeOriginal) return null
           return (
             <div key={scope}>
               <div style={{ marginTop: "16px" }}>
                 <strong>{scope === "local" ? "Local" : "Global"}</strong>
               </div>
-              <LaunchOptionList {...listProps} items={items} />
+              {activeOriginal}
+              <LaunchOptionList
+                {...listProps}
+                items={items}
+                showGroup={activeOnly}
+              />
             </div>
           )
         })
@@ -197,6 +233,7 @@ function OptionsTab({
 }
 
 function AdvancedTab({ api }: { api: AppApi }) {
+  const { services } = usePlugin()
   const busy = api.state === "applying" || api.readOnly
   const current = (
     <div>
@@ -239,7 +276,7 @@ function AdvancedTab({ api }: { api: AppApi }) {
           label="Apply DLO command for this app"
           description={current}
           indentLevel={1}
-          disabled={busy}
+          disabled={applyDisabled(api)}
           onClick={api.apply}
         >
           Apply
@@ -272,7 +309,7 @@ function AdvancedTab({ api }: { api: AppApi }) {
           checked={api.overrideCommandEnabled}
           disabled={busy}
           onChange={api.setOverrideCommandEnabled}
-          description="Replace Steam's command for this app"
+          description="Replace the default command for this app"
           label="Enable %command% override"
           bottomSeparator="none"
         />
@@ -320,12 +357,16 @@ function AdvancedTab({ api }: { api: AppApi }) {
               {
                 label: "Show",
                 onSelected: () =>
-                  showForm("Original launch options backups", (close) => (
-                    <LaunchOptionsBackupsModal
-                      profileKey={api.profileKey}
-                      onRestored={close}
-                    />
-                  )),
+                  showForm(
+                    services,
+                    "Original launch options backups",
+                    (close) => (
+                      <LaunchOptionsBackupsModal
+                        profileKey={api.profileKey}
+                        onRestored={close}
+                      />
+                    ),
+                  ),
               },
               {
                 label: "Delete all",
@@ -353,10 +394,20 @@ export function AppLaunchOptionsPage() {
   return <AppLaunchOptions key={appid} appId={appid} />
 }
 
+function appName(appId: string) {
+  try {
+    return window.appStore?.GetAppOverviewByAppID?.(Number(appId))?.display_name
+  } catch {
+    // Steam's overview can be unavailable while the library is loading.
+    return undefined
+  }
+}
+
 function AppLaunchOptions({ appId }: { appId: string }) {
   const { settings, preferences, store, platform, sync, onNotify } = usePlugin()
   const service = useMachine(appLaunchOptionsMachine, {
     appId,
+    appName: appName(appId),
     settings,
     loadSettings: false,
     preferences,
@@ -425,6 +476,7 @@ function AppLaunchOptions({ appId }: { appId: string }) {
                 />
               ),
             },
+            optionsTab(activeViewId, "Active"),
             optionsTab("local", "Local"),
             optionsTab("global", "Global"),
             ...api.groups.map((group) =>

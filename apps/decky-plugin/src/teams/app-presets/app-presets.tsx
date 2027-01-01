@@ -28,7 +28,6 @@ import { StateMessage } from "../../components/state-message"
 import { TabLoading } from "../../components/tab-loading"
 import { usePresetSettings } from "./use-preset-settings"
 import { PluginProvider } from "../../components/plugin-provider"
-import { presetPersistence } from "../../stores"
 import { presetRestorationKey } from "../../queries/preset-persistence"
 import { routes } from "launch-options-core/shared"
 import { recipeStores } from "../../adapters/decky/recipe-store"
@@ -89,9 +88,10 @@ export function AppPresets({
   appid: string
   onReset: () => void
 }) {
-  const { settings, loading, queryClient, toProfileKey } = usePresetSettings()
+  const { settings, loading, queryClient, toProfileKey, services } =
+    usePresetSettings()
   const restoring = useQuery(
-    presetRestorationQuery(presetRestorationKey, presetPersistence),
+    presetRestorationQuery(presetRestorationKey, services.presetPersistence),
     queryClient,
   ).isPending
   const [configuration, setConfiguration] = useState(recipeStores.read)
@@ -247,7 +247,7 @@ export function AppPresets({
                               operation.current?.abort()
                               operation.current = new AbortController()
                               const modal = showModal(
-                                <PluginProvider>
+                                <PluginProvider services={services}>
                                   <PresetDialog
                                     preset={preset}
                                     signal={operation.current.signal}
@@ -298,7 +298,7 @@ export function PresetDialog({
     preset,
     inputs,
     catalog.data ?? [],
-    importRecipe,
+    (recipe, options) => importRecipe(recipe, inputs.services, options),
     onClose,
   )
   const { items, hasMissing, missingRecipes, unavailableRecipeIds } = api

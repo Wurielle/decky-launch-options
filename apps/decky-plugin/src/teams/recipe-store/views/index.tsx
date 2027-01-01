@@ -17,7 +17,7 @@ import { StoreRecipes } from "../store-recipes"
 import { StoreList } from "../store-list"
 
 export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
-  const { onNotify } = usePlugin()
+  const { onNotify, services } = usePlugin()
   const [tab, setTab] = useState<string | undefined>(initialTab)
   const [readyToShow, setReadyToShow] = useState(true)
   const [stores, setStores] = useState<SavedStore[]>([])
@@ -74,6 +74,7 @@ export function RecipeStorePage({ initialTab }: { initialTab?: "stores" }) {
                       onClick={() => {
                         const modal = showModal(
                           <ModalWrapper
+                            services={services}
                             title="Add recipe store"
                             onClose={() => modal.Close()}
                           >

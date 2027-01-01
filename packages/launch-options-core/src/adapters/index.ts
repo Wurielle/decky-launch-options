@@ -6,10 +6,13 @@ export type LaunchOptionSort =
   | "global-alphabetical"
   | "global-active"
 
+export type DefaultTab = "local" | "active"
+
 export interface PreferencesState {
   autoManageByScope: Record<string, boolean>
   useHierarchy: boolean
   showCommands: boolean
+  defaultTab: DefaultTab
   launchOptionSort: LaunchOptionSort
 }
 

@@ -91,6 +91,10 @@ test("preset Off commands count and sort as active only after explicit selection
   }
   api().resetSelection()
   await settle()
+  check(true)
+  assert.equal(api().pendingConfirmation.type, "resetSelection")
+  api().confirm()
+  await settle()
   check(false)
 })
 

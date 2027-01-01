@@ -1,4 +1,5 @@
 interface Window {
+  dloRestorationAccount?: number
   dloLaunchOptionsRestored?: Promise<
     Record<string, import("./adapters/decky/steam").RestoredAppLaunchOptions>
   >

@@ -146,10 +146,11 @@ export async function exercise(bundle, rpc) {
     props("DialogButton").filter((b) => b["aria-label"] === label)
   const code = bundle.replace(
     "export { index as default };",
-    "return {PluginProvider,AppLaunchOptions,settingsService,preferencesStore};",
+    "const services = createPluginServices(); return {PluginProvider,AppLaunchOptions,services,settingsService:services.settings,preferencesStore:services.preferences};",
   )
   assert(code !== bundle, "Build must retain Rollup export names")
-  const load = new Function(
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+  const load = new AsyncFunction(
     "window",
     "SteamClient",
     "localStorage",
@@ -174,7 +175,7 @@ export async function exercise(bundle, rpc) {
         },
       },
     )
-  let m = make(),
+  let m = await make(),
     key = 0
   // Steam controls require the same React context identity, with a separate cache.
   let providers = new Map(),
@@ -201,7 +202,7 @@ export async function exercise(bundle, rpc) {
         [...providers].reduce(
           (child, [ctx, val]) =>
             h(ctx, { value: val === query ? cache : val }, child),
-          h(m.PluginProvider, { key: ++key }, el),
+          h(m.PluginProvider, { services: m.services, key: ++key }, el),
         ),
       ),
     )
@@ -349,46 +350,42 @@ export async function exercise(bundle, rpc) {
     const restart = async () => {
       flush(() => root.render(null))
       m.settingsService.dispose()
-      m = make()
+      m = await make()
       await rpc("prepare")
     }
     await restart()
 
-    // Probe host methods that can return normally even when I/O failed.
     if (await rpc("probeFailures")) {
       await open(portal)
-      const problems = []
       const previous = await files()
       await rpc("denyHistory")
-      const first = notes.length
       await choose("Show")
       const modal = dialogs.at(-1)
       mount(modal.el.props.children)
+      const reload = () =>
+        props("DialogButton").find((p) => p.children === "Reload")
       await wait(
-        () =>
-          box.textContent.includes(empty) ||
-          notes.length > first ||
-          box.textContent.includes("Failed"),
-        "Unreadable history",
+        () => box.textContent.includes("Failed to load backups") && reload(),
+        "Unreadable history offers Reload",
       )
-      if (box.textContent.includes(empty) && notes.length === first)
-        problems.push("Show presented unreadable backups as empty")
+      assert(!box.textContent.includes(empty), "No false empty state")
+      await rpc("writable", "backups", true)
+      await act(() => reload().onClick())
+      await wait(() => rows().length === previous.length, "Reload history")
+      assert(!box.textContent.includes("Failed"), "Read error cleared")
       modal.Close()
       await open(portal)
+      await rpc("denyHistory")
       const start = notes.length
       await choose("Delete all")
       await confirm(true)
       await wait(() => notes.length > start, "Delete all response")
       await rpc("writable", "backups", true)
-      if (
-        notes
-          .slice(start)
-          .includes("Deleted original launch options backups") &&
-        equal(await files(), previous)
+      assert(
+        equal(notes.slice(start), ["Failed to delete backups"]) &&
+          equal(await files(), previous),
+        "Refused delete preserves history without a success notice",
       )
-        problems.push(
-          "Delete all reported success with the original files still on disk",
-        )
       await click("Revert")
       await wait(
         () => fields[portal] === edited && button("Apply"),
@@ -397,25 +394,25 @@ export async function exercise(bundle, rpc) {
       const blocked = "DLO_QA=blocked %command%"
       fields[portal] = blocked
       await open(portal)
+      const before = await rpc("get_settings")
       await rpc("writable", "backups", false)
       const n = notes.length
       await click("Apply")
       await wait(() => notes.length > n, "Apply response")
-      const saved = await profile()
       await rpc("writable", "backups", true)
       assert(
-        fields[portal] === blocked || saved.originalLaunchOptions === blocked,
-        "Original lost on failed backup",
+        equal(notes.slice(n), ["Failed to apply DLO command"]) &&
+          fields[portal] === blocked &&
+          equal(before, await rpc("get_settings")) &&
+          equal(previous, await files()),
+        "Failed Apply leaves command, settings and history intact",
       )
-      if (
-        !(await files()).includes(blocked) &&
-        notes.slice(n).includes("Applied DLO command") &&
-        !notes.slice(n).some((s) => /fail|warn|backup/i.test(s))
+      await capture(portal, blocked)
+      assert(
+        (await profile()).originalLaunchOptions === blocked &&
+          equal(await files(), [blocked, ...previous]),
+        "Successful retry saves both Original and history",
       )
-        problems.push(
-          "Apply saved Original but silently missed the history entry",
-        )
-      assert(!problems.length, problems.join(" | "))
       await check("I/O failures are reported accurately")
       return
     }

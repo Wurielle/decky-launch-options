@@ -21,18 +21,21 @@ interface BackupsSchema {
     platform: PlatformAdapter
     capabilities: StoreCapabilities
     profileKey: string
+    inlineLoadError?: boolean
     onNotify?: (notification: Notification) => void
     onRestored?: () => void
   }
   state: "loading" | "ready" | "confirmingDelete" | "restoring"
   context: {
     backups: Backup[]
+    loadError: string | null
     pending: Backup | null
     confirmationId: number
     restoreId: number
   }
   event:
     | { type: "BACKUPS_UPDATED"; backups: Backup[]; error: Error | null }
+    | { type: "RELOAD" }
     | { type: "RESTORE"; backupId: string; reviewed?: Backup }
     | { type: "RESTORE_FINISHED"; restored: boolean }
     | { type: "LATE_RESTORE"; restoreId: number }
@@ -41,6 +44,7 @@ interface BackupsSchema {
     | ConfirmationEvent
   action:
     | "updateBackups"
+    | "reload"
     | "select"
     | "clear"
     | "restoreOrCopy"
@@ -87,6 +91,7 @@ export const backupsMachine = createMachine<BackupsSchema>({
     confirmationId: bindable(() => ({ defaultValue: 0 })),
     restoreId: bindable(() => ({ defaultValue: 0, sync: true })),
     backups: bindable<Backup[]>(() => ({ defaultValue: [] })),
+    loadError: bindable<string | null>(() => ({ defaultValue: null })),
     pending: bindable<Backup | null>(() => ({ defaultValue: null })),
   }),
   effects: ["observeBackups"],
@@ -113,6 +118,11 @@ export const backupsMachine = createMachine<BackupsSchema>({
     ready: {
       entry: ["clear"],
       on: {
+        RELOAD: {
+          guard: ({ context }) => context.get("loadError") !== null,
+          target: "loading",
+          actions: ["reload"],
+        },
         LATE_RESTORE: {
           guard: ({ context, event }) =>
             event.restoreId === context.get("restoreId"),
@@ -219,11 +229,25 @@ export const backupsMachine = createMachine<BackupsSchema>({
       },
     },
     actions: {
+      reload({ prop }) {
+        const settings = prop("settings")
+        const { queryKey } = settings.backupsQuery(prop("profileKey"))
+        void settings.queryClient.refetchQueries(
+          { queryKey, exact: true },
+          { cancelRefetch: false },
+        )
+      },
       updateBackups({ context, event, prop }) {
         if (event.type !== "BACKUPS_UPDATED") return
         context.set("backups", event.backups)
-        if (event.error)
-          prop("onNotify")?.(failure("Failed to load backups", event.error))
+        const notice = event.error
+          ? failure("Failed to load backups", event.error)
+          : null
+        context.set(
+          "loadError",
+          notice ? `${notice.title}. ${notice.body}` : null,
+        )
+        if (notice && !prop("inlineLoadError")) prop("onNotify")?.(notice)
       },
       select({ context, event }) {
         context.set("confirmationId", (id) => id + 1)
@@ -363,6 +387,8 @@ export function connect(service: Service<BackupsSchema>) {
   return {
     state: state.get(),
     backups,
+    loadError: context.get("loadError"),
+    reload: () => send({ type: "RELOAD" }),
     pendingConfirmation: pending
       ? {
           type: "deleteBackup" as const,

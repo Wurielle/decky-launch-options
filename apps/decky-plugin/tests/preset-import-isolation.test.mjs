@@ -7,7 +7,7 @@ import {
 import { presetActions } from "./preset-actions-fixture.mjs"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
-import { spawnSync } from "node:child_process"
+import { resolveGame } from "./e2e/fixture.mjs"
 import { test } from "node:test"
 import { sourceModule } from "./source-module.mjs"
 
@@ -89,24 +89,7 @@ function fixture(initial = original()) {
   }
 }
 function runtime(settings, appid) {
-  // Import the real runner as a module: resolve only; never invoke its executable entry point.
-  const result = spawnSync(
-    "python3",
-    [
-      "-B",
-      "-c",
-      `import json, sys\nfrom run import get_final_args_details\nsettings, appid = json.load(sys.stdin)\nsys.argv = ['run.py', '/owned/game']\nprint(json.dumps(get_final_args_details(settings, appid)))`,
-    ],
-    {
-      cwd: new URL("../../../", import.meta.url),
-      input: JSON.stringify([settings, appid]),
-      encoding: "utf8",
-      timeout: 10000,
-    },
-  )
-  assert.equal(result.error, undefined)
-  assert.equal(result.status, 0, result.stderr)
-  return JSON.parse(result.stdout)
+  return resolveGame(settings, appid, "/owned/game")
 }
 
 test("catalog imports update existing IDs across stores and branches while preserving global and app selections", async () => {

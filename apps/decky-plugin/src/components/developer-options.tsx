@@ -5,9 +5,10 @@ import { debugLaunchOptions } from "../debug-launch-options"
 import { batchCreateLaunchOptionsEventType } from "launch-options-core/shared"
 import { DebugLogModal } from "./debug-log-modal"
 import { BrowseLogsButton } from "./browse-logs-button"
-import { PluginProvider } from "./plugin-provider"
+import { PluginProvider, usePlugin } from "./plugin-provider"
 
 export function DeveloperOptions() {
+  const { services } = usePlugin()
   const [showMore, setShowMore] = useState(false)
 
   return (
@@ -29,7 +30,7 @@ export function DeveloperOptions() {
               layout="below"
               onClick={() => {
                 const modalResult = showModal(
-                  <PluginProvider>
+                  <PluginProvider services={services}>
                     <DebugLogModal onClose={() => modalResult.Close()} />
                   </PluginProvider>,
                 )

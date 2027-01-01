@@ -43,6 +43,7 @@ function harness(settings, catalogs = new Map()) {
   const cells = new WeakMap()
   let current, cursor
   const fixture = {
+    services: { presetPersistence: { ready: Promise.resolve() } },
     modals: [],
     menus: [],
     navigations: [],

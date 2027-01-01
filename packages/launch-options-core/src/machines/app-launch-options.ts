@@ -12,16 +12,22 @@ import type { SettingsService } from "../settings-service.ts"
 import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
 import { createProfileActions } from "../settings/profile-actions.ts"
 import type { SetSettings } from "../settings/types.ts"
-import { launchOptionTargets } from "../utils/settings.ts"
+import {
+  getEnabledLaunchOptionIds,
+  launchOptionTargets,
+  ownValue,
+} from "../utils/settings.ts"
 import {
   type ConfirmationEvent,
   connectConfirmation,
   matchesConfirmation,
 } from "./confirmation.ts"
 import type { LaunchOption } from "../shared.ts"
+import { notificationName } from "./notification.ts"
 import {
-  countActiveLaunchOptions,
-  runsOffCommandWhenUnchecked,
+  effectiveLaunchOptionCommand,
+  globalValueIds,
+  isGlobalLaunchOption,
   toHierarchicalLaunchOptions,
   type LaunchOptionScope,
 } from "../utils/launch-options.ts"
@@ -37,11 +43,13 @@ type Confirmation =
     }
   | { type: "deleteGroup"; group: string; ids: string[] }
   | { type: "deleteAllBackups" }
+  | { type: "resetSelection" }
 
 type Pending = { dialog: Confirmation; targets: LaunchOption[] }
 
 function stillReviewed({ dialog, targets }: Pending, options: LaunchOption[]) {
-  if (dialog.type === "deleteAllBackups") return true
+  if (dialog.type === "deleteAllBackups" || dialog.type === "resetSelection")
+    return true
   // Rename applies to the whole group. Deletions only apply to the exact
   // records reviewed, so unrelated additions need not invalidate a dialog.
   if (dialog.type === "renameGroup")
@@ -64,6 +72,7 @@ type Schema = {
     sync: ReturnType<typeof createLaunchOptionsSyncService>
     preferences: PreferencesStore
     appId: string
+    appName?: string
     /** Set to false when the host owns loading, retries and error feedback. */
     loadSettings?: boolean
     onNotify?: (notification: Notification) => void
@@ -193,7 +202,14 @@ function controls(inputs: Inputs) {
   }
 }
 
-const builtInTabs = new Set(["local", "global", "__advanced", "__presets"])
+export const activeViewId = "__active"
+const builtInTabs = new Set([
+  activeViewId,
+  "local",
+  "global",
+  "__advanced",
+  "__presets",
+])
 
 // Keep ordinary group IDs stable. Escape the prefix itself so even a group
 // named "group:local" is distinct from a group named "local".
@@ -219,50 +235,54 @@ function optionLists(inputs: Service<Schema>) {
   const options = store.state.launchOptions
   const { launchOptionSort, useHierarchy, showCommands } =
     prop("preferences").state
-  const globalIds = new Set(
-    options
-      .filter((item) => item.enableGlobally && item.valueId)
-      .map((item) => item.valueId),
+  const globalIds = globalValueIds(options)
+  const checkedIds = getEnabledLaunchOptionIds(
+    options,
+    ownValue(store.state.profiles, key),
+  )
+  const activeIds = new Set(
+    actions.getAppActiveLaunchOptions(key).map((item) => item.id),
   )
   const groups = [
     ...new Set(options.map((item) => item.group).filter(Boolean)),
   ].sort((a, b) => a.localeCompare(b))
-  const checked = (item: LaunchOption) =>
-    actions.getAppLaunchOptionState(key, item.id)
-  const count = (items: LaunchOption[]) =>
-    countActiveLaunchOptions(items, key, actions.getAppLaunchOptionState)
+  const checked = (item: LaunchOption) => checkedIds.has(item.id)
+  const active = (item: LaunchOption) => activeIds.has(item.id)
+  const count = (items: LaunchOption[]) => items.filter(active).length
 
   function rows(items: LaunchOption[]) {
     const hierarchy = toHierarchicalLaunchOptions(
       items,
       useHierarchy,
       launchOptionSort,
-      key,
-      actions.getAppLaunchOptionState,
+      active,
     )
+    const byValueId = new Map<string, LaunchOption[]>()
+    // Dropdown choices follow creation order, independent of the row sort.
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (!item.valueId) continue
+      const siblings = byValueId.get(item.valueId) ?? []
+      siblings.push(item)
+      byValueId.set(item.valueId, siblings)
+    }
     const seen = new Set<string>()
     return hierarchy.flatMap((row) => {
       const { launchOption } = row
       const { valueId } = launchOption
       if (valueId && seen.has(valueId)) return []
       seen.add(valueId)
-      // Dropdown choices follow creation order, independent of the row sort.
-      const choices = valueId
-        ? items.filter((item) => item.valueId === valueId).reverse()
-        : []
+      const choices = byValueId.get(valueId) ?? []
       const selectedOption = choices.find(checked)
-      const isChecked = checked(launchOption)
+      const option = selectedOption ?? launchOption
       return [
         {
           ...row,
-          isChecked,
-          isOffActive:
-            !isChecked &&
-            runsOffCommandWhenUnchecked(
-              launchOption,
-              key,
-              actions.getAppLaunchOptionState,
-            ),
+          isChecked: checked(launchOption),
+          isActive: active(option),
+          command: active(option)
+            ? effectiveLaunchOptionCommand(option, checked(option))
+            : "",
           choices,
           selectedOption,
           // A selection on another tab (or no selection) leaves this picker
@@ -279,10 +299,7 @@ function optionLists(inputs: Service<Schema>) {
       global: LaunchOption[] = []
     for (const item of options) {
       if ((item.group || "") !== group) continue
-      const isGlobal = item.valueId
-        ? globalIds.has(item.valueId)
-        : item.enableGlobally
-      if (isGlobal) global.push(item)
+      if (isGlobalLaunchOption(item, globalIds)) global.push(item)
       else local.push(item)
     }
     return { local, global }
@@ -293,7 +310,7 @@ function optionLists(inputs: Service<Schema>) {
       count(local) +
       Number(
         prop("store").capabilities.originalLaunchOptions &&
-          !!actions.getAppOriginalLaunchOptions(key),
+          !!actions.getAppOriginalLaunchOptions(key).trim(),
       ),
     global: count(global),
   }
@@ -304,6 +321,25 @@ function optionLists(inputs: Service<Schema>) {
       return [group, { local: rows(local), global: rows(global) }] as const
     }),
   )
+  // Source tabs partition the active commands, including Original in Local.
+  tabCounts[activeViewId] = Object.values(tabCounts).reduce((a, b) => a + b, 0)
+  const ungrouped = { local: rows(local), global: rows(global) }
+  function activeItems(scope: LaunchOptionScope) {
+    // Keep each group's sort and dropdown choices. Promote descendants when
+    // an inactive parent disappears, without joining unrelated hierarchies.
+    return ["", ...groups].flatMap((group) => {
+      const items = group ? groupedItems[group] : ungrouped
+      const parents: number[] = []
+      return items[scope].flatMap((row) => {
+        while (parents.length && parents[parents.length - 1] >= row.indentLevel)
+          parents.pop()
+        if (!row.isActive) return []
+        const indentLevel = parents.length
+        parents.push(row.indentLevel)
+        return [{ ...row, indentLevel }]
+      })
+    })
+  }
   const groupSectionOrder: LaunchOptionScope[] = launchOptionSort.startsWith(
     "global",
   )
@@ -312,8 +348,9 @@ function optionLists(inputs: Service<Schema>) {
   return {
     groups,
     groupTabId,
-    localItems: rows(local),
-    globalItems: rows(global),
+    localItems: ungrouped.local,
+    globalItems: ungrouped.global,
+    activeItems,
     groupedItems,
     tabCounts,
     groupSectionOrder,
@@ -380,14 +417,14 @@ function failure(title: string, error: unknown): Notification {
 
 function edit(params: Params<Schema>) {
   const { prop, context, event } = params
-  const { update, store } = prop("settings")
+  const { update, store, isActive } = prop("settings")
   const notify = prop("onNotify")
   // A synchronous listener can enqueue another save before this call returns.
   // Observe our own promise, including when the page has since unmounted.
   const save: SetSettings = (recipe) => {
-    void update(recipe).catch((error) =>
-      notify?.(failure("Failed to save launch options", error)),
-    )
+    void update(recipe).catch((error) => {
+      if (isActive()) notify?.(failure("Failed to save launch options", error))
+    })
   }
   const actions = {
     ...createLaunchOptionActions(save),
@@ -397,9 +434,6 @@ function edit(params: Params<Schema>) {
   const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
-    case "RESET_SELECTION":
-      actions.resetAppLaunchOptionSelection(key)
-      break
     case "TOGGLE_OPTION": {
       const rendered =
         event.rendered ?? options.find((item) => item.id === event.id)
@@ -451,7 +485,9 @@ function edit(params: Params<Schema>) {
       if (!review || !stillReviewed(review, options)) return
       const { dialog: pending, targets } = review
       if (pending.type === "deleteAllBackups") return
-      if (pending.type === "renameGroup") {
+      if (pending.type === "resetSelection") {
+        actions.resetAppLaunchOptionSelection(key)
+      } else if (pending.type === "renameGroup") {
         actions.updateLaunchOptionsGroup(
           pending.group,
           pending.nextGroup,
@@ -480,7 +516,12 @@ function edit(params: Params<Schema>) {
 function request({ prop, context, event }: Params<Schema>) {
   context.set("confirmationId", (id) => id + 1)
   const options = prop("settings").store.state.launchOptions
-  if (event.type === "RENAME_GROUP" || event.type === "REQUEST_DELETE_GROUP") {
+  if (event.type === "RESET_SELECTION") {
+    context.set("pending", { dialog: { type: "resetSelection" }, targets: [] })
+  } else if (
+    event.type === "RENAME_GROUP" ||
+    event.type === "REQUEST_DELETE_GROUP"
+  ) {
     const { group } = event
     const targets = options.filter((item) => item.group === group)
     if (
@@ -526,11 +567,13 @@ function execute(params: Params<Schema>) {
   let active = true
   async function run(): Promise<Notification | undefined> {
     if (event.type === "CONFIRM") {
+      const name = notificationName(prop("appName")) ?? "this app"
       context.set("pending", null)
       await settings.deleteAllBackups(key)
       return {
         tone: "success",
         title: "Deleted original launch options backups",
+        body: `All original launch options backups for ${name} have been deleted.`,
       }
     }
     if (event.type === "BROWSE_OVERRIDE") {
@@ -595,7 +638,7 @@ function execute(params: Params<Schema>) {
             : "Failed to restore app launch options"
     const notification = failure(title, error)
     if (active) finish(notification)
-    else prop("onNotify")?.(notification)
+    else if (settings.isActive()) prop("onNotify")?.(notification)
   })
   return () => {
     active = false
@@ -604,14 +647,20 @@ function execute(params: Params<Schema>) {
 
 export const appLaunchOptionsMachine = createMachine<Schema>({
   initialState: () => "loading",
-  context: ({ bindable }) => ({
+  context: ({ bindable, prop }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0, sync: true })),
     snapshot: bindable<StoreAppSnapshot | null>(() => ({
       defaultValue: null,
       sync: true,
     })),
     revision: bindable(() => ({ defaultValue: 0 })),
-    tab: bindable(() => ({ defaultValue: "local", sync: true })),
+    tab: bindable(() => ({
+      defaultValue:
+        prop("preferences").state.defaultTab === "active"
+          ? activeViewId
+          : "local",
+      sync: true,
+    })),
     pending: bindable<Pending | null>(() => ({
       defaultValue: null,
       sync: true,
@@ -636,7 +685,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
     ready: {
       on: {
         SELECT_TAB: { guard: "available", actions: ["selectTab"] },
-        RESET_SELECTION: { guard: "available", actions: ["edit"] },
+        RESET_SELECTION: { guard: "available", actions: ["request"] },
         TOGGLE_OPTION: { guard: "available", actions: ["edit"] },
         SELECT_VALUE_ID: { guard: "available", actions: ["edit"] },
         DUPLICATE_OPTION: { guard: "available", actions: ["edit"] },
@@ -705,11 +754,13 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       execute,
       subscribe(params) {
         const { prop, context, send } = params
+        const settings = prop("settings")
+        if (!settings.isActive()) return
+        let active = true
         const appId = prop("appId")
         const key = profileKey(params)
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
-        const settings = prop("settings")
         const stopReadOnly = settings.readOnly?.subscribe(refresh)
         // Settings unlock the editor even if Steam never answers. Only live
         // command operations require an authoritative app snapshot.
@@ -729,12 +780,13 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         })
         if (!waitingForSettings) send({ type: "SETTINGS_READY" })
         else if (prop("loadSettings") !== false)
-          void settings.load().catch((error) =>
+          void settings.load().catch((error) => {
+            if (!active || !settings.isActive()) return
             send({
               type: "ERROR",
               notification: failure("Failed to load settings", error),
-            }),
-          )
+            })
+          })
         let stopApp: (() => void) | undefined
         try {
           stopApp = prop("store").subscribeApp(appId, (snapshot) => {
@@ -748,6 +800,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
           })
         }
         return () => {
+          active = false
           stopPreferences()
           stopReadOnly?.()
           stopSettings()
@@ -766,7 +819,8 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       request,
       clear: ({ context }) => context.set("pending", null),
       notify: ({ prop, event }) => {
-        if (event.notification) prop("onNotify")?.(event.notification)
+        if (event.notification && prop("settings").isActive())
+          prop("onNotify")?.(event.notification)
       },
     },
   },

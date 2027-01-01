@@ -1,0 +1,123 @@
+.details {
+  --start: calc(var(--page-x) + var(--panel-width) + var(--panel-gap));
+  position: relative;
+  padding-block: var(--page-y);
+  padding-inline: var(--start) var(--page-x);
+  container: details / inline-size;
+}
+
+.page {
+  --clearance: 0px;
+  scroll-padding-block: var(--page-y) calc(var(--page-y) + var(--clearance));
+  mask: linear-gradient(black 0 0) center / 100% calc(100% - 2 * var(--page-y))
+    no-repeat;
+}
+
+/* Keep the insets scrollable while preventing clicks on masked controls. */
+.page::before,
+.page::after {
+  content: "";
+  display: block;
+  position: sticky;
+  z-index: 1;
+  height: var(--page-y);
+}
+
+.page::before {
+  top: 0;
+}
+
+.page::after {
+  bottom: 0;
+}
+
+.page[data-command] {
+  --clearance: calc(var(--command-height, 0px) + 24px);
+}
+
+.command {
+  position: absolute;
+  bottom: var(--page-y);
+  inset-inline-start: var(--start);
+  width: min(100cqi - var(--page-gutter, 0px), 720px);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 2 * var(--page-y));
+}
+
+.commandText {
+  max-height: 96px;
+}
+
+.commandText[data-mode="pretty"] {
+  max-height: min(36vh, 240px);
+}
+
+/* Fit the full options column, the section gap and at least 320px of command. */
+@container details (min-width: 1064px) {
+  .page[data-command] {
+    --clearance: 0px;
+  }
+
+  .command {
+    top: var(--page-y);
+    bottom: auto;
+    inset-inline-start: calc(var(--start) + 744px);
+    width: min(100cqi - 744px, 560px);
+  }
+
+  .commandText,
+  .commandText[data-mode="pretty"] {
+    max-height: none;
+  }
+}
+
+.tree {
+  --indent: 28px;
+  --gap: var(--chakra-spacing-2);
+  --branch: 1px solid var(--dlo-border);
+  flex-shrink: 0;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.tree > li + li,
+.tree .tree > li {
+  padding-top: var(--gap);
+}
+
+.tree .tree > li {
+  position: relative;
+  padding-left: var(--indent);
+}
+
+/* Each sibling owns the full vertical segment alongside its subtree. */
+.tree .tree > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--indent) / 2);
+  border-left: var(--branch);
+}
+
+.tree .tree > li > .content {
+  position: relative;
+}
+
+/* Anchor the branch to the middle of the card, independent of its children. */
+.tree .tree > li > .content::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  bottom: 50%;
+  width: calc(var(--indent) / 2);
+  border-bottom: var(--branch);
+}
+
+.tree .tree > li:last-child > .content::before {
+  top: calc(-1 * var(--gap));
+  border-left: var(--branch);
+  border-bottom-left-radius: 8px;
+}

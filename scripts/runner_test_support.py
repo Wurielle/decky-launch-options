@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("runner_plugin", ROOT / "main.py")
@@ -12,6 +13,14 @@ with patch.dict(sys.modules, decky=SimpleNamespace(DECKY_USER_HOME="/unused", DE
     spec.loader.exec_module(plugin)
 
 
-def install_runner(home):
-    with patch.object(plugin.decky, "DECKY_USER_HOME", str(home)):
-        plugin._install_runner()
+@contextmanager
+def runner_home(home, package=ROOT):
+    with patch.multiple(plugin, SETTINGS_FOLDER_PATH=str(home / ".dlo"),
+                        SETTINGS_BACKUP_FOLDER_PATH=str(home / ".dlo.backup"),
+                        PLUGIN_DIR=package):
+        yield
+
+
+def install_runner(home, package=ROOT):
+    with runner_home(home, package):
+        plugin.Plugin()._install_runner()

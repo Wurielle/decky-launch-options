@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { settle } from "launch-options-core/testing/machine"
 import { appPage } from "./advanced-page.mjs"
 import { journey } from "./fixture.mjs"
 import { hollow, marker, portal } from "./launches.mjs"
@@ -98,4 +99,70 @@ test("Advanced opt-out unlocks only Portal's Revert and can be turned off after 
   assert.equal(optOut(p).checked, false)
   assert.equal(disabled(p, "Revert"), true)
   assert.equal(disabled(h, "Reset"), true)
+})
+
+test("Advanced confirms only this app's selection reset and permits retry after a refused save", async (t) => {
+  const notes = []
+  const games = await journey(t, (n) => notes.push(n))
+  const { p, h, step, platform, fields } = games
+  await games.importRecipe()
+  await step(p().apply)
+  await step(() => p().toggleOption("skip", true))
+  await step(() => h().toggleOption("skip", true))
+  await step(() => p().selectTab("__advanced"))
+  notes.length = 0
+  let pending
+  const page = appPage(portal, games, undefined, (api, dialog) => {
+    pending = dialog && { api, dialog }
+  })
+  const before = structuredClone(platform.data)
+  assert.equal(before.profiles[portal].state.skip, true)
+  const open = async () => {
+    const button = page().at(-1)
+    assert.equal(button.label, "Reset launch options selection")
+    assert.equal(button.disabled, false)
+    button.onClick()
+    await settle()
+    page()
+    assert.deepEqual(pending.dialog, {
+      title: "Reset launch options selection",
+      description:
+        "Do you want to reset the launch options selection for this app?",
+      okText: "Reset",
+      cancelFirst: true,
+    })
+    assert.deepEqual(platform.data, before)
+    return pending.api
+  }
+  const stale = await open()
+  await step(stale.cancel)
+  assert.equal(p().pendingConfirmation, null)
+  const save = platform.saveSettings.bind(platform)
+  platform.saveSettings = async () => {
+    throw Error("Permission denied")
+  }
+  const failed = await open()
+  await step(stale.confirm)
+  assert.equal(p().pendingConfirmation.type, "resetSelection")
+  await assert.rejects(step(failed.confirm), /Permission denied/)
+  await settle()
+  assert.equal(p().pendingConfirmation, null)
+  assert.deepEqual(platform.data, before)
+  assert.deepEqual(
+    notes.map((n) => n.title),
+    ["Failed to save launch options"],
+  )
+  platform.saveSettings = t.mock.fn(save)
+  const retry = await open()
+  await step(() => {
+    retry.confirm()
+    retry.confirm()
+  })
+  assert.equal(platform.saveSettings.mock.callCount(), 1)
+  const after = structuredClone(before)
+  after.profiles[portal].state = {}
+  assert.deepEqual(platform.data, after)
+  assert.equal(fields.get(portal), "launcher")
+  assert.equal(p().originalLaunchOptions, marker)
+  assert.equal(p().activeTab, "__advanced")
 })

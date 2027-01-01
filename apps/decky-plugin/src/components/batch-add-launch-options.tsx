@@ -1,3 +1,4 @@
+import type { PluginServices } from "../stores"
 import { useMachine } from "@zag-js/react"
 import {
   connectRecipeImport,
@@ -87,7 +88,7 @@ export function BatchAddLaunchOptions({
       bAllowFullSize
     >
       <Focusable flow-children="column">
-        <DialogHeader>Decky Launch Options</DialogHeader>
+        <DialogHeader>Launch Options</DialogHeader>
         <p style={{ margin: "0 0 12px", fontSize: 16 }}>
           An application would like to add the following {importItems}. Please
           review them carefully before accepting. {api.defaultWarning}
@@ -315,7 +316,7 @@ export function BatchAddLaunchOptions({
               disabled={!api.canSubmit}
               onClick={ifSupported(api.submit)}
             >
-              Add to Decky Launch Options
+              Add to Launch Options
             </DialogButtonPrimary>
             <DialogButton
               style={{ flex: 1 }}
@@ -375,19 +376,22 @@ function CommandCode({ value }: { value: string }) {
 
 export function batchCreateLaunchOptions(
   launchOptions: Partial<LaunchOption>[],
+  services: PluginServices,
 ) {
-  showImportDialog(launchOptions)
+  showImportDialog(launchOptions, services)
 }
 
 export function importRecipe(
   recipe: Recipe,
+  services: PluginServices,
   options: { save?: RecipeImportSave; signal?: AbortSignal } = {},
 ) {
-  return showImportDialog(recipe, options)
+  return showImportDialog(recipe, services, options)
 }
 
 function showImportDialog(
   initialRecipe: RecipeInput,
+  services: PluginServices,
   { save, signal }: { save?: RecipeImportSave; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve) => {
@@ -409,7 +413,7 @@ function showImportDialog(
     }
     const abort = () => finish(false)
     const modalResult = showModal(
-      <PluginProvider>
+      <PluginProvider services={services}>
         <BatchAddLaunchOptions
           initialRecipe={initialRecipe}
           signal={lifecycle.signal}

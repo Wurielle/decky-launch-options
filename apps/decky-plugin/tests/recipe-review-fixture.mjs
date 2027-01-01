@@ -64,48 +64,63 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   "@tanstack/react-store": dataURL(
     `export const useStore = (store, select = value => value) => select(store.state);`,
   ),
-  "../adapters/decky": dataURL(
-    `export const platformAdapter = {}, storeAdapter = {};`,
-  ),
-  "../stores": dataURL(`
-    export const launchOptionsSyncService = {}, preferencesStore = {};
-    export const settingsService = {
-      readOnly: {get state(){return globalThis.__dloRecipeFixture.readOnly}},
-      load: async () => globalThis.__dloRecipeFixture.settings,
-      store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
-      persisted: () => globalThis.__dloRecipeFixture.settings,
-      committedSettings: error => globalThis.__dloRecipeFixture.service?.committedSettings(error),
-      lateCommit: error => globalThis.__dloRecipeFixture.service?.lateCommit(error),
-      lateWarning: error => globalThis.__dloRecipeFixture.service?.lateWarning(error),
-      isActive: () => globalThis.__dloRecipeFixture.service?.isActive() ?? true,
-      update: mutate => globalThis.__dloRecipeFixture.update(mutate),
-    };
-  `),
 })
+const services = {
+  lifecycle: { active: true },
+  settings: {
+    readOnly: {
+      get state() {
+        return fixture.readOnly
+      },
+    },
+    load: async () => fixture.settings,
+    store: {
+      get state() {
+        return fixture.settings
+      },
+      subscribe: () => () => {},
+    },
+    persisted: () => fixture.settings,
+    committedSettings: (error) => fixture.service?.committedSettings(error),
+    lateCommit: (error) => fixture.service?.lateCommit(error),
+    lateWarning: (error) => fixture.service?.lateWarning(error),
+    isActive: () => fixture.service?.isActive() ?? true,
+    update: (mutate) => fixture.update(mutate),
+  },
+}
 const { PluginProvider } = await import(provider)
 const platformModule = (platform) =>
   dataURL(`export const deckyRecipePlatform = ${JSON.stringify(platform)};`)
 export async function dialogForPlatform(platform) {
-  const url = await sourceModule("src/components/batch-add-launch-options.tsx", {
-    "../utils/recipe-environment": platformModule(platform),
-    "launch-options-core/shared": import.meta
-      .resolve("launch-options-core/shared"),
-    "launch-options-core/machines": import.meta
-      .resolve("launch-options-core/machines"),
-    "@zag-js/react": dataURL(
-      `export const useMachine = (machine, props) => globalThis.__dloRecipeFixture.useMachine(machine, props);`,
-    ),
-    "./plugin-provider": provider,
-    react,
-    "react/jsx-runtime": jsx,
-    "@decky/ui": ui,
-    "react-icons/fa": dataURL(`export const FaGlobe='FaGlobe';`),
-    "./modal-scroll-content": dataURL(
-      `export const ModalScrollContent='ModalScrollContent';`,
-    ),
-    "./state-message": stateMessage,
-  })
-  return import(url)
+  const url = await sourceModule(
+    "src/components/batch-add-launch-options.tsx",
+    {
+      "../utils/recipe-environment": platformModule(platform),
+      "launch-options-core/shared": import.meta
+        .resolve("launch-options-core/shared"),
+      "launch-options-core/machines": import.meta
+        .resolve("launch-options-core/machines"),
+      "@zag-js/react": dataURL(
+        `export const useMachine = (machine, props) => globalThis.__dloRecipeFixture.useMachine(machine, props);`,
+      ),
+      "./plugin-provider": provider,
+      react,
+      "react/jsx-runtime": jsx,
+      "@decky/ui": ui,
+      "react-icons/fa": dataURL(`export const FaGlobe='FaGlobe';`),
+      "./modal-scroll-content": dataURL(
+        `export const ModalScrollContent='ModalScrollContent';`,
+      ),
+      "./state-message": stateMessage,
+    },
+  )
+  const dialog = await import(url)
+  return {
+    importRecipe: (recipe, options) =>
+      dialog.importRecipe(recipe, services, options),
+    batchCreateLaunchOptions: (items) =>
+      dialog.batchCreateLaunchOptions(items, services),
+  }
 }
 const dialog = await dialogForPlatform("linux")
 
@@ -167,7 +182,7 @@ beforeEach((t) => {
     },
   }
   globalThis.__dloRecipeFixture = fixture
-  nodes(PluginProvider({ children: null }))
+  nodes(PluginProvider({ services, children: null }))
 })
 
 function nodes(element) {

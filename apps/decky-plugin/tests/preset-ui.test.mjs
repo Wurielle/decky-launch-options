@@ -9,7 +9,7 @@ import { boundaries as host, harness, ui } from "./preset-ui-fixture.mjs"
 const boundaries = {
   ...host,
   "./use-preset-settings": dataURL(
-    `export const usePresetSettings=()=>({...globalThis.__presetUI.actions,toProfileKey:id=>id,onNotify:(n)=>globalThis.__presetUI.notifications.push(n)});`,
+    `export const usePresetSettings=()=>({...globalThis.__presetUI.actions,services:globalThis.__presetUI.services,toProfileKey:id=>id,onNotify:(n)=>globalThis.__presetUI.notifications.push(n)});`,
   ),
   "../../components/plugin-provider": dataURL(
     `export const PluginProvider='PluginProvider';`,
@@ -24,9 +24,6 @@ const boundaries = {
     }});
     export const useConfirmation=()=>{};
   `),
-  "../../stores": dataURL(
-    `export const presetPersistence={ready:Promise.resolve()};`,
-  ),
   "../../queries/preset-persistence": dataURL(
     `export const presetRestorationKey=["preset-persistence-ready"];`,
   ),
@@ -430,7 +427,7 @@ test("the per-app launch options page wires Presets and the Advanced selection r
       `export * from '${ui}'; export const NavEntryPositionPreferences={},ToggleField='ToggleField'; export const useParams=()=>({appid:'1903340'});export const findModule=()=>({TabCount:'count'});`,
     ),
     "../../../../components/plugin-provider": dataURL(
-      `export const usePlugin=()=>globalThis.__presetUI.actions;export const useConfirmation=()=>{};`,
+      `export const usePlugin=()=>globalThis.__presetUI.actions;export const useConfirmation=(api, prompt)=>{if(prompt) globalThis.__presetUI.review={api,prompt}};`,
     ),
     "launch-options-core/machines": import.meta
       .resolve("launch-options-core/machines"),
@@ -511,6 +508,11 @@ test("the per-app launch options page wires Presets and the Advanced selection r
   assert.equal(reset.props.layout, undefined)
   assert.equal(reset.props.disabled, false)
   reset.props.onClick()
+  await tick()
+  f.render(page)
+  assert.deepEqual(ctx.platform.data.profiles["1903340"].state, { x: true })
+  assert.equal(f.review.prompt.title, "Reset launch options selection")
+  f.review.api.confirm()
   await tick()
   assert.deepEqual(ctx.platform.data.profiles["1903340"], {
     state: {},
@@ -1203,10 +1205,7 @@ test("a reviewed re-import that still lacks a reference reports it as skipped, n
   }
   button(f.render(element), "Add Renderer recipe").props.onClick()
   await tick()
-  button(
-    f.render(f.modals[0].element),
-    "Add to Decky Launch Options",
-  ).props.onClick()
+  button(f.render(f.modals[0].element), "Add to Launch Options").props.onClick()
   await tick()
   assert.equal(f.writes.length, 1)
   const tree = f.render(element)
@@ -1265,10 +1264,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
       JSON.stringify(presetQueryOptions(store, "1903340", () => {}).queryKey),
       { presets: [preset], errors: [] },
     ],
-    [
-      JSON.stringify(catalogQuery(store.store, assert.fail).queryKey),
-      [recipe],
-    ],
+    [JSON.stringify(catalogQuery(store.store, assert.fail).queryKey), [recipe]],
   ])
   const f = harness(
     {
@@ -1307,6 +1303,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
     "PluginProvider",
     "Decky modal roots need the shared plugin services",
   )
+  assert.equal(modal.element.props.services, f.services)
   let review = f.render(modal.element)
   assert.ok(
     review.some((node) => node?.type === "ModalScrollContent"),
@@ -1330,6 +1327,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
   importButton.props.onClick()
   await tick()
   const importModal = f.modals[1]
+  assert.equal(importModal.element.props.services, f.services)
   const importReview = f.render(importModal.element)
   assert.ok(
     importReview.includes(
@@ -1339,7 +1337,7 @@ test("published app fixture flows through the preset dialog, existing recipe rev
     ),
   )
   assert.equal(f.writes.length, 0)
-  button(importReview, "Add to Decky Launch Options").props.onClick()
+  button(importReview, "Add to Launch Options").props.onClick()
   await tick()
   assert.equal(f.writes.length, 1)
   assert.equal(importModal.closed, true)
@@ -1634,10 +1632,7 @@ test("preset recovery cannot save a stale protected preview, even on retry", asy
     return f.modals.at(-1)
   }
   const submit = async (modal) => {
-    button(
-      f.render(modal.element),
-      "Add to Decky Launch Options",
-    ).props.onClick()
+    button(f.render(modal.element), "Add to Launch Options").props.onClick()
     await tick()
   }
 
@@ -1776,10 +1771,7 @@ test("reviewed recovery imports available options while preserving globally prot
   button(f.render(element), "Add Renderer recipe").props.onClick()
   await tick()
   assert.equal(f.writes.length, 0)
-  button(
-    f.render(f.modals[0].element),
-    "Add to Decky Launch Options",
-  ).props.onClick()
+  button(f.render(f.modals[0].element), "Add to Launch Options").props.onClick()
   await tick()
   assert.equal(f.writes.length, 1)
   for (const option of before.launchOptions)

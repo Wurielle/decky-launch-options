@@ -15,30 +15,37 @@ const activeColor = "oklch(80.9% 0.105 251.813)"
 function commandDescription({
   launchOption,
   isChecked,
-  isOffActive,
   selectedOption,
+  isActive,
+  command,
 }: Row) {
   if (launchOption.valueId) {
-    return selectedOption?.on ? (
-      <span style={{ color: activeColor }}>ON: {selectedOption.on}</span>
+    return isActive ? (
+      <span style={{ color: activeColor }}>ON: {command}</span>
     ) : (
       selectedOption?.valueName || selectedOption?.name || "None"
     )
   }
+  const on = launchOption.on.trim()
+  const off = launchOption.off.trim()
   return (
     <>
-      {launchOption.on && (
-        <span style={{ color: isChecked ? activeColor : undefined }}>
-          ON: {launchOption.on}
+      {on && (
+        <span
+          style={{ color: isActive && isChecked ? activeColor : undefined }}
+        >
+          ON: {on}
         </span>
       )}
-      {launchOption.on && launchOption.off && " | "}
-      {launchOption.off && (
-        <span style={{ color: isOffActive ? activeColor : undefined }}>
-          OFF: {launchOption.off}
+      {on && off && " | "}
+      {off && (
+        <span
+          style={{ color: isActive && !isChecked ? activeColor : undefined }}
+        >
+          OFF: {off}
         </span>
       )}
-      {!launchOption.on && !launchOption.off && "None"}
+      {!on && !off && "None"}
     </>
   )
 }
@@ -46,12 +53,14 @@ function commandDescription({
 export function LaunchOptionList({
   api,
   items,
+  showGroup,
   focusTargetId,
   onFocusTarget,
   onEdit,
 }: {
   api: AppApi
   items: Row[]
+  showGroup?: boolean
   focusTargetId?: string
   onFocusTarget: (id: string) => void
   onEdit: (id: string) => void
@@ -64,7 +73,20 @@ export function LaunchOptionList({
       <Field
         key={focusId}
         indentLevel={row.indentLevel}
-        label={row.displayName}
+        label={
+          showGroup ? (
+            <>
+              {row.indentLevel ? row.displayName : launchOption.name}
+              {launchOption.group && (
+                <span style={{ marginLeft: 8, fontSize: 12, opacity: 0.7 }}>
+                  {launchOption.group}
+                </span>
+              )}
+            </>
+          ) : (
+            row.displayName
+          )
+        }
         description={
           api.showCommands ? (
             <span style={{ color: "oklch(55.4% 0.046 257.417)" }}>

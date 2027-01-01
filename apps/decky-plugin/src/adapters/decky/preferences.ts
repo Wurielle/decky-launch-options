@@ -2,8 +2,25 @@ import type {
   PlatformAdapter,
   PreferencesState,
 } from "launch-options-core/adapters"
+import { steamPreferences } from "launch-options-core/account-preferences"
 
 const key = "decky-launch-options-settings"
+
+export function accountPreferences(
+  account: number | undefined,
+  isCurrent: () => boolean,
+) {
+  return steamPreferences(account, preferences.load, (data) => {
+    if (account !== undefined && !isCurrent())
+      throw new Error("Library changed. Reload before editing.")
+    // Older releases still read the legacy fallback, never the active
+    // account's private switches.
+    preferences.save({
+      ...data,
+      autoManageByScope: data.autoManageByScope ?? {},
+    })
+  })
+}
 
 type SavedPreferences = Partial<PreferencesState> & {
   syncedAutoManageByScope?: Record<string, boolean>
@@ -12,7 +29,7 @@ type SavedPreferences = Partial<PreferencesState> & {
   autoUpdateLaunchOptions?: boolean
 }
 
-export const preferences: PlatformAdapter["preferences"] = {
+export const preferences = {
   load() {
     const raw = localStorage.getItem(key)
     if (!raw) return {}
@@ -64,7 +81,10 @@ export const preferences: PlatformAdapter["preferences"] = {
     }
     return { ...other, autoManageByScope: scopes }
   },
-  save(state) {
+  save(
+    state: Partial<PreferencesState> &
+      Pick<PreferencesState, "autoManageByScope">,
+  ) {
     // Older plugin releases still read the individual switches.
     localStorage.setItem(
       key,
@@ -81,4 +101,4 @@ export const preferences: PlatformAdapter["preferences"] = {
       }),
     )
   },
-}
+} satisfies PlatformAdapter["preferences"]

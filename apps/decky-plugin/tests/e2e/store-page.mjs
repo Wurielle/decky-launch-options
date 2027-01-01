@@ -16,9 +16,6 @@ const host = {
   "../../components/plugin-provider": provider,
   "../../../components/plugin-provider": provider,
   "@tanstack/react-store": dataURL("export const useStore=store=>store.state;"),
-  "../../stores": dataURL(`
-    export const presetPersistence={get ready(){return globalThis.__presetUI.persistence.ready}};
-  `),
 }
 
 const cache = new Map()
@@ -55,7 +52,7 @@ export async function storePage(t, settings, fetcher) {
     clearTimeout() {},
   })
   window.addEventListener(importRecipeEventType, (event) =>
-    importRecipe(event.detail),
+    importRecipe(event.detail, f.plugin.services),
   )
   const online = onlineManager.isOnline()
   const original = ["window", "localStorage", "__presetUI"].map((key) => [
@@ -110,6 +107,7 @@ export async function storePage(t, settings, fetcher) {
       return observer.getCurrentResult()
     }
     f.persistence = createPresetPersistence(settings.queryClient, storage)
+    f.plugin.services = { presetPersistence: f.persistence }
     await f.persistence.start()
   }
   await start()

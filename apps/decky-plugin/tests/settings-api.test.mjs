@@ -39,14 +39,11 @@ async function start(t) {
     "launch-options-core/shared": shared,
     "launch-options-core/utils": utils,
     "launch-options-core/settings/profile-actions": profileActions,
-    "./stores": { settingsService: settings, launchOptionsSyncService: sync },
     "./adapters/decky": {
-      launchOptionsLifecycle: { active: true },
+      platformAdapter: { getInfo: async () => ({}) },
       readAppLaunchOptions: async () => store.command,
       appLaunchOptionsIncludesSupportedDloCommand: (command) =>
         command === "launcher",
-      storeAdapter: store,
-      platformAdapter: { getInfo: async () => ({}) },
     },
   }
   const window = new EventTarget()
@@ -56,7 +53,15 @@ async function start(t) {
     (name) => modules[name],
     window,
   )
-  t.after(exports.registerAppLaunchOptionsApi())
+  t.after(
+    exports.registerAppLaunchOptionsApi({
+      settings,
+      sync,
+      store,
+      platform: modules["./adapters/decky"].platformAdapter,
+      lifecycle: { active: true },
+    }),
+  )
   const request = (type, detail = {}) =>
     new Promise((onResult) =>
       window.dispatchEvent(
