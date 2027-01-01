@@ -178,8 +178,13 @@ Desktop browser previews keep store data in the current tab across reloads.
   Never execute the draft, reread Steam or save settings for a preview.
 
   Keep the **Pretty** / **Inline** selector visible and remember the choice
-  locally. Default to **Pretty**. Show **Loading...** while pending and
-  **Failed to load launch command** with **Retry** on failure. Retry only
+  locally. Default to **Pretty**. Size the panel to its contents and scroll
+  long output inside it. While an edit or retry is pending, keep the last
+  measured height of the expanded preview. Start compact on first expansion.
+  Show a small spinner without visible text as soon as a preview is pending,
+  including during the edit debounce. Show the result as soon as it is ready.
+  Synchronous previews skip the spinner.
+  Show **Failed to load launch command** with **Retry** on failure. Retry only
   the current preview. Hide stale output and copy in both states. Ignore
   late results after edits, app changes or collapse. **Inline → Copy to
   clipboard** copies the entire preview regardless of selection.

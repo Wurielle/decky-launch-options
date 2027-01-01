@@ -1,20 +1,29 @@
 import {
   Box,
   Button,
+  Center,
   Flex,
   IconButton,
   SegmentGroup,
+  Spinner,
   Textarea,
 } from "@chakra-ui/react"
 import type { Settings } from "launch-options-core/shared"
 import { parseCommandDisplay } from "launch-options-core/utils"
 import { Copy } from "lucide-react"
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import styles from "./current-command-content.module.css"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { windowsTokens } from "./options"
 import { previewRunnerCommand } from "./runner"
-import { ErrorBanner, StateMessage } from "./state-message"
+import { ErrorBanner } from "./state-message"
 import { Toast } from "./toast"
 
 const preference = "dlo.desktop.currentCommandMode"
@@ -165,9 +174,34 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
   const [mode, setMode] = useState(initialMode)
   const { command, retry } = useCommandPreview(appId, source)
   const preview = command?.trim() ? command : windowsShortcut ? "" : "%command%"
+  const pending = command === undefined && !retry
+  const content = useRef<HTMLDivElement>(null)
+  const lastSize = useRef<{ appId: string; height: number }>()
+
+  // Keep the bottom-anchored panel in place only while replacing a result
+  // or retrying an error. Settled content always sizes itself.
+  useLayoutEffect(() => {
+    const node = content.current!
+    if (pending) {
+      if (lastSize.current?.appId === appId)
+        node.style.height = `${lastSize.current.height}px`
+      return () => {
+        node.style.height = ""
+      }
+    }
+    const measure = () => {
+      const { height } = node.getBoundingClientRect()
+      if (height) lastSize.current = { appId, height }
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [appId, pending])
 
   return (
     <Flex
+      ref={content}
       className={className}
       data-mode={mode}
       direction="column"
@@ -203,18 +237,24 @@ export const CurrentCommandContent = memo(function CurrentCommandContent({
           _checked={{ bg: "bg.emphasized", color: "brand.emphasis" }}
         />
       </SegmentGroup.Root>
-      {command === undefined ? (
+      {retry ? (
         <Box px="3" pb="2" overflowY="auto">
-          {retry ? (
-            <ErrorBanner message="Failed to load launch command">
-              <Button size="xs" onClick={retry}>
-                Retry
-              </Button>
-            </ErrorBanner>
-          ) : (
-            <StateMessage role="status">Loading...</StateMessage>
-          )}
+          <ErrorBanner message="Failed to load launch command">
+            <Button size="xs" onClick={retry}>
+              Retry
+            </Button>
+          </ErrorBanner>
         </Box>
+      ) : pending ? (
+        <Center flexGrow="1" pb="2">
+          <Spinner
+            role="status"
+            aria-label="Preparing launch command"
+            size="sm"
+            color="brand.solid"
+            _motionReduce={{ animation: "none" }}
+          />
+        </Center>
       ) : mode === "inline" ? (
         <InlineCommand command={preview} />
       ) : (

@@ -12,7 +12,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { CurrentCommandContent } from "./current-command-content"
 
 const view = (source: Settings | string, appId = "100") => (
@@ -46,13 +46,53 @@ async function select(mode: "Inline" | "Pretty") {
   )
 }
 
+const resizes = new WeakMap<Element, () => void>()
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private resize: () => void) {}
+      observe(node: Element) {
+        resizes.set(node, this.resize)
+      }
+      disconnect() {}
+    },
+  )
+})
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
   clearMocks()
   Reflect.deleteProperty(navigator, "clipboard")
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   localStorage.clear()
+})
+
+test("shows the spinner throughout the debounce and immediately replaces it with a fast result", async () => {
+  vi.useFakeTimers()
+  const invoke = vi.fn().mockResolvedValue("%command% -new")
+  mockIPC(invoke)
+  const { rerender } = render(view("-manual"))
+  expect(screen.queryByRole("status")).toBeNull()
+  expect(within(preview()).getByText("-manual")).toBeTruthy()
+  rerender(view(normalizeSettings({})))
+  const spinner = screen.getByRole("status", {
+    name: "Preparing launch command",
+  })
+  expect(getComputedStyle(spinner.parentElement!).animationDelay).toMatch(
+    /^$|^0s$/,
+  )
+  expect(getComputedStyle(spinner.parentElement!).opacity).not.toBe("0")
+  expect(screen.queryByLabelText("Launch command preview")).toBeNull()
+  await act(async () => vi.advanceTimersByTimeAsync(149))
+  expect(invoke).not.toHaveBeenCalled()
+  expect(screen.getByRole("status")).toBe(spinner)
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(invoke).toHaveBeenCalledOnce()
+  expect(screen.queryByRole("status")).toBeNull()
+  expect(within(preview()).getByText("-new")).toBeTruthy()
 })
 
 test("coalesces drafts and never lets previous edits or profiles restore stale output or Copy", async () => {
@@ -75,14 +115,25 @@ test("coalesces drafts and never lets previous edits or profiles restore stale o
       await vi.advanceTimersByTimeAsync(200)
     })
   const pending = () => {
-    expect(screen.getByText("Loading...")).toBeTruthy()
+    const spinner = screen.getByRole("status", {
+      name: "Preparing launch command",
+    })
+    expect(spinner.textContent).toBe("")
+    expect(screen.queryByText("Loading...")).toBeNull()
     expect(screen.queryByLabelText("Launch command preview")).toBeNull()
     expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
+    return spinner
   }
   const { rerender, unmount } = render(view(draft("-one")))
+  const spinner = pending()
+  const content = spinner.closest<HTMLElement>(".commandText")!
+  expect(content.style.height).toBe("")
+  vi.spyOn(content, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 600, 84),
+  )
   rerender(view(draft("-two")))
   rerender(view(draft("-three")))
-  pending()
+  expect(pending()).toBe(spinner)
   expect(invoke).not.toHaveBeenCalled()
   await tick()
   expect(invoke).toHaveBeenCalledExactlyOnceWith("preview_command", {
@@ -96,15 +147,19 @@ test("coalesces drafts and never lets previous edits or profiles restore stale o
   expect(copy().disabled).toBe(false)
   rerender(view(draft("-four")))
   pending()
+  expect(content.style.height).toBe("84px")
   await tick()
   const latest = draft("-five")
   rerender(view(latest))
+  expect(content.style.height).toBe("84px")
   await tick()
   await act(async () => requests[2]("%command% -five"))
   await act(async () => requests[1]("-stale"))
   expect(field().value).toBe("%command% -five")
+  expect(content.style.height).toBe("")
   rerender(view(latest, "201"))
   pending()
+  expect(content.style.height).toBe("")
   await tick()
   expect(invoke).toHaveBeenLastCalledWith("preview_command", {
     appId: 201,
@@ -119,6 +174,56 @@ test("coalesces drafts and never lets previous edits or profiles restore stale o
   unmount()
   await tick()
   expect(invoke).toHaveBeenCalledTimes(4)
+})
+
+test("holds the last measured height only during edits and Retry, then lets the new command size itself", async () => {
+  const long = "%command% " + "-test ".repeat(100)
+  const invoke = vi
+    .fn()
+    .mockRejectedValueOnce("failed")
+    .mockResolvedValueOnce(long)
+  mockIPC(invoke)
+  const { rerender } = render(view("%command%"))
+  const controls = screen.getByRole("radiogroup", {
+    name: "Launch command view",
+  })
+  const content = controls.parentElement!
+  const size = vi.spyOn(content, "getBoundingClientRect")
+  expect(content.style.height).toBe("")
+  size.mockReturnValue(new DOMRect(0, 0, 600, 76.5))
+  resizes.get(content)!()
+  rerender(view(normalizeSettings({})))
+  const pending = (height: string) => {
+    expect(content.style.height).toBe(height)
+    expect(content.firstElementChild).toBe(controls)
+    expect(
+      screen.getByRole("status", { name: "Preparing launch command" }),
+    ).toBeTruthy()
+    expect(screen.queryByLabelText("Launch command preview")).toBeNull()
+    expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
+  }
+  pending("76.5px")
+  size.mockReturnValue(new DOMRect(0, 0, 600, 94))
+  fireEvent.click(radio("Inline"))
+  const retry = await screen.findByRole("button", { name: "Retry" })
+  expect(content.style.height).toBe("")
+  expect(radio("Inline").checked).toBe(true)
+  expect(screen.queryByLabelText("Launch command preview")).toBeNull()
+  expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
+  fireEvent.click(retry)
+  pending("94px")
+  await waitFor(() => expect(field().value).toBe(long))
+  expect(content.style.height).toBe("")
+  expect(field().rows).toBe(2)
+  expect(getComputedStyle(field()).overflowY).toBe("auto")
+  expect(copy().disabled).toBe(false)
+  await select("Pretty")
+  expect(content.style.height).toBe("")
+  expect(getComputedStyle(preview()).overflowY).toBe("auto")
+  rerender(view("%command%"))
+  expect(content.style.height).toBe("")
+  expect(within(preview()).getAllByRole("listitem")).toHaveLength(1)
+  expect(invoke).toHaveBeenCalledTimes(2)
 })
 
 test("switches between the exact preview and ordered, individually readable tokens", async () => {

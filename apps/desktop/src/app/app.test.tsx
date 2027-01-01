@@ -2691,7 +2691,10 @@ test("hiding the command discards late results and Retry reloads only the previe
   expect(screen.queryByLabelText("Launch command preview")).toBeNull()
   expect(screen.queryByLabelText("Copy to clipboard")).toBeNull()
   fireEvent.click(button("Retry"))
-  expect(screen.getByText("Loading...")).toBeTruthy()
+  expect(
+    screen.getByRole("status", { name: "Preparing launch command" }),
+  ).toBeTruthy()
+  expect(screen.queryByText("Loading...")).toBeNull()
   await waitFor(() =>
     expect(inlinePreview().value).toBe("%command% -recovered"),
   )
