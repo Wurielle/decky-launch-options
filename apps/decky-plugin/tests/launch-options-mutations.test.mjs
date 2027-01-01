@@ -330,6 +330,101 @@ test("Decky rejects an in-flight reply and a delayed Steam callback across a swi
   assert.deepEqual(fixture.writes, [])
 })
 
+test("a backend-only account switch blocks stale preference saves", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  let saved
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () => saved,
+      setItem: (_, data) => {
+        saved = data
+      },
+    },
+  })
+  t.after(() => {
+    if (descriptor)
+      Object.defineProperty(globalThis, "localStorage", descriptor)
+    else delete globalThis.localStorage
+  })
+  let id = 42
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: id })
+  const services = (await fixture.loadStores()).createPluginServices()
+  t.after(() => services.settings.dispose())
+  await services.settings.load()
+  await services.savePreferences((state) => {
+    state.autoManageByScope.steam = false
+  })
+  const original = saved
+  assert.equal(JSON.parse(saved).autoManageByAccount["steam.42"].steam, false)
+  id = 43
+  await assert.rejects(
+    services.savePreferences((state) => {
+      state.autoManageByScope.steam = true
+    }),
+    /Library changed/,
+  )
+  assert.equal(saved, original)
+  assert.equal(services.preferences.state.autoManageByScope.steam, false)
+})
+
+test("late login adopts an unconfirmed save and keeps edits fenced through recovery", async (t) => {
+  await bindAccount(0, null)
+  const fence = {}
+  window.dloSettingsWritesByAccount = { "steam.42": fence }
+  const previous = createSettingsService(fixture.platform, undefined, { fence })
+  await previous.load()
+  previous.actions.setAppOriginalLaunchOptions("7", "--held")
+  const saving = previous.flush().catch(() => {})
+  await waitForSave()
+  previous.dispose()
+  const { settings } = (await fixture.loadStores()).createPluginServices()
+  t.after(() => settings.dispose())
+  fixture.switchUser(42)
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await settings.load()
+  assert.equal(settings.readOnly.state, true)
+  await assert.rejects(
+    settings.update(() => {}),
+    /pending/,
+  )
+  fixture.release()
+  await saving
+  await settle()
+  assert.equal(settings.readOnly.state, false)
+  assert.equal(settings.persisted().profiles[7].originalLaunchOptions, "--held")
+  assert.equal(fixture.saves, 1)
+})
+
+test("late login inherits a backup insertion and waits before clearing history", async (t) => {
+  await bindAccount(0, null)
+  const fence = {}
+  window.dloSettingsWritesByAccount = { "steam.42": fence }
+  const gate = Promise.withResolvers()
+  fixture.platform.saveBackup = () => gate.promise
+  const previous = createSettingsService(fixture.platform, undefined, { fence })
+  const saving = previous.saveBackup("7", "--before")
+  previous.dispose()
+  const { settings, platform } = (
+    await fixture.loadStores()
+  ).createPluginServices()
+  t.after(() => settings.dispose())
+  fixture.switchUser(42)
+  fixture.infoRequest = async () => ({ ...info, ACTIVE_USER: 42 })
+  await settings.load()
+  let clears = 0
+  platform.deleteAllBackups = async () => {
+    clears++
+  }
+  platform.listBackups = async () => []
+  const clearing = settings.deleteAllBackups("7")
+  await settle()
+  assert.equal(clears, 0)
+  gate.resolve()
+  await Promise.all([clearing, saving])
+  assert.equal(clears, 1)
+})
+
 test("a reused factory binds a new account without reviving the previous login", async () => {
   const first = await bindAccount(42)
   await first.platformAdapter.loadSettings()

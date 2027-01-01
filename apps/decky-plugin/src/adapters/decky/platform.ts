@@ -29,6 +29,10 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return accountPreferences(this.account, this.isCurrent)
   }
 
+  verifyPreferences() {
+    return this.session.verifyPreferences?.()
+  }
+
   isCurrent = () => {
     const info = this.cachedInfo
     return (
@@ -56,7 +60,7 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return result
   }
 
-  loadSettings = async () => {
+  async signIn() {
     // Decky may initialize before login. Retry on the existing settings load
     // path, but never rebind services that have already owned an account.
     if (this.awaitingLogin) {
@@ -72,6 +76,10 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
         }
       }
     }
+    return this.account
+  }
+  loadSettings = async () => {
+    if (this.awaitingLogin) await this.signIn()
     // loginusers.vdf may still be catching up with a completed Steam login.
     // Re-check the backend on retry, keeping the Steam binding fixed.
     if (

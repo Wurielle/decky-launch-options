@@ -13,6 +13,7 @@ export function createDeckyAdapters(onSignIn?: (account: number) => void) {
       ? session
       : {
           retry: session.retry,
+          verifyPreferences: undefined,
           isCurrent: () => false,
           account: undefined,
           legacy: false,

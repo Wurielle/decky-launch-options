@@ -82,6 +82,7 @@ function fixture(t) {
     store,
     preferences,
     lifecycle: { active: true },
+    savePreferences: (update) => preferences.setState(update),
   }
   const { PluginProvider, usePlugin, useConfirmation } = component(
     "plugin-provider",

@@ -65,10 +65,17 @@ export default definePlugin(() => {
   })
   const menuPatches = contextMenuPatch(services)
   const libraryAppPatchResult = libraryAppPatch(services)
+  // Decky may still be signing in during the first settings load. Keep the
+  // account and promise together, and check ownership only when used.
+  const restorationAccount = window.dloRestorationAccount
   const previousRestoration =
-    window.dloRestorationAccount === platformAdapter.account
+    platformAdapter.awaitingLogin ||
+    restorationAccount === platformAdapter.account
       ? window.dloLaunchOptionsRestored
       : undefined
+  const ownsRestoration = () =>
+    !platformAdapter.awaitingLogin &&
+    restorationAccount === platformAdapter.account
   const { retiredHandoffs } = launchOptionsLifecycle
   let stopStartup = () => {}
   const stopped = new Promise<undefined>((resolve) => {
@@ -116,7 +123,8 @@ export default definePlugin(() => {
     })
     .then((ready) => {
       if (!ready || !launchOptionsLifecycle.active) return
-      const [restored, settings, info, hasShellScript] = ready
+      const [pending, settings, info, hasShellScript] = ready
+      const restored = ownsRestoration() ? pending : undefined
       if (!settings || !hasShellScript) return
       // Queue recovery before any page or API Apply can replace a wrapper
       // left in the reload handoff with the bare launcher.
@@ -173,7 +181,8 @@ export default definePlugin(() => {
     ready,
     (appid, current, scope, explicit) => {
       const restored = handoffs?.[appid]
-      if (!restored || retiredHandoffs.has(appid)) return undefined
+      if (!ownsRestoration() || !restored || retiredHandoffs.has(appid))
+        return undefined
       const profile = settingsService.persisted()?.profiles[appid]
       if (
         profile?.originalLaunchOptions !==
@@ -239,7 +248,7 @@ export default definePlugin(() => {
         previousRestoration,
         Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
-        const restored = { ...pending }
+        const restored = ownsRestoration() ? { ...pending } : {}
         for (const appid of retiredHandoffs) delete restored[appid]
         // A missing-launcher recovery has already restored Steam. Preserve
         // its provenance through reload if an edit has since reached disk.

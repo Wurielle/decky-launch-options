@@ -25,16 +25,18 @@ const launchOptionSortOptions: Array<{
 ]
 
 export function PluginSettings() {
-  const { preferences, store, onNotify, loading } = usePlugin()
+  const { preferences, store, onNotify, loading, services } = usePlugin()
   const save = (update: Parameters<typeof preferences.setState>[0]) => {
-    try {
-      preferences.setState(update)
-    } catch {
+    const failed = () =>
       onNotify({
         tone: "error",
         title: "Unable to save plugin preferences",
         body: "Your plugin preferences could not be saved.",
       })
+    try {
+      services.savePreferences(update)?.catch(failed)
+    } catch {
+      failed()
     }
   }
   const {

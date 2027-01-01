@@ -68,6 +68,8 @@ function mount({
       : { strLaunchOptions: current }
   const platformAdapter = {
     account,
+    awaitingLogin:
+      account === undefined && window.dloRestorationAccount !== undefined,
     observeInfo(notify) {
       let active = true
       infoReady.then((value) => {
@@ -315,6 +317,22 @@ function manualHandoff() {
     1: { originalLaunchOptions: "", managedLaunchOptions: info.COMMAND },
   })
   current = ""
+}
+
+for (const account of [42, 43]) {
+  test(`late sign-in to account ${account} only resumes its own manual handoff`, async () => {
+    manualHandoff()
+    window.dloRestorationAccount = 42
+    const gate = Promise.withResolvers()
+    const plugin = mount({ settingsReady: gate.promise })
+    plugin.platformAdapter.account = account
+    plugin.platformAdapter.awaitingLogin = false
+    gate.resolve(settings)
+    await flush()
+    assert.equal(current, account === 42 ? info.COMMAND : "")
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
 }
 
 test("a reload into another account ignores the previous manual restoration", async () => {
