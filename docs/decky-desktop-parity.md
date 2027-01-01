@@ -156,7 +156,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   reflection and skip it for shortcuts. Show the store icon and name
   beside the last played date or **Never played**. Show the same store
   beside **App ID** in details. For non-Steam shortcuts, show **Shortcut**
-  without a store icon in both places. Keep the platform tab orders. The
+  without a store icon in both places. Refresh the grid or list on entry,
+  window focus and visibility restoration. Keep loaded cards interactive
+  during automatic and manual refreshes, preserving search, view, scroll
+  and focus. After **Run** hands off to Steam, refresh on the library page
+  and allow one delayed recheck if Steam's **Last played** is unchanged.
+  Keep the platform tab orders. The
   audited plugin puts Advanced and Presets before Local, Global and groups.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
 - **Desktop tools.** Keep Active, group search, cross-group launch option

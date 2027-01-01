@@ -47,7 +47,8 @@ export async function getLibrary() {
       usesRunner: false,
       runner: undefined,
     }
-  if (library.usesRunner) library.runner = await readRunner(library.activeUser)
+  if (library.usesRunner)
+    return { ...library, runner: await readRunner(library.activeUser) }
   return library
 }
 

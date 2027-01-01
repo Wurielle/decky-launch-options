@@ -1,3 +1,6 @@
+import { isTauri } from "@tauri-apps/api/core"
+import { TauriEvent } from "@tauri-apps/api/event"
+import { getCurrentWindow } from "@tauri-apps/api/window"
 import { readRunner, type RunnerSnapshot } from "./runner"
 import { useEffect, useRef, useState } from "react"
 import {
@@ -6,7 +9,13 @@ import {
   type Catalog,
   type DesktopCore,
 } from "./desktop-core"
-import { getLibrary, readOptions, type LibrarySnapshot } from "./steam"
+import {
+  getLibrary,
+  readOptions,
+  runApp,
+  type InstalledGame,
+  type LibrarySnapshot,
+} from "./steam"
 import { useToast } from "./toast"
 import type { Notification } from "launch-options-core/adapters"
 
@@ -18,9 +27,9 @@ export function useLibrary() {
   const [showRedists, setShowRedists] = useState(false)
   const [selectedId, setSelectedId] = useState<Destination>()
   const manager = typeof selectedId === "string" ? selectedId : undefined
-  const [operation, setOperation] = useState<
-    "refresh" | "background" | "read" | "idle"
-  >("refresh")
+  const [operation, setOperation] = useState<"refresh" | "read" | "idle">(
+    "refresh",
+  )
   const [notice, setNotice] = useState<string>()
   const [libraryError, setLibraryError] = useState<string>()
   const [currentSession, setSession] = useState<DesktopCore | Catalog>()
@@ -29,8 +38,11 @@ export function useLibrary() {
   const catalog = manager ? currentSession : undefined
   const active = useRef<DesktopCore | Catalog>()
   const request = useRef(0)
+  const refreshList = useRef<() => void>()
+  const account = useRef<number>()
+  const lastRun = useRef<{ app: InstalledGame; retryAt: number }>()
   const game = library?.games.find((item) => item.appId === selectedId)
-  const locked = operation === "refresh" || operation === "background"
+  const locked = operation === "refresh"
   const editable = !!(
     currentSession &&
     library?.canWrite &&
@@ -149,52 +161,95 @@ export function useLibrary() {
       if (id === request.current) setOperation("idle")
     }
   }
-  async function refresh(
-    preferredId?: number,
-    mode: "refresh" | "background" = "refresh",
-  ) {
-    if (active.current && !(await leave())) return
-    const id = ++request.current
-    setOperation(mode)
-    setLibraryError(undefined)
-    try {
-      const snapshot = await getLibrary()
-      if (id !== request.current) return
-      setLibrary(snapshot)
-      const next = snapshot.games.find((item) => item.appId === preferredId)
-      if (next) void read(next.appId, snapshot)
-      else {
-        setSelectedId(undefined)
-        setOperation("idle")
-      }
-    } catch (error) {
-      if (id !== request.current) return
-      setLibraryError(String(error))
-      setOperation("idle")
-    }
-  }
   useEffect(() => {
-    void refresh()
     return () => {
       request.current++
       active.current?.dispose()
     }
   }, [])
   useEffect(() => {
-    if (selectedId !== undefined || operation !== "idle") return
-    let refreshing = false
-    const onFocus = async () => {
-      if (refreshing) return
-      refreshing = true
+    if (selectedId !== undefined) return
+    // One scan at a time for this visit. leave() invalidates even a scan
+    // that finishes before the next page has mounted.
+    const id = request.current
+    let pending: Promise<void> | undefined
+    let retry: number | undefined
+    let scheduled: typeof lastRun.current
+    async function scan() {
+      if (account.current === undefined) {
+        setOperation("refresh")
+        setLibraryError(undefined)
+      }
       try {
-        await refresh(undefined, "background")
+        const next = await getLibrary()
+        if (id !== request.current) return
+        const app = lastRun.current?.app
+        if (
+          account.current !== next.activeUser ||
+          (app &&
+            next.games.find(
+              (item) =>
+                item.appId === app.appId && item.shortcutId === app.shortcutId,
+            )?.lastPlayed !== app.lastPlayed)
+        )
+          lastRun.current = undefined
+        account.current = next.activeUser
+        setLibrary(next)
+        setLibraryError(undefined)
+      } catch (error) {
+        if (id !== request.current) return
+        setLibraryError(String(error))
       } finally {
-        refreshing = false
+        pending = undefined
+        if (id === request.current) setOperation("idle")
       }
     }
-    window.addEventListener("focus", onFocus)
-    return () => window.removeEventListener("focus", onFocus)
-  }, [selectedId, operation])
+    function refresh() {
+      if (id !== request.current) return
+      pending ??= scan()
+      // Steam can acknowledge the URI before recording LastPlayed. Allow one
+      // delayed scan, including when returning from the editor right away.
+      const run = lastRun.current
+      if (!run || run === scheduled) return
+      scheduled = run
+      window.clearTimeout(retry)
+      const delay = run.retryAt - Date.now()
+      if (delay <= 0) {
+        lastRun.current = undefined
+        return
+      }
+      retry = window.setTimeout(async () => {
+        await pending
+        if (id !== request.current || run !== lastRun.current) return
+        lastRun.current = undefined
+        refresh()
+      }, delay)
+    }
+    function onVisible() {
+      if (!document.hidden) refresh()
+    }
+    refreshList.current = refresh
+    refresh()
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", onVisible)
+    let unlisten: (() => void) | undefined
+    if (isTauri()) {
+      void getCurrentWindow()
+        .listen(TauriEvent.WINDOW_FOCUS, refresh)
+        .then((stop) => {
+          if (id === request.current) unlisten = stop
+          else stop()
+        })
+        .catch(() => undefined) // DOM focus still works without native events.
+    }
+    return () => {
+      refreshList.current = undefined
+      window.clearTimeout(retry)
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", onVisible)
+      unlisten?.()
+    }
+  }, [selectedId])
   return {
     notify,
     toast,
@@ -206,12 +261,27 @@ export function useLibrary() {
     libraryError,
     editable,
     locked,
-    loading: operation === "refresh" || operation === "read",
+    loading: operation !== "idle",
     session,
     showRedists,
     setShowRedists,
-    refresh: () => {
-      if (!locked && !manager) void refresh(game?.appId)
+    refresh: () => refreshList.current?.(),
+    run: async (app: InstalledGame) => {
+      if (!library) return
+      const id = request.current
+      const current = () =>
+        id === request.current && account.current === library.activeUser
+      try {
+        if (game) await active.current?.flush()
+        if (!current()) return
+        await runApp(app, library.activeUser)
+      } catch (error) {
+        if (current()) throw error
+        return
+      }
+      if (!current()) return
+      lastRun.current = { app, retryAt: Date.now() + 3000 }
+      refreshList.current?.()
     },
     reload: () => {
       if (!locked && selectedId !== undefined && library)

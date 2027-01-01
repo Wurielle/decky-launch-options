@@ -155,6 +155,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   Reflect.deleteProperty(HTMLElement.prototype, "scrollTo")
   cleanup()
   localStorage.clear()
@@ -953,7 +954,108 @@ test("runs only the chosen app and reports a failed Steam handoff", async () => 
   expectBannerAction("Dismiss error")
   fireEvent.click(button("Dismiss error"))
   expect(screen.queryByRole("alert")).toBeNull()
+  expect(api.get_library).toHaveBeenCalledOnce()
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
+})
+
+function pendingScan(api: ReturnType<typeof start>) {
+  let finish!: (snapshot: LibrarySnapshot) => void
+  api.get_library.mockReturnValueOnce(
+    new Promise<LibrarySnapshot>((resolve) => {
+      finish = resolve
+    }),
+  )
+  return finish
+}
+
+function lighthouseFirst(): LibrarySnapshot {
+  return {
+    ...library,
+    games: [
+      game,
+      { ...library.games[1], lastPlayed: Math.floor(Date.now() / 1000) },
+    ],
+  }
+}
+
+test("Run joins a pending scan and rechecks once if Steam still reports the old time", async () => {
+  const api = start()
+  await screen.findByText("Lighthouse")
+  const finish = pendingScan(api)
+  vi.useFakeTimers()
+  fireEvent.focus(window)
+  await act(async () => fireEvent.click(button("Run Lighthouse")))
+  expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: 201 })
+  expect(button("Run Lighthouse").disabled).toBe(false)
+  await act(async () => vi.advanceTimersByTimeAsync(3500))
+  fireEvent.click(button("Refresh library"))
+  expect(api.get_library).toHaveBeenCalledTimes(2)
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
+  expect(screen.getByText(/Never played/)).toBeTruthy()
+  api.get_library.mockResolvedValueOnce(lighthouseFirst())
+  await act(async () => finish(library))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  expect(screen.getByText(/Just now/)).toBeTruthy()
+  await act(async () => vi.advanceTimersByTimeAsync(60000))
+  expect(api.get_library).toHaveBeenCalledTimes(3)
+})
+
+test("Run in details waits for Back before scanning and rechecks a delayed Last played", async () => {
+  const api = start()
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Lighthouse",
+    }),
+  )
+  await waitForOptions("-current")
+  vi.useFakeTimers()
+  await act(async () => fireEvent.click(button("Run")))
+  expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: 201 })
+  expect(api.get_library).toHaveBeenCalledOnce()
+  expect(editor().value).toBe("-current")
+  await act(async () => fireEvent.click(button("Back to apps")))
+  expect(api.get_library).toHaveBeenCalledTimes(2)
+  expect(screen.getByText(/Never played/)).toBeTruthy()
+  api.get_library.mockResolvedValueOnce(lighthouseFirst())
+  await act(async () => vi.advanceTimersByTimeAsync(3500))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  expect(api.get_library).toHaveBeenCalledTimes(3)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("a successful Run from the list refreshes immediately and never retries across accounts", async () => {
+  const api = start()
+  await screen.findByText("Lighthouse")
+  vi.useFakeTimers()
+  api.get_library.mockResolvedValueOnce(lighthouseFirst())
+  await act(async () => fireEvent.click(button("Run Lighthouse")))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  await act(async () => vi.advanceTimersByTimeAsync(3500))
+  expect(api.get_library).toHaveBeenCalledTimes(2)
+  api.get_library.mockResolvedValueOnce({ ...library, activeUser: 1235 })
+  await act(async () => fireEvent.click(button("Run Skylight")))
+  await act(async () => vi.advanceTimersByTimeAsync(3500))
+  expect(api.get_library).toHaveBeenCalledTimes(3)
+})
+
+test("a late Run completion cannot start a scan after navigation", async () => {
+  const api = start()
+  await screen.findByText("Lighthouse")
+  let finish!: () => void
+  api.run_app.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve
+    }),
+  )
+  fireEvent.click(button("Run Lighthouse"))
+  await openEditor()
+  await act(async () => finish())
+  expect(editor().value).toBe("-current")
+  expect(api.get_library).toHaveBeenCalledOnce()
+  vi.useFakeTimers()
+  await act(async () => fireEvent.click(button("Back to apps")))
+  await act(async () => vi.advanceTimersByTimeAsync(3500))
+  expect(api.get_library).toHaveBeenCalledTimes(2)
 })
 
 test("opens only the selected app folder from search and Advanced without running or saving", async () => {
@@ -1342,12 +1444,10 @@ test("focus refreshes the filtered library once and preserves the view", async (
   await screen.findByText("Skylight")
   fireEvent.click(button("List view"))
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Sky" } })
-  let finish!: (value: LibrarySnapshot) => void
-  api.get_library.mockReturnValueOnce(
-    new Promise<LibrarySnapshot>((resolve) => {
-      finish = resolve
-    }),
-  )
+  const finish = pendingScan(api)
+  const search = screen.getByRole<HTMLInputElement>("searchbox")
+  act(() => search.focus())
+  search.setSelectionRange(1, 2)
   fireEvent.focus(window)
   fireEvent.focus(window)
   await waitFor(() => expect(api.get_library).toHaveBeenCalledTimes(2))
@@ -1363,7 +1463,99 @@ test("focus refreshes the filtered library once and preserves the view", async (
   expect(screen.queryByText("Skylight")).toBeNull()
   expect(screen.queryByText("Lighthouse")).toBeNull()
   expect(button("List view").getAttribute("aria-pressed")).toBe("true")
+  expect(document.activeElement).toBe(search)
+  expect([search.selectionStart, search.selectionEnd]).toEqual([1, 2])
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
+})
+
+test("native focus and visible restoration keep loaded cards interactive and coalesce with manual refresh", async () => {
+  const api = start(library, true)
+  await screen.findByText("Lighthouse")
+  api.get_library.mockClear()
+  const card = button("Edit launch options for Skylight")
+  const grid = card.closest("article")!.parentElement!
+  expect(getComputedStyle(grid).overflowAnchor).toBe("none")
+  const image = grid.querySelector("img")!
+  fireEvent.load(image)
+  grid.scrollTop = 90
+  act(() => card.focus())
+  const finish = pendingScan(api)
+  await act(async () => emit(TauriEvent.WINDOW_FOCUS))
+  expect(api.get_library).toHaveBeenCalledOnce()
+  fireEvent.focus(window)
+  fireEvent.click(button("Refresh library"))
+  expect(api.get_library).toHaveBeenCalledOnce()
+  expect(screen.getByRole("main").getAttribute("aria-busy")).toBe("false")
+  expect(button("Edit launch options for Skylight")).toBe(card)
+  expect(card.disabled).toBe(false)
+  expect(button("Run Skylight").disabled).toBe(false)
+  expect(button("Launch options").disabled).toBe(false)
+  await act(async () => finish(lighthouseFirst()))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  expect(document.activeElement).toBe(card)
+  expect(grid.scrollTop).toBe(90)
+  expect(card.closest("article")!.querySelector("img")).toBe(image)
+  expect(getComputedStyle(image).opacity).toBe("1")
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+  fireEvent(document, new Event("visibilitychange"))
+  expect(api.get_library).toHaveBeenCalledOnce()
+  hidden.mockReturnValue(false)
+  await act(async () => fireEvent(document, new Event("visibilitychange")))
+  expect(api.get_library).toHaveBeenCalledTimes(2)
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
+})
+
+test("navigation cancels late scans and Back refreshes the restored list in place", async () => {
+  const api = start()
+  await screen.findByText("Skylight")
+  fireEvent.click(button("List view"))
+  const card = button("Edit launch options for Skylight")
+  card.closest("article")!.parentElement!.scrollTop = 48
+  const late = pendingScan(api)
+  fireEvent.click(button("Refresh library"))
+  fireEvent.click(card)
+  await waitForOptions("-current")
+  await act(async () => late({ ...library, activeUser: 999, games: [] }))
+  expect(editor().value).toBe("-current")
+  const finish = pendingScan(api)
+  fireEvent.click(button("Back to apps"))
+  const restored = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Edit launch options for Skylight",
+  })
+  expect(api.get_library).toHaveBeenCalledTimes(3)
+  expect(restored.disabled).toBe(false)
+  expect(document.activeElement).toBe(restored)
+  await act(async () => finish(lighthouseFirst()))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  expect(restored.closest("article")!.parentElement!.scrollTop).toBe(48)
+  expect(document.activeElement).toBe(restored)
+  expect(button("List view").getAttribute("aria-pressed")).toBe("true")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("sidebar library entries refresh from management, Recipe store and either list filter", async () => {
+  const api = start()
+  api.read_store_json.mockResolvedValue({ status: 200, body: [] })
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Launch options"))
+  await screen.findByText("New launch option")
+  fireEvent.focus(window)
+  expect(api.get_library).toHaveBeenCalledOnce()
+  api.get_library.mockResolvedValueOnce(lighthouseFirst())
+  await act(async () => fireEvent.click(button("Steam 2")))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  await act(async () => fireEvent.click(button("All apps")))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Skylight")
+  await act(async () => fireEvent.click(button("Steam 2")))
+  expect(api.get_library).toHaveBeenCalledTimes(4)
+  fireEvent.click(button("Recipe store"))
+  await screen.findByText("Stores")
+  fireEvent.focus(window)
+  expect(api.get_library).toHaveBeenCalledTimes(4)
+  api.get_library.mockResolvedValueOnce(lighthouseFirst())
+  await act(async () => fireEvent.click(button("All apps")))
+  expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
+  expect(api.get_library).toHaveBeenCalledTimes(5)
 })
 
 test("keeps both backdrops while new art loads and ignores a late image after navigation", async () => {
@@ -1424,19 +1616,28 @@ test("native clean close delegates once to the host and unmount removes the list
 test("reports scan failures, retries and handles an empty library", async () => {
   const api = start()
   await screen.findByText("Skylight")
-  api.get_library
-    .mockRejectedValueOnce("Cannot find the store client.")
-    .mockResolvedValueOnce({ ...library, games: [] })
-  fireEvent.click(button("Refresh library"))
-  expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy()
+  api.get_library.mockRejectedValueOnce("Cannot find the store client.")
+  const refresh = button("Refresh library")
+  const edit = button("Edit launch options for Skylight")
+  act(() => refresh.focus())
+  fireEvent.click(refresh)
+  expect(screen.queryByRole("status", { name: "Loading" })).toBeNull()
+  expect(edit.disabled).toBe(false)
   await screen.findByText(
     /Could not refresh the library.*Cannot find the store client/,
   )
-  await waitFor(() =>
-    expect(document.activeElement).toBe(button("Refresh library")),
-  )
-
-  fireEvent.click(button("Refresh library"))
+  expect(document.activeElement).toBe(refresh)
+  expect(edit.disabled).toBe(true)
+  expect(button("Run Skylight").disabled).toBe(true)
+  expect(button("Launch options").disabled).toBe(true)
+  expect(refresh.disabled).toBe(false)
+  const finish = pendingScan(api)
+  fireEvent.click(refresh)
+  expect(button("Edit launch options for Skylight")).toBe(edit)
+  expect(edit.disabled).toBe(true)
+  expect(screen.getByRole("alert")).toBeTruthy()
+  await act(async () => finish({ ...library, games: [] }))
+  expect(screen.queryByRole("alert")).toBeNull()
   const empty = await screen.findByText("No installed apps found")
   expect(getComputedStyle(empty).textAlign).toBe("center")
 })

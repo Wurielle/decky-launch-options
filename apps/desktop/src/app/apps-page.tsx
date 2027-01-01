@@ -54,7 +54,7 @@ import { Management } from "./management"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
 import { Backdrop } from "./backdrop"
-import { artworkUrl, runApp, steamLabel, type InstalledGame } from "./steam"
+import { artworkUrl, steamLabel, type InstalledGame } from "./steam"
 import type { LibraryState, Destination } from "./use-library"
 
 const dots =
@@ -313,7 +313,12 @@ export function AppsPage({
   }, [apps, steamOnly, steamApps, query, sort])
   useEffect(() => {
     if (game || manager || loading) return
+    setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
+    return () => window.clearInterval(timer)
+  }, [game, manager, loading, library])
+  useEffect(() => {
+    if (game || manager || loading) return
     if (results.current) results.current.scrollTop = scroll.current
     if (previous.current && document.activeElement === document.body) {
       const target =
@@ -325,7 +330,6 @@ export function AppsPage({
       target?.focus({ preventScroll: true })
     }
     previous.current = undefined
-    return () => window.clearInterval(timer)
   }, [game, manager, loading])
   useEffect(() => {
     scroll.current = 0
@@ -338,8 +342,7 @@ export function AppsPage({
   const art = artwork ? `url("${artwork}")` : "none"
   const disabled = locked || !!libraryError
   function refresh() {
-    previous.current = "refresh"
-    scroll.current = results.current?.scrollTop ?? 0
+    if (!library) previous.current = "refresh"
     setError(undefined)
     state.refresh()
   }
@@ -358,8 +361,7 @@ export function AppsPage({
     setRunning(app.appId)
     setError(undefined)
     try {
-      if (game) await state.flush()
-      await runApp(app, library!.activeUser)
+      await state.run(app)
     } catch (reason) {
       setError(`Could not run ${app.name}. ${reason}`)
     } finally {
@@ -421,6 +423,7 @@ export function AppsPage({
                 return void state.back(() => setSteamOnly(false))
               setSteamOnly(false)
               setQuery("")
+              state.refresh()
             }}
           >
             <LayoutGrid /> All apps
@@ -428,11 +431,12 @@ export function AppsPage({
           <Button
             {...navButton}
             aria-current={!manager && steamOnly ? "page" : undefined}
-            onClick={() =>
-              game || manager
-                ? state.back(() => setSteamOnly(true))
-                : setSteamOnly(true)
-            }
+            onClick={() => {
+              if (game || manager)
+                return void state.back(() => setSteamOnly(true))
+              setSteamOnly(true)
+              state.refresh()
+            }}
           >
             <SiSteam /> {steamLabel}{" "}
             <Badge ms="auto" bg="bg.indicator" color="fg">
@@ -665,6 +669,8 @@ export function AppsPage({
                 p="1px"
                 m="-1px"
                 overflowY="auto"
+                // A newly played app can jump to the top without taking the scrollport with it.
+                overflowAnchor="none"
                 minH="0"
                 gap={list ? "2" : "4"}
                 alignContent="start"

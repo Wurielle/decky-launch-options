@@ -762,7 +762,10 @@ The **Steam** filter excludes shortcuts. Press **Ctrl+F** to search by name or
 AppID, or sort by last played or name. Artwork comes from Steam's local cache. The badge
 counts active launch options, including the original command. **Settings** controls sorting,
 hierarchy, command visibility, automatic management, redistributables and theme.
-**Run** uses the system's `steam://` handler.
+The library refreshes in the background when you return to the grid or list,
+select **All apps** or **Steam**, or bring the library window back into focus.
+**Run** uses the system's `steam://` handler. Steam can take time to update
+**Last played**, so the library checks again after a launch request.
 
 Launch Options starts minimized in the taskbar or dock. **Start at login**
 starts quietly in the tray when the icon is available and minimized otherwise.
