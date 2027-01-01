@@ -18,12 +18,15 @@ import type { Profile } from "launch-options-core/shared"
 
 const appLaunchOptionsUpdatedEventType = "dlo-app-launch-options-updated"
 
-export const launchOptionsLifecycle = {
-  active: true,
-  isCurrent: (): boolean => true,
-  writes: new Set<Promise<void>>(),
-  retiredHandoffs: new Set<string>(),
+export function createLaunchOptionsLifecycle(isCurrent = () => true) {
+  return {
+    active: true,
+    isCurrent,
+    writes: new Set<Promise<void>>(),
+    retiredHandoffs: new Set<string>(),
+  }
 }
+type LaunchOptionsLifecycle = ReturnType<typeof createLaunchOptionsLifecycle>
 
 export interface RestoredAppLaunchOptions {
   originalLaunchOptions: string
@@ -38,7 +41,11 @@ type AppLaunchOptionsUpdatedEvent = CustomEvent<{
   launchOptions: string
 }>
 
-function setAppLaunchOptions(appid: number, launchOptions: string) {
+function setAppLaunchOptions(
+  launchOptionsLifecycle: LaunchOptionsLifecycle,
+  appid: number,
+  launchOptions: string,
+) {
   if (!launchOptionsLifecycle.isCurrent())
     throw new Error("Library changed. Reload before editing.")
   SteamClient.Apps.SetAppLaunchOptions(appid, launchOptions)
@@ -97,7 +104,10 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
 
   private readonly backend: SteamBackend
 
-  constructor(backend: SteamBackend) {
+  readonly lifecycle: LaunchOptionsLifecycle
+
+  constructor(backend: SteamBackend, isCurrent?: () => boolean) {
+    this.lifecycle = createLaunchOptionsLifecycle(isCurrent)
     this.backend = backend
   }
 
@@ -115,7 +125,9 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
   }
 
   async writeAppCommand(appId: string, command: string) {
-    setAppLaunchOptions(Number(appId), command)
+    if (!this.lifecycle.active)
+      throw new Error("Decky Launch Options is unloading")
+    setAppLaunchOptions(this.lifecycle, Number(appId), command)
   }
 
   refreshObservers = (appId: string) => {
@@ -136,10 +148,11 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     if (!isSteamProfileKey(profileKey)) return false
     let attempted = false
     const confirmed = await updateAppLaunchOptions(
+      this.lifecycle,
       Number(appId),
       (current, shortcut) => {
         if (
-          !launchOptionsLifecycle.active ||
+          !this.lifecycle.active ||
           scopeId(shortcut) !== expectedScopeId ||
           current !== expected ||
           !isEligible()
@@ -150,7 +163,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       },
       onIssued,
     )
-    if (confirmed) launchOptionsLifecycle.retiredHandoffs.add(profileKey)
+    if (confirmed) this.lifecycle.retiredHandoffs.add(profileKey)
     if (attempted && command !== expected) this.refreshObservers(profileKey)
     return attempted && !confirmed ? ("unconfirmed" as const) : confirmed
   }
@@ -162,6 +175,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     const profileKey = this.toProfileKey(appId)
     if (!isSteamProfileKey(profileKey)) throw new Error("Invalid Steam app ID")
     let active = true
+    const subscribed = () => active && this.lifecycle.active
     let revision = 0
     let publication = 0
     let shortcut: boolean | undefined
@@ -181,16 +195,17 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       const current = ++publication
       stopWaitingForInfo?.()
       const metadata = await this.backend.getInfo().catch(() => undefined)
-      if (!active || current !== publication || shortcut === undefined) return
+      if (!subscribed() || current !== publication || shortcut === undefined)
+        return
       if (!metadata) {
         // A later successful info query must also refresh an idle app page.
         stopWaitingForInfo = this.backend.onInfoReady?.(() => {
-          if (active && current === publication)
+          if (subscribed() && current === publication)
             void publish(command, loading, fallback)
         })
       }
       const isAuthoritative =
-        typeof command === "string" && launchOptionsLifecycle.isCurrent()
+        typeof command === "string" && this.lifecycle.isCurrent()
       const currentCommand = command ?? fallback
       onSnapshot({
         appId,
@@ -211,7 +226,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
 
     const onWrite = (event: Event) => {
       const { detail } = event as AppLaunchOptionsUpdatedEvent
-      if (detail.appid >>> 0 !== Number(appId) >>> 0) return
+      if (!subscribed() || detail.appid >>> 0 !== Number(appId) >>> 0) return
       // Only Steam can confirm the write. Never authorize an automatic
       // replacement using an optimistic UI notification.
       if (lastLiveCommand === detail.launchOptions) return
@@ -224,7 +239,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
       SteamClient.Apps.RegisterForAppDetails(
         Number(appId),
         (details: AppDetails) => {
-          if (!active || version !== generation) return
+          if (!subscribed() || version !== generation) return
           const current = ++revision
           shortcut = typeof details.strShortcutExe !== "undefined"
           lastLiveCommand = shortcut
@@ -257,7 +272,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
             .readShortcut(profileKey)
             .catch(() => null)
             .then((command) => {
-              if (!active || current !== latestShortcutRead) return
+              if (!subscribed() || current !== latestShortcutRead) return
               shortcutVerified = command !== null
               // A local write can supersede the text while this read still
               // establishes that the shortcut exists in the file.
@@ -274,13 +289,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     // Steam may acknowledge only the setter registration. Re-read observers
     // still displaying our optimistic event, leaving newer live replies alone.
     const refresh = (id: string) => {
-      if (
-        !active ||
-        !provisional ||
-        id !== profileKey ||
-        !launchOptionsLifecycle.active
-      )
-        return
+      if (!subscribed() || !provisional || id !== profileKey) return
       let next: typeof registration
       try {
         next = subscribe(++generation)
@@ -307,6 +316,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
 // Use Steam's live shortcut field here: the backend may already have stopped
 // when Decky dismounts the frontend, and shortcuts.vdf may not be flushed yet.
 function updateAppLaunchOptions(
+  launchOptionsLifecycle: LaunchOptionsLifecycle,
   appid: number,
   update: (current: string, isNonSteamApp: boolean) => string | undefined,
   onIssued?: () => void,
@@ -363,7 +373,7 @@ function updateAppLaunchOptions(
                   }
                 })
                 launchOptionsLifecycle.writes.add(pending)
-                setAppLaunchOptions(appid, next)
+                setAppLaunchOptions(launchOptionsLifecycle, appid, next)
                 onIssued?.()
                 return
               }
@@ -384,10 +394,11 @@ function updateAppLaunchOptions(
 
 /** Reads an app's live launch options, or undefined if Steam does not answer. */
 export async function readAppLaunchOptions(
+  launchOptionsLifecycle: LaunchOptionsLifecycle,
   appid: number,
 ): Promise<string | undefined> {
   let launchOptions: string | undefined
-  await updateAppLaunchOptions(appid, (current) => {
+  await updateAppLaunchOptions(launchOptionsLifecycle, appid, (current) => {
     launchOptions = current
     return undefined
   })
@@ -395,6 +406,7 @@ export async function readAppLaunchOptions(
 }
 
 export async function restoreAppLaunchOptions(
+  launchOptionsLifecycle: LaunchOptionsLifecycle,
   appid: number,
   profile: Profile,
   info?: DloCommandInfo,
@@ -402,16 +414,20 @@ export async function restoreAppLaunchOptions(
 ): Promise<RestoredAppLaunchOptions | undefined> {
   if (!info) return
   let restored: RestoredAppLaunchOptions | undefined
-  await updateAppLaunchOptions(appid, (current, shortcut) => {
-    if (!appLaunchOptionsIncludesSupportedDloCommand(current, info)) return
-    restored = {
-      originalLaunchOptions: profile.originalLaunchOptions,
-      managedLaunchOptions: current,
-      autoManageScopeId: scopeId(shortcut),
-      pendingOriginalLaunchOptions: pendingOriginal,
-    }
-    return profile.originalLaunchOptions
-  })
+  await updateAppLaunchOptions(
+    launchOptionsLifecycle,
+    appid,
+    (current, shortcut) => {
+      if (!appLaunchOptionsIncludesSupportedDloCommand(current, info)) return
+      restored = {
+        originalLaunchOptions: profile.originalLaunchOptions,
+        managedLaunchOptions: current,
+        autoManageScopeId: scopeId(shortcut),
+        pendingOriginalLaunchOptions: pendingOriginal,
+      }
+      return profile.originalLaunchOptions
+    },
+  )
   return restored
 }
 
@@ -448,6 +464,7 @@ export function resumeRestoration(
 }
 
 export async function applyProfileLaunchOptions(
+  launchOptionsLifecycle: LaunchOptionsLifecycle,
   appid: number,
   getProfile: Profile | (() => Profile | undefined),
   info: DloCommandInfo,
@@ -457,6 +474,7 @@ export async function applyProfileLaunchOptions(
 ): Promise<boolean> {
   let issued = false
   const confirmed = await updateAppLaunchOptions(
+    launchOptionsLifecycle,
     appid,
     (current, isNonSteamApp) => {
       if (!launchOptionsLifecycle.active) return undefined

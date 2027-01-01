@@ -11,7 +11,7 @@ type SteamSession = Awaited<ReturnType<typeof bindSteamAccount>>
 
 export class DeckyPlatformAdapter implements PlatformAdapter {
   private session: SteamSession
-  onSignIn?: (account: number) => void
+  onSignIn?: (account: number, session: SteamSession) => void
 
   constructor(session: SteamSession) {
     this.session = session
@@ -65,7 +65,7 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
       if (this.session === previous && session.account && session.isCurrent()) {
         this.session = session
         try {
-          this.onSignIn?.(session.account)
+          this.onSignIn?.(session.account, session)
         } catch (error) {
           this.session = previous
           throw error

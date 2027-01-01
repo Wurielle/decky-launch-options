@@ -74,12 +74,14 @@ function fixture(t) {
         return modal
       },
     },
-    "../adapters/decky": { platformAdapter: platform, storeAdapter: store },
-    "../stores": {
-      settingsService: settings,
-      preferencesStore: preferences,
-      launchOptionsSyncService: sync,
-    },
+  }
+  const services = {
+    settings,
+    sync,
+    platform,
+    store,
+    preferences,
+    lifecycle: { active: true },
   }
   const { PluginProvider, usePlugin, useConfirmation } = component(
     "plugin-provider",
@@ -87,10 +89,12 @@ function fixture(t) {
   )
   modules["./plugin-provider"] = { usePlugin }
   function renderProvider() {
-    context = PluginProvider({ children: "page" }).props.value
+    context = PluginProvider({ services, children: "page" })?.props.value
+    if (!context) return null
     return usePlugin()
   }
   return {
+    services,
     platform,
     store,
     settings,
@@ -130,6 +134,80 @@ test("the provider shares the startup load and exposes the same services", async
     { title: "Save failed", body: "Offline", duration: 5000, critical: true },
   ])
 })
+
+test("retired provider roots cannot load settings or notify alongside a fresh panel", async (t) => {
+  const old = fixture(t)
+  await old.settings.load()
+  const stale = old.renderProvider()
+  old.services.lifecycle.active = false
+  old.settings.dispose()
+  let reads = 0
+  old.settings.load = async () => {
+    reads++
+    throw Error("stale")
+  }
+  const fresh = fixture(t)
+  assert.equal(old.renderProvider(), null)
+  stale.onNotify({
+    tone: "error",
+    title: "Failed to load settings",
+    body: "stale",
+  })
+  fresh.renderProvider()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fresh.renderProvider().loading, false)
+  assert.equal(reads, 0)
+  assert.deepEqual(old.toasts, [])
+  assert.deepEqual(fresh.toasts, [])
+})
+
+for (const retired of [
+  "before mount",
+  "during load",
+  "during retry",
+  "never",
+]) {
+  test(`persistent settings errors with provider retirement ${retired}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture(t)
+    let reads = 0
+    f.settings.load = async () => {
+      reads++
+      throw Error("backend unavailable")
+    }
+    const retire = () => {
+      f.services.lifecycle.active = false
+      f.settings.dispose()
+    }
+    if (retired === "before mount") retire()
+    f.renderProvider()
+    if (retired === "during load") retire()
+    await new Promise((resolve) => setImmediate(resolve))
+    if (retired === "during retry") retire()
+    for (const ms of [500, 1000, 2000]) {
+      t.mock.timers.tick(ms)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    assert.equal(
+      reads,
+      retired === "never" ? 4 : retired === "before mount" ? 0 : 1,
+    )
+    assert.deepEqual(
+      f.toasts,
+      retired === "never"
+        ? [
+            {
+              title: "Failed to load settings",
+              body: "backend unavailable",
+              duration: 5000,
+              critical: true,
+            },
+          ]
+        : [],
+    )
+    f.unmount()
+  })
+}
 
 test("a standalone provider retries a failed startup settings load", async (t) => {
   const { platform, settings, renderProvider } = fixture(t)
@@ -366,27 +444,30 @@ test("selection reset focuses Cancel and only an explicit Reset confirms once", 
 })
 
 test("the Steam patch passes the selected app or current library route to sync", (t) => {
-  const { sync, params, platform, modules } = fixture(t)
+  const { services, sync, params, platform, modules } = fixture(t)
   platform.observeInfo = (notify) => notify({})
   const ids = []
   sync.autoApplyIfEligible = async (id) => ids.push(id)
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
-  ApplyLaunchOptions({})
+  ApplyLaunchOptions({ services })
   params.appid = "620"
-  ApplyLaunchOptions({})
-  ApplyLaunchOptions({})
-  assert.equal(ApplyLaunchOptions({ appid: 42, children: "menu" }), "menu")
+  ApplyLaunchOptions({ services })
+  ApplyLaunchOptions({ services })
+  assert.equal(
+    ApplyLaunchOptions({ services, appid: 42, children: "menu" }),
+    "menu",
+  )
   assert.deepEqual(ids, ["620", "42"])
 })
 
 test("the Steam patch reports an automatic Apply backup failure", async (t) => {
-  const { sync, platform, modules, toasts } = fixture(t)
+  const { services, sync, platform, modules, toasts } = fixture(t)
   platform.observeInfo = (notify) => notify({})
   sync.autoApplyIfEligible = async () => {
     throw Error("Cannot access ~/.dlo: Permission denied")
   }
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
-  ApplyLaunchOptions({ appid: 42 })
+  ApplyLaunchOptions({ services, appid: 42 })
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(toasts, [
     {
@@ -398,8 +479,27 @@ test("the Steam patch reports an automatic Apply backup failure", async (t) => {
   ])
 })
 
+test("a retired patch ignores automatic Apply errors and late mounts", async (t) => {
+  const { services, sync, platform, modules, toasts } = fixture(t)
+  platform.observeInfo = (notify) => notify({})
+  const pending = Promise.withResolvers()
+  let calls = 0
+  sync.autoApplyIfEligible = () => {
+    calls++
+    return pending.promise
+  }
+  const { ApplyLaunchOptions } = component("apply-launch-options", modules)
+  ApplyLaunchOptions({ appid: 42, services })
+  services.lifecycle.active = false
+  ApplyLaunchOptions({ appid: 620, services })
+  pending.reject(Error("late failure"))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls, 1)
+  assert.deepEqual(toasts, [])
+})
+
 test("metadata recovery only triggers auto-apply for the still-mounted app", (t) => {
-  const { sync, platform, modules, unmount } = fixture(t)
+  const { services, sync, platform, modules, unmount } = fixture(t)
   const listeners = new Set()
   platform.observeInfo = (notify) => {
     listeners.add(notify)
@@ -408,8 +508,8 @@ test("metadata recovery only triggers auto-apply for the still-mounted app", (t)
   const ids = []
   sync.autoApplyIfEligible = async (id) => ids.push(id)
   const { ApplyLaunchOptions } = component("apply-launch-options", modules)
-  ApplyLaunchOptions({ appid: 42 })
-  ApplyLaunchOptions({ appid: 620 })
+  ApplyLaunchOptions({ services, appid: 42 })
+  ApplyLaunchOptions({ services, appid: 620 })
   assert.deepEqual(ids, [])
   for (const notify of listeners) notify({})
   assert.deepEqual(ids, ["620"])

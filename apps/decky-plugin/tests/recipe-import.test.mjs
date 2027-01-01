@@ -61,22 +61,29 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   "@tanstack/react-store": dataURL(
     `export const useStore = (store, select = state => state) => select(store.state);`,
   ),
-  "../adapters/decky": dataURL(
-    `export const platformAdapter = {}, storeAdapter = {};`,
-  ),
-  "../stores": dataURL(`
-    export const launchOptionsSyncService = {}, preferencesStore = {};
-    export const settingsService = {
-      load: async () => globalThis.__dloRecipeFixture.settings,
-      readOnly: {get state(){return globalThis.__dloRecipeFixture.readOnly}},
-      store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
-      persisted: () => globalThis.__dloRecipeFixture.settings,
-      committedSettings: () => undefined,
-      lateCommit: () => undefined,
-      update: mutate => globalThis.__dloRecipeFixture.update(mutate),
-    };
-  `),
 })
+const services = {
+  lifecycle: { active: true },
+  settings: {
+    isActive: () => true,
+    load: async () => fixture.settings,
+    readOnly: {
+      get state() {
+        return fixture.readOnly
+      },
+    },
+    store: {
+      get state() {
+        return fixture.settings
+      },
+      subscribe: () => () => {},
+    },
+    persisted: () => fixture.settings,
+    committedSettings: () => undefined,
+    lateCommit: () => undefined,
+    update: (mutate) => fixture.update(mutate),
+  },
+}
 async function loadDialog(platform) {
   const module = await sourceModule(
     "src/components/batch-add-launch-options.tsx",
@@ -101,7 +108,12 @@ async function loadDialog(platform) {
       ),
     },
   )
-  return import(module)
+  const dialog = await import(module)
+  return {
+    importRecipe: (recipe) => dialog.importRecipe(recipe, services),
+    batchCreateLaunchOptions: (rows) =>
+      dialog.batchCreateLaunchOptions(rows, services),
+  }
 }
 const dialog = await loadDialog()
 

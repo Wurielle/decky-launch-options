@@ -146,10 +146,11 @@ export async function exercise(bundle, rpc) {
     props("DialogButton").filter((b) => b["aria-label"] === label)
   const code = bundle.replace(
     "export { index as default };",
-    "return {PluginProvider,AppLaunchOptions,settingsService,preferencesStore};",
+    "const services = createPluginServices(); return {PluginProvider,AppLaunchOptions,services,settingsService:services.settings,preferencesStore:services.preferences};",
   )
   assert(code !== bundle, "Build must retain Rollup export names")
-  const load = new Function(
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+  const load = new AsyncFunction(
     "window",
     "SteamClient",
     "localStorage",
@@ -174,7 +175,7 @@ export async function exercise(bundle, rpc) {
         },
       },
     )
-  let m = make(),
+  let m = await make(),
     key = 0
   // Steam controls require the same React context identity, with a separate cache.
   let providers = new Map(),
@@ -201,7 +202,7 @@ export async function exercise(bundle, rpc) {
         [...providers].reduce(
           (child, [ctx, val]) =>
             h(ctx, { value: val === query ? cache : val }, child),
-          h(m.PluginProvider, { key: ++key }, el),
+          h(m.PluginProvider, { services: m.services, key: ++key }, el),
         ),
       ),
     )
@@ -349,7 +350,7 @@ export async function exercise(bundle, rpc) {
     const restart = async () => {
       flush(() => root.render(null))
       m.settingsService.dispose()
-      m = make()
+      m = await make()
       await rpc("prepare")
     }
     await restart()

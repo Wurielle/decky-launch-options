@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import {
   applyProfileLaunchOptions,
-  launchOptionsLifecycle,
+  createLaunchOptionsLifecycle,
   restoreAppLaunchOptions,
 } from "../src/adapters/decky/steam.ts"
 
@@ -1047,6 +1047,37 @@ test("a hosted app waits for the provider's retry without loading or reporting i
   assert.equal(reads, 2)
 })
 
+test("a retired app machine drops a delayed load error and skips late subscriptions", async (t) => {
+  const fixture = setup(t)
+  const pending = Promise.withResolvers()
+  let reads = 0,
+    subscriptions = 0
+  fixture.platform.loadSettings = () => {
+    reads++
+    return pending.promise
+  }
+  fixture.store.subscribeApp = () => {
+    subscriptions++
+    return () => {}
+  }
+  const notifications = []
+  const mount = () =>
+    startMachine(t, appLaunchOptionsMachine, connect, {
+      ...fixture,
+      appId,
+      onNotify: (notice) => notifications.push(notice),
+    })
+  mount()
+  await settle()
+  fixture.settings.dispose()
+  mount()
+  pending.reject(Error("late error"))
+  await settle()
+  assert.equal(reads, 1)
+  assert.equal(subscriptions, 1)
+  assert.deepEqual(notifications, [])
+})
+
 test("initial settings failure reports the error and a successful reload unlocks editing", async (t) => {
   const fixture = setup(t)
   fixture.platform.loadSettings = async () => {
@@ -1079,6 +1110,7 @@ test("external changes invalidate a pending rename before the same name can be r
   assert.deepEqual(api().groups, ["moved", "old"])
 })
 
+let launchOptionsLifecycle
 const info = {
   COMMAND: "~/.dlo/run %command%",
   SHORT_SH_COMMAND_PATH: "~/.dlo/run",
@@ -1096,7 +1128,7 @@ beforeEach(() => {
   writes = []
   registrations = 0
   listeners = new Map()
-  launchOptionsLifecycle.active = true
+  launchOptionsLifecycle = createLaunchOptionsLifecycle()
   globalThis.window = new EventTarget()
   globalThis.SteamClient = {
     Apps: {
@@ -1135,14 +1167,31 @@ test("reload restores and reapplies an open and a closed Steam game without a pa
   for (const appid of [1, 2])
     apps.set(appid, { strLaunchOptions: info.COMMAND })
   await Promise.all([
-    restoreAppLaunchOptions(1, profile("original"), info),
-    restoreAppLaunchOptions(2, profile(), info),
+    restoreAppLaunchOptions(
+      launchOptionsLifecycle,
+      1,
+      profile("original"),
+      info,
+    ),
+    restoreAppLaunchOptions(launchOptionsLifecycle, 2, profile(), info),
   ])
   assert.equal(apps.get(1).strLaunchOptions, "original")
   assert.equal(apps.get(2).strLaunchOptions, "")
   await Promise.all([
-    applyProfileLaunchOptions(1, profile("original"), info, autoManage),
-    applyProfileLaunchOptions(2, profile(), info, autoManage),
+    applyProfileLaunchOptions(
+      launchOptionsLifecycle,
+      1,
+      profile("original"),
+      info,
+      autoManage,
+    ),
+    applyProfileLaunchOptions(
+      launchOptionsLifecycle,
+      2,
+      profile(),
+      info,
+      autoManage,
+    ),
   ])
   assert.equal(apps.get(1).strLaunchOptions, info.COMMAND)
   assert.equal(apps.get(2).strLaunchOptions, info.COMMAND)
@@ -1155,9 +1204,15 @@ test("reload resumes manual shortcut Apply even with auto-management disabled", 
     strShortcutLaunchOptions: info.COMMAND,
     strLaunchOptions: "",
   })
-  const restored = await restoreAppLaunchOptions(1, profile("--original"), info)
+  const restored = await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile("--original"),
+    info,
+  )
   assert.equal(apps.get(1).strShortcutLaunchOptions, "--original")
   await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
     1,
     profile("--original"),
     info,
@@ -1175,9 +1230,15 @@ test("reload resumes manual Apply with empty original arguments and a per-app op
     strShortcutExe: "/bin/game",
     strShortcutLaunchOptions: command,
   })
-  const restored = await restoreAppLaunchOptions(1, saved, info)
+  const restored = await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    saved,
+    info,
+  )
   assert.equal(apps.get(1).strShortcutLaunchOptions, "")
   await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
     1,
     saved,
     info,
@@ -1195,6 +1256,7 @@ test("reload handoff cannot overwrite external edits or a changed saved original
       strShortcutLaunchOptions: info.COMMAND,
     })
     const restored = await restoreAppLaunchOptions(
+      launchOptionsLifecycle,
       1,
       profile("--original"),
       info,
@@ -1202,6 +1264,7 @@ test("reload handoff cannot overwrite external edits or a changed saved original
     if (!changedProfile) apps.get(1).strShortcutLaunchOptions = "--external"
     const before = apps.get(1).strShortcutLaunchOptions
     await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
       1,
       profile(changedProfile ? "--changed" : "--original"),
       info,
@@ -1218,8 +1281,14 @@ test("a late reload handoff callback cannot write after dismount", async () => {
     strShortcutExe: "/bin/game",
     strShortcutLaunchOptions: info.COMMAND,
   })
-  const restored = await restoreAppLaunchOptions(1, profile(), info)
+  const restored = await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+  )
   const applying = applyProfileLaunchOptions(
+    launchOptionsLifecycle,
     1,
     profile(),
     info,
@@ -1238,15 +1307,21 @@ test("an eligible shortcut that was never taken over keeps its arguments", async
     strShortcutLaunchOptions: "--moondeck",
     strLaunchOptions: "",
   })
-  await restoreAppLaunchOptions(1, profile(), info)
-  await applyProfileLaunchOptions(1, profile(), info, autoManage)
+  await restoreAppLaunchOptions(launchOptionsLifecycle, 1, profile(), info)
+  await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+    autoManage,
+  )
   assert.equal(apps.get(1).strShortcutLaunchOptions, "--moondeck")
   assert.deepEqual(writes, [])
 })
 
 test("missing command metadata never authorizes restoration", async () => {
   apps.set(1, { strLaunchOptions: "--external" })
-  await restoreAppLaunchOptions(1, profile())
+  await restoreAppLaunchOptions(launchOptionsLifecycle, 1, profile())
   assert.deepEqual(writes, [])
   assert.equal(registrations, 0)
 })
@@ -1258,8 +1333,14 @@ test("Revert and external edits survive unload and startup", async () => {
   ]) {
     apps.set(appid, { strLaunchOptions: current })
     const saved = appid === 1 ? profile() : profile("--old")
-    await restoreAppLaunchOptions(appid, saved, info)
-    await applyProfileLaunchOptions(appid, saved, info, autoManage)
+    await restoreAppLaunchOptions(launchOptionsLifecycle, appid, saved, info)
+    await applyProfileLaunchOptions(
+      launchOptionsLifecycle,
+      appid,
+      saved,
+      info,
+      autoManage,
+    )
     assert.equal(apps.get(appid).strLaunchOptions, current)
   }
   assert.deepEqual(writes, [])
@@ -1268,15 +1349,16 @@ test("Revert and external edits survive unload and startup", async () => {
 test("startup respects Steam, shortcut and per-app auto-management opt-outs", async () => {
   apps.set(1, { strLaunchOptions: "" })
   apps.set(2, { strShortcutExe: "/bin/game", strShortcutLaunchOptions: "" })
-  await applyProfileLaunchOptions(1, profile(), info, {
+  await applyProfileLaunchOptions(launchOptionsLifecycle, 1, profile(), info, {
     steam: false,
     "steam-non-steam": true,
   })
-  await applyProfileLaunchOptions(2, profile(), info, {
+  await applyProfileLaunchOptions(launchOptionsLifecycle, 2, profile(), info, {
     steam: true,
     "steam-non-steam": false,
   })
   await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
     1,
     { ...profile(), disableAutoManageLaunchOptions: true },
     info,
@@ -1287,14 +1369,31 @@ test("startup respects Steam, shortcut and per-app auto-management opt-outs", as
 
 test("missing shortcut details are not treated as an empty launch-options field", async () => {
   apps.set(1, { strShortcutExe: "/bin/game", strLaunchOptions: info.COMMAND })
-  await restoreAppLaunchOptions(1, profile("--saved"), info)
-  await applyProfileLaunchOptions(1, profile(), info, autoManage)
+  await restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile("--saved"),
+    info,
+  )
+  await applyProfileLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+    autoManage,
+  )
   assert.deepEqual(writes, [])
 })
 
 test("startup callbacks stop writing once the plugin dismounts", async () => {
   apps.set(1, { strLaunchOptions: "" })
-  const applying = applyProfileLaunchOptions(1, profile(), info, autoManage)
+  const applying = applyProfileLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+    autoManage,
+  )
   launchOptionsLifecycle.active = false
   await applying
   assert.deepEqual(writes, [])
@@ -1312,7 +1411,7 @@ test("synchronous cached details are handled and unsubscribed", async () => {
       },
     }
   }
-  await restoreAppLaunchOptions(1, profile(), info)
+  await restoreAppLaunchOptions(launchOptionsLifecycle, 1, profile(), info)
   assert.equal(apps.get(1).strLaunchOptions, "")
   assert.equal(unsubscribed, true)
 })
@@ -1327,7 +1426,12 @@ test("restoration waits for Steam to acknowledge its asynchronous write", async 
     }
   }
   let finished = false
-  const restoring = restoreAppLaunchOptions(1, profile(), info).then(() => {
+  const restoring = restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+  ).then(() => {
     finished = true
   })
   await new Promise((resolve) => setImmediate(resolve))
@@ -1350,7 +1454,12 @@ test("a delayed callback after timeout cannot overwrite a later value", async (t
       },
     }
   }
-  const restoring = restoreAppLaunchOptions(1, profile(), info)
+  const restoring = restoreAppLaunchOptions(
+    launchOptionsLifecycle,
+    1,
+    profile(),
+    info,
+  )
   t.mock.timers.tick(5000)
   await restoring
   callback({ strLaunchOptions: info.COMMAND })
@@ -1362,7 +1471,10 @@ test("dismount leaves echo-only env split strings untouched", async () => {
   for (const flag of ["-S", "--split-string"]) {
     const wrapper = `bash -c 'env ${flag} echo ~/.dlo/run "$@"; exec "$@"' -- %command%`
     apps.set(1, { strLaunchOptions: wrapper })
-    assert.equal(await restoreAppLaunchOptions(1, profile(), info), undefined)
+    assert.equal(
+      await restoreAppLaunchOptions(launchOptionsLifecycle, 1, profile(), info),
+      undefined,
+    )
     assert.equal(apps.get(1).strLaunchOptions, wrapper)
   }
   assert.deepEqual(writes, [])

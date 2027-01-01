@@ -6,14 +6,11 @@ import {
 } from "launch-options-core/shared"
 import {
   appLaunchOptionsIncludesSupportedDloCommand,
-  launchOptionsLifecycle,
-  platformAdapter,
   readAppLaunchOptions,
-  storeAdapter,
 } from "./adapters/decky"
 import { getEnabledLaunchOptionIds, ownValue } from "launch-options-core/utils"
 import { createProfileActions } from "launch-options-core/settings/profile-actions"
-import { settingsService, launchOptionsSyncService } from "./stores"
+import type { PluginServices } from "./stores"
 
 /** Exposed as window.deckyLaunchOptionsApiVersion so callers can detect support. */
 export const appLaunchOptionsApiVersion = 1
@@ -101,7 +98,10 @@ function isState(value: unknown): value is Record<string, boolean> {
   )
 }
 
-async function handleGetLaunchOptions(): Promise<LaunchOptionsResult> {
+async function handleGetLaunchOptions({
+  settings: settingsService,
+  lifecycle: launchOptionsLifecycle,
+}: PluginServices): Promise<LaunchOptionsResult> {
   if (!launchOptionsLifecycle.active)
     return fail("Decky Launch Options is unloading")
 
@@ -136,6 +136,13 @@ async function waitForVerification<T>(late: Promise<T>) {
 }
 
 async function handleAppRequest(
+  {
+    settings: settingsService,
+    sync: launchOptionsSyncService,
+    platform: platformAdapter,
+    store: storeAdapter,
+    lifecycle: launchOptionsLifecycle,
+  }: PluginServices,
   request: AppLaunchOptionsRequest | undefined,
   write: boolean,
   originalUnchanged?: () => boolean,
@@ -151,7 +158,7 @@ async function handleAppRequest(
   let settings = await settingsService.load()
   // Get must observe Steam after the potentially slow metadata and settings
   // reads. Set still verifies the app before saving anything for it.
-  const current = await readAppLaunchOptions(appid)
+  const current = await readAppLaunchOptions(launchOptionsLifecycle, appid)
   if (current === undefined) return fail(`unknown app ${appid}`)
   let command = current
 
@@ -216,7 +223,7 @@ async function handleAppRequest(
         context?.launcherReady === false ||
         (context && context.currentLaunchOptions !== observed)
       )
-        observed = await readAppLaunchOptions(appid)
+        observed = await readAppLaunchOptions(launchOptionsLifecycle, appid)
       else if (context) observed = context.currentLaunchOptions
       if (observed === undefined || !launchOptionsLifecycle.active)
         throw new Error(`could not verify launch options for app ${appid}`)
@@ -271,7 +278,8 @@ async function handleAppRequest(
 }
 
 /** Listens for the launch options API events. Returns the function that stops it. */
-export function registerAppLaunchOptionsApi() {
+export function registerAppLaunchOptionsApi(services: PluginServices) {
+  const { sync: launchOptionsSyncService } = services
   // Preserve read-after-write ordering per app. The settings service already
   // serializes file writes, so other apps and Get All can read confirmed data.
   const queues = new Map<number, Promise<unknown>>()
@@ -318,18 +326,18 @@ export function registerAppLaunchOptionsApi() {
     }
   }
 
-  const onGetAll = enqueue<LaunchOptionsRequest, LaunchOptionsResult>(
-    handleGetLaunchOptions,
+  const onGetAll = enqueue<LaunchOptionsRequest, LaunchOptionsResult>(() =>
+    handleGetLaunchOptions(services),
   )
   const appKey = (request?: AppLaunchOptionsRequest) =>
     parseAppid(request?.appid)
   const onSet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
-    (request, original) => handleAppRequest(request, true, original),
+    (request, original) => handleAppRequest(services, request, true, original),
     appKey,
     true,
   )
   const onGet = enqueue<AppLaunchOptionsRequest, AppLaunchOptionsResult>(
-    (request) => handleAppRequest(request, false),
+    (request) => handleAppRequest(services, request, false),
     appKey,
   )
 

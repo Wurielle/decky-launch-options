@@ -1,3 +1,4 @@
+import type { PluginServices } from "../stores"
 import * as DeckyUI from "@decky/ui"
 import {
   afterPatch,
@@ -40,7 +41,7 @@ export const findLibraryContextMenu = () => {
   return isLibraryContextMenu(type) ? type : undefined
 }
 
-export default function contextMenuPatch() {
+export default function contextMenuPatch(services: PluginServices) {
   try {
     const menu = findLibraryContextMenu()
     if (!menu) throw new Error("Steam's app context menu was not found")
@@ -57,7 +58,11 @@ export default function contextMenuPatch() {
         return (
           <>
             {submenu}
-            <ApplyLaunchOptions key="decky-launch-options" appid={appid}>
+            <ApplyLaunchOptions
+              services={services}
+              key="decky-launch-options"
+              appid={appid}
+            >
               <MenuItem
                 onSelected={() => {
                   Navigation.Navigate(routes.appLaunchOptions(appid))

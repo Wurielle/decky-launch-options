@@ -317,12 +317,7 @@ function companion(t, { store, settings, sync }) {
     "launch-options-core/shared": shared,
     "launch-options-core/utils": utils,
     "launch-options-core/settings/profile-actions": profileActions,
-    "./stores": { settingsService: settings, launchOptionsSyncService: sync },
-    "./adapters/decky": {
-      ...steam,
-      storeAdapter: store,
-      platformAdapter: { getInfo: async () => info },
-    },
+    "./adapters/decky": steam,
   }
   const api = {}
   compileFunction(outputText, ["exports", "require", "window"])(
@@ -330,7 +325,15 @@ function companion(t, { store, settings, sync }) {
     (name) => modules[name],
     window,
   )
-  t.after(api.registerAppLaunchOptionsApi())
+  t.after(
+    api.registerAppLaunchOptionsApi({
+      settings,
+      sync,
+      store,
+      platform: { getInfo: async () => info },
+      lifecycle: store.lifecycle,
+    }),
+  )
   return (type, state) =>
     new Promise((onResult) => {
       window.dispatchEvent(

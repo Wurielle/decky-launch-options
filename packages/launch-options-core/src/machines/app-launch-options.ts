@@ -417,14 +417,14 @@ function failure(title: string, error: unknown): Notification {
 
 function edit(params: Params<Schema>) {
   const { prop, context, event } = params
-  const { update, store } = prop("settings")
+  const { update, store, isActive } = prop("settings")
   const notify = prop("onNotify")
   // A synchronous listener can enqueue another save before this call returns.
   // Observe our own promise, including when the page has since unmounted.
   const save: SetSettings = (recipe) => {
-    void update(recipe).catch((error) =>
-      notify?.(failure("Failed to save launch options", error)),
-    )
+    void update(recipe).catch((error) => {
+      if (isActive()) notify?.(failure("Failed to save launch options", error))
+    })
   }
   const actions = {
     ...createLaunchOptionActions(save),
@@ -638,7 +638,7 @@ function execute(params: Params<Schema>) {
             : "Failed to restore app launch options"
     const notification = failure(title, error)
     if (active) finish(notification)
-    else prop("onNotify")?.(notification)
+    else if (settings.isActive()) prop("onNotify")?.(notification)
   })
   return () => {
     active = false
@@ -754,11 +754,13 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       execute,
       subscribe(params) {
         const { prop, context, send } = params
+        const settings = prop("settings")
+        if (!settings.isActive()) return
+        let active = true
         const appId = prop("appId")
         const key = profileKey(params)
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
-        const settings = prop("settings")
         const stopReadOnly = settings.readOnly?.subscribe(refresh)
         // Settings unlock the editor even if Steam never answers. Only live
         // command operations require an authoritative app snapshot.
@@ -778,12 +780,13 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         })
         if (!waitingForSettings) send({ type: "SETTINGS_READY" })
         else if (prop("loadSettings") !== false)
-          void settings.load().catch((error) =>
+          void settings.load().catch((error) => {
+            if (!active || !settings.isActive()) return
             send({
               type: "ERROR",
               notification: failure("Failed to load settings", error),
-            }),
-          )
+            })
+          })
         let stopApp: (() => void) | undefined
         try {
           stopApp = prop("store").subscribeApp(appId, (snapshot) => {
@@ -797,6 +800,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
           })
         }
         return () => {
+          active = false
           stopPreferences()
           stopReadOnly?.()
           stopSettings()
@@ -815,7 +819,8 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       request,
       clear: ({ context }) => context.set("pending", null),
       notify: ({ prop, event }) => {
-        if (event.notification) prop("onNotify")?.(event.notification)
+        if (event.notification && prop("settings").isActive())
+          prop("onNotify")?.(event.notification)
       },
     },
   },

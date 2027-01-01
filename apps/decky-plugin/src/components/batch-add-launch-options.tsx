@@ -1,3 +1,4 @@
+import type { PluginServices } from "../stores"
 import { useMachine } from "@zag-js/react"
 import {
   connectRecipeImport,
@@ -347,22 +348,26 @@ function CommandCode({ value }: { value: string }) {
 
 export function batchCreateLaunchOptions(
   launchOptions: Partial<LaunchOption>[],
+  services: PluginServices,
 ) {
-  showImportDialog(launchOptions)
+  showImportDialog(launchOptions, services)
 }
 
-export function importRecipe(recipe: Recipe) {
-  showImportDialog(recipe)
+export function importRecipe(recipe: Recipe, services: PluginServices) {
+  showImportDialog(recipe, services)
 }
 
-function showImportDialog(initialRecipe: RecipeInput) {
+function showImportDialog(
+  initialRecipe: RecipeInput,
+  services: PluginServices,
+) {
   if (
     !Array.isArray(initialRecipe) &&
     !supportsRecipeEnvironment(initialRecipe, "decky", deckyRecipePlatform)
   )
     return
   const modalResult = showModal(
-    <PluginProvider>
+    <PluginProvider services={services}>
       <BatchAddLaunchOptions
         initialRecipe={initialRecipe}
         onSubmit={() => modalResult.Close()}

@@ -23,43 +23,48 @@ import { registerAppLaunchOptionsApi } from "./app-launch-options-api"
 import {
   applyProfileLaunchOptions,
   isSteamProfileKey,
-  launchOptionsLifecycle,
-  platformAdapter,
   restoreAppLaunchOptions,
   resumeRestoration,
-  storeAdapter,
 } from "./adapters/decky"
-import {
-  launchOptionsSyncService,
-  preferencesStore,
-  settingsService,
-} from "./stores"
+import { createPluginServices } from "./stores"
+
+let dismount: (() => void) | undefined
 
 export default definePlugin(() => {
+  dismount?.()
+  const services = createPluginServices()
+  const {
+    settings: settingsService,
+    preferences: preferencesStore,
+    sync: launchOptionsSyncService,
+    store: storeAdapter,
+    platform: platformAdapter,
+    lifecycle: launchOptionsLifecycle,
+  } = services
   settingsService.queryClient.mount()
   routerHook.addRoute(routes.appLaunchOptions(), () => {
     return (
-      <PluginProvider>
+      <PluginProvider services={services}>
         <AppLaunchOptionsPage />
       </PluginProvider>
     )
   })
   routerHook.addRoute(routes.launchOptionsManagerItem(), () => {
     return (
-      <PluginProvider>
+      <PluginProvider services={services}>
         <LaunchOptionsPage />
       </PluginProvider>
     )
   })
   routerHook.addRoute(routes.environmentVariableMergesManagerItem(), () => {
     return (
-      <PluginProvider>
+      <PluginProvider services={services}>
         <EnvironmentVariableMergesPage />
       </PluginProvider>
     )
   })
-  const menuPatches = contextMenuPatch()
-  const libraryAppPatchResult = libraryAppPatch()
+  const menuPatches = contextMenuPatch(services)
+  const libraryAppPatchResult = libraryAppPatch(services)
   const previousRestoration =
     window.dloRestorationAccount === platformAdapter.account
       ? window.dloLaunchOptionsRestored
@@ -122,6 +127,7 @@ export default definePlugin(() => {
             if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
               return
             const confirmed = await applyProfileLaunchOptions(
+              launchOptionsLifecycle,
               Number(appid),
               () => {
                 // Recheck the confirmed original and pending user edits
@@ -153,7 +159,8 @@ export default definePlugin(() => {
       )
     })
     .catch((error) => {
-      console.error("DLO startup recovery failed", error)
+      if (launchOptionsLifecycle.active)
+        console.error("DLO startup recovery failed", error)
     })
   let handoffs: Awaited<typeof previousRestoration>
   const ready = Promise.all([
@@ -187,11 +194,11 @@ export default definePlugin(() => {
   function onBatchCreateLaunchOptions(
     event: CustomEvent<Partial<LaunchOption>[]>,
   ) {
-    batchCreateLaunchOptions(event.detail)
+    batchCreateLaunchOptions(event.detail, services)
   }
 
   function onImportRecipe(event: CustomEvent<Recipe>) {
-    importRecipe(event.detail)
+    importRecipe(event.detail, services)
   }
 
   window.addEventListener(
@@ -199,18 +206,20 @@ export default definePlugin(() => {
     onBatchCreateLaunchOptions,
   )
   window.addEventListener(importRecipeEventType as any, onImportRecipe)
-  const unregisterAppLaunchOptionsApi = registerAppLaunchOptionsApi()
+  const unregisterAppLaunchOptionsApi = registerAppLaunchOptionsApi(services)
   ;(window as any).hasDeckyLaunchOptions = true
-  return {
+  const plugin = {
     name: "Launch Options",
     titleView: <div className={staticClasses.Title}>Launch Options</div>,
     content: (
-      <PluginProvider>
+      <PluginProvider services={services}>
         <Content />
       </PluginProvider>
     ),
     icon: <FaTerminal />,
     onDismount() {
+      if (!launchOptionsLifecycle.active) return
+      dismount = undefined
       launchOptionsLifecycle.active = false
       stopStartup()
       Object.values(routes).forEach((route) => {
@@ -252,6 +261,7 @@ export default definePlugin(() => {
           Object.entries(profiles ?? {}).map(async ([appid, profile]) => {
             if (!isSteamProfileKey(appid)) return
             const result = await restoreAppLaunchOptions(
+              launchOptionsLifecycle,
               Number(appid),
               profile,
               info,
@@ -271,4 +281,6 @@ export default definePlugin(() => {
       delete (window as any).hasDeckyLaunchOptions
     },
   }
+  dismount = plugin.onDismount
+  return plugin
 })

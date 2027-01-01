@@ -1,3 +1,4 @@
+import type { PluginServices } from "../stores"
 import { DialogButton, showModal } from "@decky/ui"
 import { useMachine } from "@zag-js/react"
 import {
@@ -9,9 +10,17 @@ import { DropdownValueList } from "./dropdown-value-list"
 import { deleteLabel, LaunchOptionFields } from "./launch-option-fields"
 import { usePlugin } from "./plugin-provider"
 
-function showIndividualLaunchOptionModal(id: string, onDelete: () => void) {
+function showIndividualLaunchOptionModal(
+  services: PluginServices,
+  id: string,
+  onDelete: () => void,
+) {
   const modal = showModal(
-    <ModalWrapper title="Edit dropdown value" onClose={() => modal.Close()}>
+    <ModalWrapper
+      services={services}
+      title="Edit dropdown value"
+      onClose={() => modal.Close()}
+    >
       <UpdateLaunchOptionForm
         id={id}
         onDelete={() => {
@@ -46,7 +55,7 @@ function Editor({
   syncCommonFields = true,
   deleteByValueId = false,
 }: UpdateLaunchOptionFormProps) {
-  const { settings, onNotify } = usePlugin()
+  const { settings, onNotify, services } = usePlugin()
   const service = useMachine(launchOptionEditorMachine, {
     settings,
     mode: "edit",
@@ -67,7 +76,9 @@ function Editor({
       {api.hidePerValue && (
         <DropdownValueList
           api={api}
-          onEdit={(id) => showIndividualLaunchOptionModal(id, api.valueDeleted)}
+          onEdit={(id) =>
+            showIndividualLaunchOptionModal(services, id, api.valueDeleted)
+          }
         />
       )}
       <DialogButton

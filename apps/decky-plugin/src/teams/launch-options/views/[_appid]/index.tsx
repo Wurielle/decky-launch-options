@@ -1,3 +1,4 @@
+import type { PluginServices } from "../../../../stores"
 import {
   ButtonItem,
   DialogButton,
@@ -93,10 +94,14 @@ function confirmationDialog(pending: AppApi["pendingConfirmation"]) {
   }
 }
 
-function showForm(title: string, render: (close: () => void) => ReactNode) {
+function showForm(
+  services: PluginServices,
+  title: string,
+  render: (close: () => void) => ReactNode,
+) {
   const close = () => modal.Close()
   const modal = showModal(
-    <ModalWrapper title={title} onClose={close}>
+    <ModalWrapper services={services} title={title} onClose={close}>
       {render(close)}
     </ModalWrapper>,
   )
@@ -111,6 +116,7 @@ function OptionsTab({
   id: string
   group?: string
 }) {
+  const { services } = usePlugin()
   const [focusTarget, setFocusTarget] = useState<{
     id: string
     version: number
@@ -124,7 +130,7 @@ function OptionsTab({
         version: (target?.version ?? 0) + 1,
       })),
     onEdit: (id: string) =>
-      showForm("Edit launch option", (close) => (
+      showForm(services, "Edit launch option", (close) => (
         <UpdateLaunchOptionForm id={id} onDelete={close} deleteByValueId />
       )),
   }
@@ -154,7 +160,7 @@ function OptionsTab({
       )}
       <AddLaunchOptionRow
         onAdd={() =>
-          showForm("Add launch option", (close) => (
+          showForm(services, "Add launch option", (close) => (
             <CreateLaunchOptionForm
               defaultValue={{
                 enableGlobally: id === "global",
@@ -170,7 +176,7 @@ function OptionsTab({
                 {
                   label: "Edit",
                   onSelected: () =>
-                    showForm("Edit group", (close) => (
+                    showForm(services, "Edit group", (close) => (
                       <UpdateLaunchOptionGroupForm
                         group={group}
                         onSubmit={(nextGroup) => {
@@ -226,6 +232,7 @@ function OptionsTab({
 }
 
 function AdvancedTab({ api }: { api: AppApi }) {
+  const { services } = usePlugin()
   const busy = api.state === "applying" || api.readOnly
   const current = (
     <div>
@@ -349,12 +356,16 @@ function AdvancedTab({ api }: { api: AppApi }) {
               {
                 label: "Show",
                 onSelected: () =>
-                  showForm("Original launch options backups", (close) => (
-                    <LaunchOptionsBackupsModal
-                      profileKey={api.profileKey}
-                      onRestored={close}
-                    />
-                  )),
+                  showForm(
+                    services,
+                    "Original launch options backups",
+                    (close) => (
+                      <LaunchOptionsBackupsModal
+                        profileKey={api.profileKey}
+                        onRestored={close}
+                      />
+                    ),
+                  ),
               },
               {
                 label: "Delete all",
