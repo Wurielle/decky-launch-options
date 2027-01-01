@@ -1,0 +1,38 @@
+name: Decky package check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/scripts/build-decky.py"
+      - ".github/workflows/decky-package.yml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [regular, with-store]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build and verify the release candidate
+        run: |
+          version="$(node apps/desktop/release/version.mjs check)"
+          if [[ "${{ matrix.variant }}" == with-store ]]; then
+            git switch --detach origin/with-store
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-ff --no-commit "$GITHUB_SHA"
+            version="$version-with-store"
+            npm pkg set "version=$version"
+          fi
+          python3 .github/scripts/build-decky.py "$version"
