@@ -45,6 +45,9 @@ jobs:
           if [[ -d apps/decky-plugin/src ]]; then
             sources=(apps/decky-plugin/src)
           fi
+          if [[ -d apps/desktop/src ]]; then
+            sources+=(apps/desktop/src)
+          fi
           if [[ -d packages/launch-options-core/src ]]; then
             sources+=(packages/launch-options-core/src)
           fi

@@ -1,4 +1,4 @@
-import { Field, Focusable } from "@decky/ui"
+import { DialogButton, Field, Focusable } from "@decky/ui"
 import { useMachine } from "@zag-js/react"
 import {
   ActionMenuButton,
@@ -23,6 +23,7 @@ export function LaunchOptionsBackupsModal({
     settings,
     platform,
     profileKey,
+    inlineLoadError: true,
     onNotify,
     onRestored,
   })
@@ -35,6 +36,15 @@ export function LaunchOptionsBackupsModal({
 
   if (api.state === "restoring") {
     return <div role="status">Restoring backup...</div>
+  }
+
+  if (api.loadError) {
+    return (
+      <Focusable style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div role="alert">{api.loadError}</div>
+        <DialogButton onClick={api.reload}>Reload</DialogButton>
+      </Focusable>
+    )
   }
 
   if (!api.backups.length) {

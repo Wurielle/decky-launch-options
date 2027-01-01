@@ -7,6 +7,8 @@ export const setAppLaunchOptionsEventType = "dlo-set-app-launch-options"
 export const getAppLaunchOptionsEventType = "dlo-get-app-launch-options"
 
 export const routes = {
+  recipeStore: () => "/launch-options-store",
+  recipeStores: () => "/launch-options-store/stores",
   appLaunchOptions: (appid: number | string = ":appid") =>
     `/launch-options/${appid}`,
   launchOptionsManagerItem: (page: number | string = ":page") =>
@@ -38,8 +40,8 @@ export const launchOptionFactory = (
   // Note: do not spread as launchOptions can be provided by third-party plugins
   id: recipeItemId(launchOption.id),
   name: launchOption.name || "",
-  on: launchOption.on || "",
-  off: launchOption.off || "",
+  on: typeof launchOption.on === "string" ? launchOption.on : "",
+  off: typeof launchOption.off === "string" ? launchOption.off : "",
   enableGlobally: launchOption.enableGlobally || false,
   // Keep malformed third-party groups visible to batch validation, even falsy ones.
   group: launchOption.group === undefined ? "" : launchOption.group,
@@ -47,6 +49,10 @@ export const launchOptionFactory = (
   valueName: launchOption.valueName || "",
   fallbackValue: launchOption.fallbackValue || false,
   priority: launchOption.priority || 0,
+  ...(launchOption.requireExplicitSelection
+    ? { requireExplicitSelection: true }
+    : {}),
+  ...(launchOption.source ? { source: { ...launchOption.source } } : {}),
 })
 
 export const environmentVariableMergeFactory = (
@@ -75,6 +81,13 @@ export type Profile = {
 }
 
 export type LaunchOption = {
+  /** Suppress implicit defaults (and unselected off commands) until selected. */
+  requireExplicitSelection?: boolean
+  source?: {
+    storeKey: string
+    recipeId: string
+    launchOptionId: string
+  }
   id: string
   name: string
   on: string
@@ -93,12 +106,46 @@ export type EnvironmentVariableMerge = {
   delimiter: string
 }
 
+export type RecipeEnvironment = "windows" | "linux" | "decky"
+
 export type Recipe = {
+  id?: string
   name: string
+  environments?: string[]
   launchOptions?: Partial<LaunchOption>[]
   environmentVariableMerges?: (Omit<EnvironmentVariableMerge, "id"> & {
     id?: string
   })[]
+}
+
+// Keep future host IDs in the catalog, but never let a malformed list grant
+// access. Third-party events can bypass the catalog parser.
+export function validRecipeEnvironments(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false
+  for (const id of value)
+    if (typeof id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
+      return false
+  return true
+}
+
+export function supportsRecipeEnvironment(
+  recipe: Partial<Recipe>,
+  environment: RecipeEnvironment,
+  platform?: "windows" | "linux",
+) {
+  if (!recipe || typeof recipe !== "object") return false
+  if (!("environments" in recipe)) return true
+  const { environments } = recipe
+  if (
+    !validRecipeEnvironments(environments) ||
+    !environments.includes(environment)
+  )
+    return false
+  return (
+    environment !== "decky" ||
+    ((platform === "windows" || platform === "linux") &&
+      environments.includes(platform))
+  )
 }
 
 export type Settings = {

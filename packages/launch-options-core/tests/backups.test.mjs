@@ -404,6 +404,57 @@ test("a query failure leaves loading, reports once and recovers after invalidati
   assert.equal(notifications.length, 1)
 })
 
+test("inline errors support repeated Reload without stale rows or duplicate alerts", async (t) => {
+  const { platform, settings, store } = setup(t)
+  const notifications = []
+  const permission = Error("Permission denied")
+  let reads = 0
+  platform.listBackups = async () => {
+    reads++
+    throw permission
+  }
+  const { api } = startMachine(t, backupsMachine, connect, {
+    capabilities: store.capabilities,
+    settings,
+    platform,
+    profileKey,
+    inlineLoadError: true,
+    onNotify: (n) => notifications.push(n),
+  })
+  await settle()
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert.equal(api().loadError, "Failed to load backups. Permission denied")
+    assert.equal(reads, attempt)
+    if (attempt === 1) {
+      api().reload()
+      await settle()
+    }
+  }
+  const gate = Promise.withResolvers()
+  platform.listBackups = () => gate.promise
+  api().reload()
+  await settle()
+  assert.equal(api().state, "loading")
+  gate.resolve([first])
+  await settle()
+  assert.equal(api().loadError, null)
+  assert.deepEqual(api().backups, [first])
+
+  platform.listBackups = async () => {
+    throw permission
+  }
+  await settings.queryClient.invalidateQueries()
+  await settle()
+  assert.deepEqual(api().backups, [])
+  assert.equal(api().loadError, "Failed to load backups. Permission denied")
+  platform.listBackups = async () => []
+  api().reload()
+  await settle()
+  assert.equal(api().loadError, null)
+  assert.deepEqual(api().backups, [])
+  assert.deepEqual(notifications, [])
+})
+
 test("a resolved delete RPC that leaves the file in place reports failure", async (t) => {
   const { api, settings, platform, notifications } = await start(t)
   platform.deleteBackup = async () => {}
@@ -492,7 +543,7 @@ for (const all of [false, true]) {
 }
 
 test(
-  "Apply waits for history dispatch after a clear but not for the backup response",
+  "Apply waits for history confirmation after a clear",
   { timeout: 2000 },
   async (t) => {
     const { settings, platform, sync, store, events } = await start(t)
@@ -511,10 +562,12 @@ test(
     await settle()
     assert.deepEqual(events, [])
     clear.resolve()
-    await Promise.all([clearing, applying])
-    assert.deepEqual(events, ["backup", "save", "write"])
-    history.resolve()
+    await clearing
     await settle()
+    assert.deepEqual(events, ["backup"])
+    history.resolve()
+    await applying
+    assert.deepEqual(events, ["backup", "save", "write"])
   },
 )
 

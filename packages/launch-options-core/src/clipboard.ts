@@ -5,8 +5,8 @@ import type {
 } from "./adapters/index.ts"
 
 export async function copyCommand(
-  platform: PlatformAdapter,
-  capabilities: StoreCapabilities,
+  platform: Pick<PlatformAdapter, "copyToClipboard">,
+  capabilities: Pick<StoreCapabilities, "copyCommand">,
   command: string,
 ): Promise<Notification> {
   if (capabilities.copyCommand && platform.copyToClipboard) {

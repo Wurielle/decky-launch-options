@@ -61,39 +61,61 @@ const provider = await sourceModule("src/components/plugin-provider.tsx", {
   "@tanstack/react-store": dataURL(
     `export const useStore = (store, select = state => state) => select(store.state);`,
   ),
-  "../adapters/decky": dataURL(
-    `export const platformAdapter = {}, storeAdapter = {};`,
-  ),
-  "../stores": dataURL(`
-    export const launchOptionsSyncService = {}, preferencesStore = {};
-    export const settingsService = {
-      load: async () => globalThis.__dloRecipeFixture.settings,
-      readOnly: {get state(){return globalThis.__dloRecipeFixture.readOnly}},
-      store: {get state(){return globalThis.__dloRecipeFixture.settings}, subscribe: () => () => {}},
-      persisted: () => globalThis.__dloRecipeFixture.settings,
-      committedSettings: () => undefined,
-      lateCommit: () => undefined,
-      update: mutate => globalThis.__dloRecipeFixture.update(mutate),
-    };
-  `),
 })
-const dialog = await import(
-  await sourceModule("src/components/batch-add-launch-options.tsx", {
-    "launch-options-core/machines": import.meta
-      .resolve("launch-options-core/machines"),
-    "@zag-js/react": dataURL(
-      `export const useMachine = (machine, props) => globalThis.__dloRecipeFixture.useMachine(machine, props);`,
-    ),
-    "./plugin-provider": provider,
-    react,
-    "react/jsx-runtime": jsx,
-    "@decky/ui": ui,
-    "react-icons/fa": dataURL(`export const FaGlobe='FaGlobe';`),
-    "./modal-scroll-content": dataURL(
-      `export const ModalScrollContent='ModalScrollContent';`,
-    ),
-  })
-)
+const services = {
+  lifecycle: { active: true },
+  settings: {
+    isActive: () => true,
+    load: async () => fixture.settings,
+    readOnly: {
+      get state() {
+        return fixture.readOnly
+      },
+    },
+    store: {
+      get state() {
+        return fixture.settings
+      },
+      subscribe: () => () => {},
+    },
+    persisted: () => fixture.settings,
+    committedSettings: () => undefined,
+    lateCommit: () => undefined,
+    update: (mutate) => fixture.update(mutate),
+  },
+}
+async function loadDialog(platform) {
+  const module = await sourceModule(
+    "src/components/batch-add-launch-options.tsx",
+    {
+      "../utils/recipe-environment": dataURL(
+        `export const deckyRecipePlatform = ${JSON.stringify(platform)};`,
+      ),
+      "launch-options-core/shared": import.meta
+        .resolve("launch-options-core/shared"),
+      "launch-options-core/machines": import.meta
+        .resolve("launch-options-core/machines"),
+      "@zag-js/react": dataURL(
+        `export const useMachine = (machine, props) => globalThis.__dloRecipeFixture.useMachine(machine, props);`,
+      ),
+      "./plugin-provider": provider,
+      react,
+      "react/jsx-runtime": jsx,
+      "@decky/ui": ui,
+      "react-icons/fa": dataURL(`export const FaGlobe='FaGlobe';`),
+      "./modal-scroll-content": dataURL(
+        `export const ModalScrollContent='ModalScrollContent';`,
+      ),
+    },
+  )
+  const dialog = await import(module)
+  return {
+    importRecipe: (recipe) => dialog.importRecipe(recipe, services),
+    batchCreateLaunchOptions: (rows) =>
+      dialog.batchCreateLaunchOptions(rows, services),
+  }
+}
+const dialog = await loadDialog()
 
 let fixture
 beforeEach((t) => {
@@ -137,6 +159,11 @@ function openRecipe(recipe) {
   dialog.importRecipe(recipe)
   return nodes(fixture.modals[0].element)
 }
+function expectToast(title, body) {
+  assert.deepEqual(fixture.notifications, [
+    { title, body, duration: 5000, critical: false },
+  ])
+}
 const button = (tree, label) =>
   tree.find((node) => node?.props?.children === label)
 async function click(tree, label) {
@@ -147,7 +174,7 @@ async function click(tree, label) {
   if (!fixture.modals[0].closed) return nodes(fixture.modals[0].element)
 }
 const recipe = {
-  name: "Example recipe",
+  name: "Overlay pack",
   launchOptions: [
     { id: "overlay", name: "Overlay", on: 'MANGOHUD_CONFIG="cpu_temp"' },
   ],
@@ -155,6 +182,44 @@ const recipe = {
     { id: "mangohud-config", name: "MANGOHUD_CONFIG", delimiter: "," },
   ],
 }
+
+for (const os of ["windows", "linux"]) {
+  test(`Decky on ${os} only offers compatible recipe events`, async () => {
+    const host = await loadDialog(os)
+    for (const environments of [
+      ["linux", "windows"],
+      [os],
+      ["decky"],
+      ["decky", os === "windows" ? "linux" : "windows"],
+      ["future"],
+      [],
+      "decky",
+      ["decky", os, null],
+    ]) {
+      host.importRecipe({ ...recipe, environments })
+    }
+    assert.deepEqual(fixture.modals, [])
+    assert.deepEqual(fixture.writes, [])
+    assert.deepEqual(fixture.notifications, [])
+
+    host.importRecipe({ ...recipe, environments: [os, "decky"] })
+    await click(nodes(fixture.modals[0].element), "Add all without review")
+    fixture.modals[1].element.props.onOK()
+    await settle()
+    assert.equal(fixture.writes.length, 1)
+    expectToast("Recipe imported", "Overlay pack recipe has been imported.")
+  })
+}
+
+test("unknown OS only permits legacy recipe events", () => {
+  dialog.importRecipe({
+    ...recipe,
+    environments: ["decky", "linux", "windows"],
+  })
+  assert.deepEqual(fixture.modals, [])
+  openRecipe(recipe)
+  assert.equal(fixture.modals.length, 1)
+})
 
 test("the provider shows provisional settings without hiding the review", async () => {
   fixture.readOnly = true
@@ -181,9 +246,11 @@ test("recipe review shows commands and merge delimiters, then saves both in one 
   )
   assert.ok(tree.includes("MANGOHUD_CONFIG"))
   assert.ok(tree.includes('\",\"'))
-  assert.ok(tree.includes("Decky Launch Options"))
+  assert.ok(tree.includes("Launch Options"))
   assert.equal(fixture.writes.length, 0)
-  await click(tree, "Add to Decky Launch Options")
+  assert.deepEqual(fixture.notifications, [])
+  await click(tree, "Add to Launch Options")
+  expectToast("Recipe imported", "Overlay pack recipe has been imported.")
   assert.equal(fixture.writes.length, 1)
   assert.equal(fixture.settings.launchOptions[0].on, recipe.launchOptions[0].on)
   assert.deepEqual(
@@ -208,6 +275,7 @@ test("cancel and declining the shortcut confirmation import nothing", async () =
   await click(nodes(fixture.modals[0].element), "Cancel")
   assert.equal(fixture.modals[0].closed, true)
   assert.equal(fixture.writes.length, 0)
+  assert.deepEqual(fixture.notifications, [])
 })
 
 test("Add all without review imports the rules along with the launch options", async () => {
@@ -219,8 +287,10 @@ test("Add all without review imports the rules along with the launch options", a
   })
   await click(tree, "Add all without review")
   assert.equal(fixture.writes.length, 0)
+  assert.deepEqual(fixture.notifications, [])
   fixture.modals[1].element.props.onOK()
   await settle()
+  expectToast("Recipe imported", "Overlay pack recipe has been imported.")
   assert.equal(fixture.writes.length, 1)
   assert.ok(
     fixture.settings.launchOptions.some((option) => option.id === "overlay"),
@@ -249,7 +319,7 @@ test("reimport updates shared rules by ID without resetting app/global choices o
         { ...recipe.environmentVariableMerges[0], delimiter: ";" },
       ],
     })
-    await click(tree, "Add to Decky Launch Options")
+    await click(tree, "Add to Launch Options")
   }
   assert.equal(fixture.settings.launchOptions.length, 1)
   assert.equal(fixture.settings.launchOptions[0].enableGlobally, true)
@@ -290,7 +360,7 @@ for (const collection of [
       const tree = nodes(fixture.modals[0].element)
       assert.ok(tree.includes("Malformed"))
       assert.ok(tree.includes("String ID"))
-      await click(tree, "Add to Decky Launch Options")
+      await click(tree, "Add to Launch Options")
       assert.equal(fixture.modals[0].closed, false)
       assert.deepEqual(fixture.writes, [])
       assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
@@ -312,7 +382,7 @@ for (const legacy of [false, true]) {
       if (legacy) dialog.batchCreateLaunchOptions(entries)
       else dialog.importRecipe({ ...recipe, launchOptions: entries })
       const tree = nodes(fixture.modals[0].element)
-      await click(tree, "Add to Decky Launch Options")
+      await click(tree, "Add to Launch Options")
       assert.deepEqual(fixture.writes, [])
       assert.equal(fixture.modals[0].closed, false)
       assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
@@ -328,7 +398,7 @@ test("missing IDs are generated and an empty delimiter is reviewed and preserved
     environmentVariableMerges: [{ name: "EXAMPLE_FLAGS", delimiter: "" }],
   })
   assert.ok(tree.includes('\"\"'))
-  await click(tree, "Add to Decky Launch Options")
+  await click(tree, "Add to Launch Options")
   const rule = fixture.settings.environmentVariableMerges.find(
     (merge) => merge.name === "EXAMPLE_FLAGS",
   )
@@ -346,7 +416,8 @@ for (const environmentVariableMerges of [undefined, []]) {
           node?.props?.["aria-label"] === "Environment variable merges to add",
       ),
     )
-    await click(tree, "Add to Decky Launch Options")
+    await click(tree, "Add to Launch Options")
+    expectToast("Recipe imported", "Overlay pack recipe has been imported.")
     assert.deepEqual(
       fixture.settings.environmentVariableMerges,
       defaultEnvironmentVariableMerges,
@@ -354,16 +425,33 @@ for (const environmentVariableMerges of [undefined, []]) {
   })
 }
 
+test("an unnamed recipe stays distinct from a single-option import", async () => {
+  const tree = openRecipe({ launchOptions: recipe.launchOptions })
+  await click(tree, "Add to Launch Options")
+  expectToast("Recipe imported", "The recipe has been imported.")
+})
+
 test("the legacy array importer still imports options without changing merge rules", async () => {
   dialog.batchCreateLaunchOptions(recipe.launchOptions)
   const tree = nodes(fixture.modals[0].element)
-  assert.ok(tree.includes("Decky Launch Options"))
-  await click(tree, "Add to Decky Launch Options")
+  assert.ok(tree.includes("Launch Options"))
+  await click(tree, "Add to Launch Options")
+  expectToast("Launch option imported", "Overlay has been imported.")
   assert.equal(fixture.settings.launchOptions[0].id, "overlay")
   assert.deepEqual(
     fixture.settings.environmentVariableMerges,
     defaultEnvironmentVariableMerges,
   )
+})
+
+test("confirming a batch of launch options sends a single plural toast", async () => {
+  dialog.batchCreateLaunchOptions([...recipe.launchOptions, { name: "Extra" }])
+  await click(nodes(fixture.modals[0].element), "Add all without review")
+  assert.deepEqual(fixture.notifications, [])
+  fixture.modals[1].element.props.onOK()
+  await settle()
+  assert.equal(fixture.settings.launchOptions.length, 2)
+  expectToast("Launch options imported", "2 launch options have been imported.")
 })
 
 for (const launchOptions of [undefined, []]) {
@@ -397,6 +485,7 @@ for (const launchOptions of [undefined, []]) {
     )
     confirmation.props.onOK()
     await settle()
+    expectToast("Recipe imported", "Merge rules recipe has been imported.")
     assert.equal(fixture.writes.length, 1)
     assert.deepEqual(fixture.settings.launchOptions, before)
     assert.deepEqual(fixture.settings.environmentVariableMerges[0], {
@@ -412,18 +501,32 @@ test("a failed save keeps the review open for retry and a pending save disables 
   const gate = Promise.withResolvers()
   const save = fixture.update
   fixture.update = () => gate.promise
-  const busy = await click(tree, "Add to Decky Launch Options")
-  assert.equal(button(busy, "Add to Decky Launch Options").props.disabled, true)
+  const busy = await click(tree, "Add to Launch Options")
+  assert.equal(button(busy, "Add to Launch Options").props.disabled, true)
   assert.equal(button(busy, "Add all without review").props.disabled, true)
   assert.equal(fixture.modals[0].closed, false)
+  assert.deepEqual(fixture.notifications, [])
   gate.reject(new Error("offline"))
   await settle()
   assert.equal(fixture.modals[0].closed, false)
-  assert.equal(fixture.notifications.at(-1).title, "Recipe import failed")
+  assert.deepEqual(fixture.notifications, [
+    {
+      title: "Recipe import failed",
+      body: "offline",
+      duration: 5000,
+      critical: true,
+    },
+  ])
   fixture.update = save
-  await click(nodes(fixture.modals[0].element), "Add to Decky Launch Options")
+  await click(nodes(fixture.modals[0].element), "Add to Launch Options")
   assert.equal(fixture.modals[0].closed, true)
   assert.equal(fixture.writes.length, 1)
+  assert.equal(fixture.notifications.length, 2)
+  assert.equal(fixture.notifications[1].title, "Recipe imported")
+  assert.equal(
+    fixture.notifications[1].body,
+    "Overlay pack recipe has been imported.",
+  )
 })
 
 test("review text describes both lists when both are present", () => {

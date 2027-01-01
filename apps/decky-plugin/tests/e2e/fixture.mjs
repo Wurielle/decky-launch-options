@@ -30,11 +30,12 @@ export function resolveGame(data, id, executable = "/fixture/game") {
       "-B",
       "-c",
       `
-import json, sys
-from run import get_final_args_details
+import json, sys, run
+# Decky builds POSIX commands even when the test host is Windows.
+run.WINDOWS = False
 settings, appid, executable = json.load(sys.stdin)
 sys.argv = ["run.py", executable]
-print(json.dumps(get_final_args_details(settings, appid)))
+print(json.dumps(run.get_final_args_details(settings, appid)))
 `,
     ],
     {
@@ -49,7 +50,10 @@ print(json.dumps(get_final_args_details(settings, appid)))
   return JSON.parse(result.stdout)
 }
 
-export async function journey(t) {
+export async function journey(
+  t,
+  onNotify = (message) => assert.notEqual(message.tone, "error", message.body),
+) {
   const fixture = setup(t)
   const { platform, settings, preferences, store } = fixture
   const automate = (enabled) =>
@@ -85,8 +89,6 @@ export async function journey(t) {
     for (const notify of [...subscriptions.get(id)]) notify(snapshot(id))
   }
   const sync = createLaunchOptionsSyncService(store, settings, preferences)
-  const onNotify = (message) =>
-    assert.notEqual(message.tone, "error", message.body)
   await settings.load()
   const step = async (fn) => {
     fn()
@@ -206,6 +208,7 @@ export async function journey(t) {
   return {
     settings,
     platform,
+    store,
     sync,
     fields,
     step,

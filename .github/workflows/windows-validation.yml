@@ -1,0 +1,54 @@
+name: Windows desktop validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default stable
+      - name: Check shortcut notifications
+        run: node --test apps/desktop/src-tauri/tests/shortcut-details.cjs
+      - name: Check direct commands, overrides and shutdown
+        run: >-
+          pnpm --filter desktop exec vitest run --environment jsdom --maxWorkers=1 tests/validation/windows-commands.test.ts
+          src/app/desktop-core.test.ts src/app/app.test.tsx
+          -t 'Windows |desktop switches|native close|native clean close|shortcut management|direct Apply|reapplying direct|failed verification|unavailable shortcuts|read-only shortcut|filters shortcuts'
+      - name: Build current-user installer
+        run: pnpm --filter desktop tauri build --bundles nsis -- --locked
+      - name: Check native file writes, synthetic shortcut transport and desktop policies
+        working-directory: apps/desktop/src-tauri
+        run: >-
+          cargo test --locked --lib --
+          steam_library::tests:: shortcuts::live::tests:: desktop::tests:: window_state::tests::
+          --test-threads=1
+      - name: Exercise installed Windows app in the disposable runner profile
+        env:
+          DLO_RUNNER: ${{ runner.environment }}
+        working-directory: apps/desktop/src-tauri
+        run: |
+          if ($env:DLO_RUNNER -ne 'github-hosted') { throw 'Requires a disposable hosted runner' }
+          $mode = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows.nsis.installMode
+          if ($mode -and $mode -ne 'currentUser') { throw 'Requires current-user NSIS' }
+          $setup = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe -File)
+          if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $env:DLO_SETUP = $setup[0].FullName
+          Copy-Item ../tests/validation/windows-shell.rs tests/windows-shell.rs
+          cargo test --locked --test windows-shell -- --ignored --nocapture --test-threads=1

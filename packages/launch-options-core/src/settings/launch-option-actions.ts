@@ -10,6 +10,7 @@ import {
   type Settings,
 } from "../shared.ts"
 import {
+  canBeFallback,
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
@@ -130,6 +131,18 @@ export function createValueIdEdit(source: Settings, ids: string[]) {
         })
     },
   }
+}
+
+export function importCommandError(items: Partial<LaunchOption>[]) {
+  if (
+    items.some(
+      ({ on, off }) =>
+        (on !== undefined && typeof on !== "string") ||
+        (off !== undefined && typeof off !== "string"),
+    )
+  )
+    return "Launch option commands must be strings or omitted."
+  return undefined
 }
 
 function validateRecipeIds(items: { id?: string }[], label: string) {
@@ -395,16 +408,19 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             nextLaunchOption.id,
           ])
         }
-        // Without an explicit default, the first sibling is selected. Keep
-        // that position for the original without changing any of its flags.
+        // The first eligible sibling can follow any number of inert preset
+        // values. A copy must not take its place as the implicit selection.
         if (
           source &&
           !source.reviewed.some(
-            (item) => item.enableGlobally || item.fallbackValue,
+            (item) =>
+              item.enableGlobally ||
+              (canBeFallback(item) && item.fallbackValue),
           )
         ) {
           const first = draft.launchOptions.findIndex(
-            (item) => item.valueId === nextLaunchOption.valueId,
+            (item) =>
+              item.valueId === nextLaunchOption.valueId && canBeFallback(item),
           )
           draft.launchOptions.splice(first + 1, 0, nextLaunchOption)
         } else draft.launchOptions.unshift(nextLaunchOption)
@@ -423,6 +439,8 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           )
         )
           throw new Error("Launch option group must be a string or omitted.")
+        const commandError = importCommandError(launchOptions)
+        if (commandError) throw new Error(commandError)
         validateRecipeIds(launchOptions, "Launch option")
         validateRecipeIds(
           environmentVariableMerges,
@@ -445,6 +463,21 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           const existingLaunchOptionIndex = draft.launchOptions.findIndex(
             (item) => item.id === nextLaunchOption.id,
           )
+          // Catalog reimports must not reactivate previously inert preset
+          // controls, including newly added choices in an inert dropdown.
+          const existingSiblings = draft.launchOptions.filter(
+            (item) =>
+              nextLaunchOption.valueId &&
+              item.valueId === nextLaunchOption.valueId,
+          )
+          if (
+            draft.launchOptions[existingLaunchOptionIndex]
+              ?.requireExplicitSelection ||
+            (existingSiblings.length > 0 &&
+              existingSiblings.every((item) => item.requireExplicitSelection))
+          ) {
+            nextLaunchOption.requireExplicitSelection = true
+          }
           if (existingLaunchOptionIndex !== -1) {
             draft.launchOptions[existingLaunchOptionIndex] = nextLaunchOption
           } else {
@@ -531,6 +564,12 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             throw new Error("The dropdown changed. Review it before editing.")
         }
         if (index === -1) return
+        if (
+          path === "fallbackValue" &&
+          !canBeFallback(draft.launchOptions[index])
+        )
+          return
+
         // Resolve common edits once so profile reconciliation and the field
         // change use the same frozen selection, even on a replay.
         const targets =
@@ -614,8 +653,9 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
               )
             // Only a whole-dropdown switch delegates the choice to the fallback.
             const selectedId = syncCommonFields
-              ? (siblings.find((item) => item.fallbackValue)?.id ??
-                launchOption.id)
+              ? (siblings.find(
+                  (item) => canBeFallback(item) && item.fallbackValue,
+                )?.id ?? launchOption.id)
               : launchOption.id
             siblings.forEach((item) => {
               item.enableGlobally = item.id === selectedId
@@ -730,6 +770,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             launchOptionFactory({
               ...launchOption,
               id: copyId(launchOption.id),
+              source: undefined,
               name,
             }),
           )
@@ -758,6 +799,7 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
             launchOptionFactory({
               ...sibling,
               id: copyId(sibling.id),
+              source: undefined,
               name: namesByOriginalName.get(sibling.name) || sibling.name,
               valueId,
             }),

@@ -6,8 +6,13 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import type { LaunchOptionSort } from "launch-options-core/adapters"
+import type { DefaultTab, LaunchOptionSort } from "launch-options-core/adapters"
 import { usePlugin } from "./plugin-provider"
+
+const defaultTabOptions: Array<{ data: DefaultTab; label: string }> = [
+  { data: "local", label: "Local" },
+  { data: "active", label: "Active" },
+]
 
 const launchOptionSortOptions: Array<{
   data: LaunchOptionSort
@@ -20,19 +25,48 @@ const launchOptionSortOptions: Array<{
 ]
 
 export function PluginSettings() {
-  const { preferences, store, onNotify } = usePlugin()
+  const { preferences, store, onNotify, loading, services } = usePlugin()
   const save = (update: Parameters<typeof preferences.setState>[0]) => {
+    const failed = () =>
+      onNotify({
+        tone: "error",
+        title: "Unable to save plugin preferences",
+        body: "Your plugin preferences could not be saved.",
+      })
     try {
-      preferences.setState(update)
+      services.platform
+        .savePreferences(() => {
+          if (services.lifecycle.active && services.settings.isActive())
+            preferences.setState(update)
+        })
+        ?.catch(failed)
     } catch {
-      onNotify({ tone: "error", title: "Unable to save plugin preferences" })
+      failed()
     }
   }
-  const { autoManageByScope, useHierarchy, showCommands, launchOptionSort } =
-    useStore(preferences)
+  const {
+    autoManageByScope,
+    useHierarchy,
+    showCommands,
+    defaultTab,
+    launchOptionSort,
+  } = useStore(preferences)
 
   return (
     <>
+      <PanelSectionRow>
+        <Field childrenLayout="below" label="Home tab">
+          <Dropdown
+            rgOptions={defaultTabOptions}
+            selectedOption={defaultTab}
+            onChange={(option: SingleDropdownOption) => {
+              save((state) => {
+                state.defaultTab = option.data as DefaultTab
+              })
+            }}
+          />
+        </Field>
+      </PanelSectionRow>
       <PanelSectionRow>
         <Field childrenLayout={"below"} label={"Sort launch options"}>
           <Dropdown
@@ -50,6 +84,7 @@ export function PluginSettings() {
         store.autoManageScopes.map((scope) => (
           <PanelSectionRow key={scope.id}>
             <ToggleField
+              disabled={loading}
               checked={autoManageByScope[scope.id]}
               onChange={(value) => {
                 save((state) => {

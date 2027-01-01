@@ -1,0 +1,29 @@
+/* Keep both edges of the ring inside clipped cards and scroll containers. */
+:is(button, input, textarea, select, [tabindex]):not(
+    [role="menu"],
+    [role="listbox"]
+  ):focus-visible {
+  outline: 3px solid var(--dlo-accent) !important;
+  outline-offset: -4px !important;
+  box-shadow: inset 0 0 0 6px var(--dlo-canvas) !important;
+  scroll-margin-block: 8px;
+}
+
+/* Popup focus stays on the container. Mark only the active descendant.
+   Pointer hover already has the themed highlight. */
+:is([role="menu"], [role="listbox"]):focus-visible
+  [data-part="item"][data-highlighted]:not(:hover) {
+  outline: 2px solid var(--dlo-accent);
+  outline-offset: -2px;
+}
+
+button[data-app-id]:focus-visible {
+  box-shadow: inset 0 0 0 7px var(--dlo-canvas) !important;
+}
+
+[data-scope="switch"][data-part="root"]:has(input:focus-visible)
+  [data-part="control"] {
+  outline: 3px solid var(--dlo-accent) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 2px var(--dlo-canvas) !important;
+}

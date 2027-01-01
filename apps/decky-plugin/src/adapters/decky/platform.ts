@@ -2,19 +2,127 @@ import { FileSelectionType, openFilePicker } from "@decky/api"
 import * as api from "../../api"
 import type { PlatformAdapter } from "launch-options-core/adapters"
 import { copyTextToClipboard } from "../../utils/clipboard"
-import { preferences } from "./preferences"
+import { accountPreferences } from "./preferences"
+import type { bindSteamAccount } from "./account"
+import type { Settings } from "launch-options-core/shared"
 
 type Info = Awaited<ReturnType<typeof api.get_info>>
+type SteamSession = Awaited<ReturnType<typeof bindSteamAccount>>
 
 export class DeckyPlatformAdapter implements PlatformAdapter {
-  loadSettings = api.get_settings
-  saveSettings = api.set_settings
-  listBackups = api.get_original_launch_options_backups
-  saveBackup = api.backup_original_launch_options
-  deleteBackup = api.delete_original_launch_options_backup
-  deleteAllBackups = api.delete_original_launch_options_backups
+  private session: SteamSession
+  onSignIn?: (account: number, session: SteamSession) => void
+
+  constructor(session: SteamSession) {
+    this.session = session
+  }
+
+  get account() {
+    return this.session.account
+  }
+
+  get awaitingLogin() {
+    return !this.account && !this.session.legacy
+  }
+
+  get preferences() {
+    return accountPreferences(this.account, this.isCurrent)
+  }
+
+  private checkingPreferences?: Promise<void>
+
+  // Concurrent changes share a live identity check and apply in request order.
+  // Clients with synchronous identity signals can still save immediately.
+  savePreferences(save: () => void) {
+    const check = this.checkingPreferences ?? this.session.verifyPreferences?.()
+    if (!check) return save()
+    this.checkingPreferences ??= check.finally(() => {
+      this.checkingPreferences = undefined
+    })
+    return this.checkingPreferences.then(save)
+  }
+
+  isCurrent = () => {
+    const info = this.cachedInfo
+    return (
+      this.session.isCurrent() &&
+      (!info ||
+        !("ACTIVE_USER" in info) ||
+        (!!this.account && this.account === info.ACTIVE_USER))
+    )
+  }
+
+  // A legacy backend does not accept an extra argument. On newer backends
+  // the argument is a precondition, never a request to choose an account.
+  private async scoped<T>(operation: (...args: [] | [number]) => Promise<T>) {
+    const info = this.session.legacy
+      ? (this.cachedInfo ?? {})
+      : await this.getInfo()
+    const account = this.account
+    if (!this.isCurrent())
+      throw new Error("Library changed. Reload before editing.")
+    const result = await ("ACTIVE_USER" in info && account
+      ? operation(account)
+      : operation())
+    if (!this.isCurrent())
+      throw new Error("Library changed. Reload before editing.")
+    return result
+  }
+
+  async signIn() {
+    // Decky may initialize before login. Retry on the existing settings load
+    // path, but never rebind services that have already owned an account.
+    if (this.awaitingLogin) {
+      const previous = this.session
+      const session = await previous.retry()
+      if (this.session === previous && session.account && session.isCurrent()) {
+        this.session = session
+        try {
+          this.onSignIn?.(session.account, session)
+        } catch (error) {
+          this.session = previous
+          throw error
+        }
+      }
+    }
+    return this.account
+  }
+  loadSettings = async () => {
+    if (this.awaitingLogin) await this.signIn()
+    // loginusers.vdf may still be catching up with a completed Steam login.
+    // Re-check the backend on retry, keeping the Steam binding fixed.
+    if (
+      this.account &&
+      this.cachedInfo &&
+      "ACTIVE_USER" in this.cachedInfo &&
+      this.cachedInfo.ACTIVE_USER !== this.account
+    ) {
+      this.info = undefined
+      this.resolvedInfo = undefined
+    }
+    return this.scoped(api.get_settings)
+  }
+  saveSettings = (data: Settings) =>
+    this.scoped((...args) => api.set_settings(data, ...args))
+  readShortcut = (id: string) =>
+    this.scoped((...args) => api.get_shortcut_launch_options(id, ...args))
+  listBackups = (id: string) =>
+    this.scoped((...args) =>
+      api.get_original_launch_options_backups(id, ...args),
+    )
+  saveBackup = (id: string, value: string) =>
+    this.scoped((...args) =>
+      api.backup_original_launch_options(id, value, ...args),
+    )
+  deleteBackup = (id: string, backup: string) =>
+    this.scoped((...args) =>
+      api.delete_original_launch_options_backup(id, backup, ...args),
+    )
+  deleteAllBackups = (id: string) =>
+    this.scoped((...args) =>
+      api.delete_original_launch_options_backups(id, ...args),
+    )
   getDebugLog = api.get_debug_log
-  preferences = preferences
   copyToClipboard = copyTextToClipboard
   formatExecutablePath = (path: string) =>
     /[^a-zA-Z0-9_@%+=:,./-]/.test(path)

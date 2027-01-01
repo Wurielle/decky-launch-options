@@ -4,10 +4,7 @@ import {
   defaultEnvironmentVariableMerges,
   launchOptionFactory,
 } from "../src/shared.ts"
-import {
-  recipeImportMachine,
-  connect,
-} from "../src/machines/recipe-import.ts"
+import { recipeImportMachine, connect } from "../src/machines/recipe-import.ts"
 import { setup, profileKey } from "./core-fixture.mjs"
 import { startMachine, settle } from "./machine-fixture.mjs"
 
@@ -149,11 +146,17 @@ test("review sorts both lists, generates stable IDs and saves the preview in one
     platform.data.launchOptions,
     [...view.launchOptions].reverse(),
   )
-  assert.equal(notifications[0].tone, "success")
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Recipe imported",
+      body: "The recipe has been imported.",
+    },
+  ])
 })
 
 test("skip review requires explicit confirmation and both cancellation paths are safe", async (t) => {
-  const { api, send, events } = await start(t)
+  const { api, send, events, notifications } = await start(t)
   await send({
     type: "OPEN",
     recipe: { ...recipe, launchOptions: [{ ...option, enableGlobally: true }] },
@@ -179,10 +182,11 @@ test("skip review requires explicit confirmation and both cancellation paths are
   await settle()
   assert.equal(api().state, "closed")
   assert.deepEqual(events, [])
+  assert.deepEqual(notifications, [])
 })
 
 test("unreviewed import stays busy until both lists are persisted and ignores double submits", async (t) => {
-  const { api, platform, events } = await start(t)
+  const { api, platform, events, notifications } = await start(t)
   const { promise, resolve } = Promise.withResolvers()
   const save = platform.saveSettings.bind(platform)
   platform.saveSettings = async (data) => {
@@ -190,7 +194,12 @@ test("unreviewed import stays busy until both lists are persisted and ignores do
     await save(data)
   }
   const custom = { id: "custom", name: "EXAMPLE_CONFIG", delimiter: "::" }
-  api().open({ ...recipe, environmentVariableMerges: [custom] })
+  const input = {
+    ...recipe,
+    name: "Overlay pack",
+    environmentVariableMerges: [custom],
+  }
+  api().open(input)
   api().requestAddAllWithoutReview()
   await settle()
   assert.doesNotMatch(api().warning, /Globally enabled/)
@@ -203,10 +212,19 @@ test("unreviewed import stays busy until both lists are persisted and ignores do
   assert.equal(api().state, "importing")
   assert.equal(api().canSubmit, false)
   assert.equal(api().pendingConfirmation, null)
+  assert.deepEqual(notifications, [])
+  input.name = "Changed while saving"
   resolve()
   await settle()
   assert.equal(api().state, "closed")
   assert.deepEqual(events, ["save"])
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Recipe imported",
+      body: "Overlay pack recipe has been imported.",
+    },
+  ])
   assert.equal(platform.data.launchOptions[0].id, option.id)
   assert.deepEqual(platform.data.environmentVariableMerges[0], custom)
 })
@@ -244,13 +262,40 @@ test("reimport updates by ID without resetting profile or global choices and unr
   )
 })
 
-for (const [label, input] of [
-  ["legacy array", [option]],
-  ["omitted merges", { launchOptions: [option] }],
-  ["empty merges", { launchOptions: [option], environmentVariableMerges: [] }],
+for (const [label, input, title, body] of [
+  [
+    "legacy array",
+    [option],
+    "Launch option imported",
+    "Overlay has been imported.",
+  ],
+  [
+    "blank option name",
+    [{ id: "blank", name: " " }],
+    "Launch option imported",
+    "The launch option has been imported.",
+  ],
+  [
+    "multiple options",
+    [option, { id: "extra", name: "Extra" }],
+    "Launch options imported",
+    "2 launch options have been imported.",
+  ],
+  [
+    "omitted merges",
+    { name: "Graphics", launchOptions: [option] },
+    "Recipe imported",
+    "Graphics recipe has been imported.",
+  ],
+  [
+    "empty merges",
+    { launchOptions: [option], environmentVariableMerges: [] },
+    "Recipe imported",
+    "The recipe has been imported.",
+  ],
 ]) {
   test(`options only (${label}) preserve merge rules`, async (t) => {
-    const { api, platform } = await start(t)
+    const { api, platform, notifications } = await start(t)
     api().open(input)
     api().requestAddAllWithoutReview()
     await settle()
@@ -263,7 +308,11 @@ for (const [label, input] of [
     )
     api().confirm()
     await settle()
-    assert.equal(platform.data.launchOptions[0].id, option.id)
+    assert.deepEqual(notifications, [{ tone: "success", title, body }])
+    assert.deepEqual(
+      platform.data.launchOptions.map((item) => item.id).sort(),
+      (input.launchOptions ?? input).map((item) => item.id).sort(),
+    )
     assert.deepEqual(
       platform.data.environmentVariableMerges,
       defaultEnvironmentVariableMerges,
@@ -274,11 +323,11 @@ for (const [label, input] of [
 for (const launchOptions of [undefined, []]) {
   test(`merge-only recipes with ${launchOptions ? "empty" : "omitted"} options preserve existing options`, async (t) => {
     const before = [launchOptionFactory(option)]
-    const { api, platform } = await start(t, {
+    const { api, platform, notifications } = await start(t, {
       launchOptions: before,
       environmentVariableMerges: [],
     })
-    api().open({ ...recipe, launchOptions })
+    api().open({ ...recipe, name: "Merge rules", launchOptions })
     api().requestAddAllWithoutReview()
     await settle()
     assert.equal(api().importItems, "environment variable merges")
@@ -295,6 +344,13 @@ for (const launchOptions of [undefined, []]) {
     await settle()
     assert.deepEqual(platform.data.launchOptions, before)
     assert.deepEqual(platform.data.environmentVariableMerges, [rule])
+    assert.deepEqual(notifications, [
+      {
+        tone: "success",
+        title: "Recipe imported",
+        body: "Merge rules recipe has been imported.",
+      },
+    ])
   })
 }
 
@@ -681,4 +737,22 @@ test("a failed save returns to the same preview for retry and reports the error"
   await settle()
   assert.equal(api().state, "closed")
   assert.equal(platform.data.launchOptions[0].id, id)
+})
+
+test("raw command fields cannot break the review or publish invalid settings", async (t) => {
+  const { api, settings, notifications } = await start(t)
+  for (const command of [123, false, null, {}, []]) {
+    for (const field of ["on", "off"]) {
+      api().open([{ ...option, [field]: command }])
+      await settle()
+      assert.equal(api().launchOptions[0][field], "")
+      api().submit()
+      await settle()
+      assert.equal(api().state, "reviewing")
+      assert.equal(notifications.at(-1)?.title, "Recipe import failed")
+      assert.deepEqual(settings.persisted().launchOptions, [])
+      api().cancel()
+      await settle()
+    }
+  }
 })

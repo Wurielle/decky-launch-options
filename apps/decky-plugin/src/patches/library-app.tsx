@@ -1,9 +1,10 @@
+import type { PluginServices } from "../stores"
 import { afterPatch, createReactTreePatcher, findInReactTree } from "@decky/ui"
 import { RoutePatch, routerHook } from "@decky/api"
 import { ReactElement } from "react"
 import { ApplyLaunchOptions } from "../components/apply-launch-options"
 
-export const libraryAppPatch = () => {
+export const libraryAppPatch = (services: PluginServices) => {
   const path = "/library/app/:appid"
   const patch = routerHook.addPatch("/library/app/:appid", (tree) => {
     const routeProps = findInReactTree(tree, (x: any) => x?.renderFunc)
@@ -17,6 +18,7 @@ export const libraryAppPatch = () => {
             )?.props?.children,
         ],
         (_: Array<Record<string, unknown>>, ret?: ReactElement) => {
+          if (!services.lifecycle.active) return ret
           // @ts-ignore
           const dloComponent = ret?.props?.children?.find(
             (child: ReactElement) => {
@@ -27,7 +29,10 @@ export const libraryAppPatch = () => {
           if (!dloComponent) {
             // @ts-ignore
             ret?.props?.children?.push(
-              <ApplyLaunchOptions data-apply-launch-options />,
+              <ApplyLaunchOptions
+                services={services}
+                data-apply-launch-options
+              />,
             )
           }
 
