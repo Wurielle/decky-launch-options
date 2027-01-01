@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { replaceEqualDeep } from "@tanstack/query-core"
 import type { OriginalLaunchOptionsBackup } from "launch-options-core/adapters"
 import {
   appLaunchOptionsIsDloCommand,
@@ -189,6 +190,39 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   }
 
   let state = snapshot
+  let unverified: { next: Settings; serialized: string } | undefined
+  async function persist(
+    command: "save_runner_settings" | "save_runner_catalog",
+    next: Settings,
+    change: { settings: string; [key: string]: unknown },
+  ) {
+    try {
+      await invoke(command, { change })
+      unverified = undefined
+    } catch (error) {
+      // Publication of the journal can precede a durability error. Let
+      // the settings service's verification read decide whether it landed.
+      unverified = { next, serialized: change.settings }
+      throw error
+    }
+  }
+  async function recover() {
+    const attempt = unverified
+    if (!attempt) return
+    const live = await readRunner(account)
+    if (live.home !== snapshot.home || live.windowsCommand !== windowsCommand)
+      throw new Error("Library changed. Reload before editing.")
+    if (attempt !== unverified) return
+    // Native serialization can reorder object keys. Only adopt an exact
+    // match, including metadata, never a competing writer's newer snapshot.
+    const submitted = JSON.parse(attempt.serialized)
+    const actual = parse(live.settings, file)
+    unverified = undefined
+    if (replaceEqualDeep(submitted, actual) !== submitted) return
+    state = live
+    if (pending) localStorage.setItem(migrated, "true")
+    return attempt.next
+  }
   function recordSave(serialized: string, managed = false) {
     state = { ...state, settings: serialized, ready: managed || state.ready }
     if (managed) delete state.warning
@@ -206,12 +240,10 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   async function saveCatalog(next: Settings) {
     checkMigration()
     const serialized = JSON.stringify({ ...raw, ...next })
-    await invoke("save_runner_catalog", {
-      change: {
-        activeUser: account,
-        expectedSettings: state.settings,
-        settings: serialized,
-      },
+    await persist("save_runner_catalog", next, {
+      activeUser: account,
+      expectedSettings: state.settings,
+      settings: serialized,
     })
     return recordSave(serialized)
   }
@@ -246,24 +278,21 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
         !!value?.trim() && status(value) === "unmanaged",
     )
     const serialized = JSON.stringify({ ...raw, ...next })
-    await invoke("save_runner_settings", {
-      change: {
-        activeUser: account,
-        appId,
-        expectedValue,
-        expectedSettings: state.settings,
-        settings: serialized,
-        managed,
-        // Check the effective command, not the whole recipe catalog. A shell
-        // expansion or wrapper may still need the recipe launcher.
-        needsRecipeRunner:
-          managed &&
-          !windowsCommand &&
-          classifyCommand(steamCommand(next, id), recipeLauncher) !==
-            "unmanaged",
-        ...(shortcutId && { shortcutId }),
-        originals: state === snapshot ? originals : [],
-      },
+    await persist("save_runner_settings", next, {
+      activeUser: account,
+      appId,
+      expectedValue,
+      expectedSettings: state.settings,
+      settings: serialized,
+      managed,
+      // Check the effective command, not the whole recipe catalog. A shell
+      // expansion or wrapper may still need the recipe launcher.
+      needsRecipeRunner:
+        managed &&
+        !windowsCommand &&
+        classifyCommand(steamCommand(next, id), recipeLauncher) !== "unmanaged",
+      ...(shortcutId && { shortcutId }),
+      originals: state === snapshot ? originals : [],
     })
     return recordSave(serialized, managed)
   }
@@ -275,6 +304,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
     wasDirect,
     save,
     saveCatalog,
+    recover,
     snapshot: () => state,
     exact: (value: string) =>
       windowsCommand

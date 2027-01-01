@@ -162,7 +162,14 @@ export async function openCatalog(
     preferences: preferences(account),
     formatExecutablePath: (path) => path,
     getDebugLog,
-    loadSettings: async () => data,
+    async loadSettings() {
+      const recovered = await shared?.recover()
+      if (shared && recovered) {
+        data = recovered
+        events.updateRunner(shared.snapshot())
+      }
+      return data
+    },
     async saveSettings(next) {
       if (!writable || !isSteamAccount(account))
         throw new Error("Launch options are read-only.")
@@ -393,7 +400,15 @@ export async function openCore(
     pickFile,
     copyToClipboard,
     getDebugLog,
-    loadSettings: async () => data,
+    async loadSettings() {
+      const recovered = await shared?.recover()
+      if (shared && recovered) {
+        data = recovered
+        prepared = false
+        events.updateRunner?.(shared.snapshot())
+      }
+      return data
+    },
     async saveSettings(next) {
       if (!writable) throw new Error("Launch options are read-only.")
       if (shared) await serialize(() => saveShared(next))
@@ -503,6 +518,7 @@ export async function openCore(
       },
       (reason) => {
         if (disposed || edit !== originalEdit) return
+        if (core.settings.committedSettings(reason)) return
         const error =
           reason instanceof Error ? reason : new Error(String(reason))
         rejectedOriginal = { value, error }

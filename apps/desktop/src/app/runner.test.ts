@@ -1,7 +1,12 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import type { StoreAppSnapshot } from "launch-options-core/adapters"
 import { afterEach, expect, test, vi } from "vitest"
-import { openCore, optionCounts, type DesktopCore } from "./desktop-core"
+import {
+  openCatalog,
+  openCore,
+  optionCounts,
+  type DesktopCore,
+} from "./desktop-core"
 import { readRunner, runnerLibrary, type RunnerSnapshot } from "./runner"
 
 const command = "~/.dlo/run %command%"
@@ -77,6 +82,7 @@ async function setup(
   const save = vi.fn()
   mockIPC(async (name, payload) => {
     const data = payload as Record<string, any>
+    if (name === "read_runner") return runner
     if (name === "save_runner_settings") {
       save(data.change)
       if (error) throw new Error(error)
@@ -124,6 +130,98 @@ async function setup(
     runner: () => runner,
   }
 }
+
+test.each(["catalog", "profile"])(
+  "%s verifies a committed journal after a failed save and uses it for the next edit",
+  async (kind) => {
+    let live = {
+      home: "/home/test",
+      activeUser: 42,
+      ready: true,
+      settings: JSON.stringify(catalog),
+    }
+    const events = {
+      synced: vi.fn(),
+      updated: vi.fn(),
+      notify: vi.fn(),
+      updateRunner: vi.fn(),
+    }
+    const save =
+      kind === "catalog" ? "save_runner_catalog" : "save_runner_settings"
+    const calls: string[] = []
+    mockIPC(async (name, payload) => {
+      calls.push(name)
+      if (name === "read_runner") {
+        expect(payload).toEqual({ activeUser: 42 })
+        return live
+      }
+      expect(name).toBe(save)
+      const { change } = payload as {
+        change: { expectedSettings: string; settings: string }
+      }
+      expect(change.expectedSettings).toBe(live.settings)
+      const entries = Object.entries(JSON.parse(change.settings)).reverse()
+      live = { ...live, settings: JSON.stringify(Object.fromEntries(entries)) }
+      if (calls.length === 1) throw new Error("Directory sync failed")
+      return
+    })
+    const profile =
+      kind === "profile"
+        ? await openCore(42, 7, command, true, events, live)
+        : undefined
+    const editor = profile ?? (await openCatalog(42, true, events, live))
+    try {
+      const rename = (name: string) =>
+        editor.settings.update((draft) => {
+          draft.launchOptions[0].name = name
+        })
+      if (profile) {
+        profile.editOriginal!("-published")
+        await expect(editor.settings.flush()).rejects.toThrow("durability")
+        expect(profile.rejectedOriginal).toBeUndefined()
+        expect(editor.settings.actions.getAppOriginalLaunchOptions("7")).toBe(
+          "-published",
+        )
+      } else {
+        await expect(rename("Published")).rejects.toThrow("durability")
+        expect(editor.settings.store.state.launchOptions[0].name).toBe(
+          "Published",
+        )
+      }
+      expect(calls).toEqual([save, "read_runner"])
+      expect(events.updateRunner).toHaveBeenLastCalledWith(live)
+      await rename("Second")
+      await editor.flush()
+      expect(calls).toEqual([save, "read_runner", save])
+      expect(JSON.parse(live.settings).launchOptions[0].name).toBe("Second")
+    } finally {
+      editor.dispose()
+    }
+  },
+)
+
+test("a competing catalog remains outside the retry snapshot after a failed save", async () => {
+  const live = {
+    home: "/fixture",
+    activeUser: 42,
+    ready: true,
+    settings: JSON.stringify(catalog),
+  }
+  const shared = runnerLibrary(live, 42)
+  mockIPC(async (name) => {
+    if (name === "read_runner")
+      return {
+        ...live,
+        settings: JSON.stringify({ ...shared.settings, extra: "different" }),
+      }
+    throw new Error("Stale settings")
+  })
+  await expect(shared.saveCatalog(shared.settings)).rejects.toThrow(
+    "Stale settings",
+  )
+  expect(await shared.recover()).toBeUndefined()
+  expect(shared.snapshot()).toBe(live)
+})
 
 test("Linux saves the shared profile before applying only the exact runner, without writing on view", async () => {
   const { core, save, apply, edit, file, runner, snapshot } =
