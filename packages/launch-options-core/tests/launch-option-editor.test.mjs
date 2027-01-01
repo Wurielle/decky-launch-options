@@ -651,6 +651,36 @@ for (const result of ["group", "value", "rejected", "unmounted"]) {
   })
 }
 
+for (const valueName of ["First", ""]) {
+  test(`removing an individual dropdown value uses its own label (${valueName || "unnamed"})`, async (t) => {
+    const { api, notifications } = await editor(
+      t,
+      { commonOnly: false, syncCommonFields: false },
+      [
+        {
+          id: "a",
+          name: "Version",
+          valueId: "version",
+          valueName,
+          on: "--one",
+        },
+      ],
+    )
+    api().requestDelete()
+    await settle()
+    assert.equal(api().pendingConfirmation.name, valueName || "--one")
+    api().confirm()
+    await settle()
+    assert.deepEqual(notifications, [
+      {
+        tone: "success",
+        title: "Launch option removed",
+        body: (valueName || "The dropdown value") + " has been removed.",
+      },
+    ])
+  })
+}
+
 test("deleting a one-item dropdown reports the single option name", async (t) => {
   const { api, notifications } = await editor(t, { deleteByValueId: true }, [
     { id: "a", name: "Version", valueId: "version", valueName: "First" },

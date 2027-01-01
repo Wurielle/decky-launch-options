@@ -643,7 +643,10 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
           review({
             type: "delete",
             id: data.id,
-            name: data.name || "Unnamed",
+            name:
+              data.valueId && !deleteGroup
+                ? valueLabel(data)
+                : data.name || "Unnamed",
             deleteGroup,
             valueId: data.valueId,
             ids: deleteGroup ? siblings.map((item) => item.id) : [data.id],
@@ -682,7 +685,8 @@ export const launchOptionEditorMachine = createMachine<EditorSchema>({
         }
         const count = targets.length
         const name =
-          pending.type === "deleteValue"
+          pending.type === "deleteValue" ||
+          (pending.valueId && !pending.deleteGroup)
             ? (notificationName(targets[0].valueName) ?? "The dropdown value")
             : (notificationName(targets[0].name) ?? "The launch option")
         const closeIfRemoved = (saved: Settings) => {
