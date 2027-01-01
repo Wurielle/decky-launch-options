@@ -34,28 +34,6 @@ export function createPluginServices() {
     if (!lifecycle.active) throw new Error("Decky Launch Options is unloading")
     core.preferences.reload()
   }
-  let checking: Promise<void> | undefined
-  function savePreferences(
-    update: Parameters<typeof core.preferences.setState>[0],
-  ) {
-    const save = () => {
-      if (lifecycle.active && core.settings.isActive())
-        core.preferences.setState(update)
-    }
-    const check = checking ?? platformAdapter.verifyPreferences()
-    if (!check) return save()
-    // Share a live identity check for simultaneous edits and publish in order.
-    checking ??= check.finally(() => {
-      checking = undefined
-    })
-    return checking.then(save)
-  }
-  return {
-    ...core,
-    platform: platformAdapter,
-    store: storeAdapter,
-    lifecycle,
-    savePreferences,
-  }
+  return { ...core, platform: platformAdapter, store: storeAdapter, lifecycle }
 }
 export type PluginServices = ReturnType<typeof createPluginServices>

@@ -29,8 +29,17 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return accountPreferences(this.account, this.isCurrent)
   }
 
-  verifyPreferences() {
-    return this.session.verifyPreferences?.()
+  private checkingPreferences?: Promise<void>
+
+  // Concurrent changes share a live identity check and apply in request order.
+  // Clients with synchronous identity signals can still save immediately.
+  savePreferences(save: () => void) {
+    const check = this.checkingPreferences ?? this.session.verifyPreferences?.()
+    if (!check) return save()
+    this.checkingPreferences ??= check.finally(() => {
+      this.checkingPreferences = undefined
+    })
+    return this.checkingPreferences.then(save)
   }
 
   isCurrent = () => {

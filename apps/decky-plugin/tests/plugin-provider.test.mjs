@@ -27,6 +27,7 @@ function component(name, modules) {
 // while keeping real service/store instances and connected callbacks.
 function fixture(t) {
   const { platform, store, settings, preferences, sync } = setup(t)
+  platform.savePreferences = (save) => save()
   const modals = []
   const toasts = []
   const params = {}
@@ -82,7 +83,6 @@ function fixture(t) {
     store,
     preferences,
     lifecycle: { active: true },
-    savePreferences: (update) => preferences.setState(update),
   }
   const { PluginProvider, usePlugin, useConfirmation } = component(
     "plugin-provider",

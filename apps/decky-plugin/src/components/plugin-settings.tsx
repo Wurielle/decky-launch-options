@@ -34,7 +34,12 @@ export function PluginSettings() {
         body: "Your plugin preferences could not be saved.",
       })
     try {
-      services.savePreferences(update)?.catch(failed)
+      services.platform
+        .savePreferences(() => {
+          if (services.lifecycle.active && services.settings.isActive())
+            preferences.setState(update)
+        })
+        ?.catch(failed)
     } catch {
       failed()
     }

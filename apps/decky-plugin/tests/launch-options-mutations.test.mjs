@@ -352,14 +352,18 @@ test("a backend-only account switch blocks stale preference saves", async (t) =>
   const services = (await fixture.loadStores()).createPluginServices()
   t.after(() => services.settings.dispose())
   await services.settings.load()
-  await services.savePreferences((state) => {
+  const save = (update) =>
+    services.platform.savePreferences(() =>
+      services.preferences.setState(update),
+    )
+  await save((state) => {
     state.autoManageByScope.steam = false
   })
   const original = saved
   assert.equal(JSON.parse(saved).autoManageByAccount["steam.42"].steam, false)
   id = 43
   await assert.rejects(
-    services.savePreferences((state) => {
+    save((state) => {
       state.autoManageByScope.steam = true
     }),
     /Library changed/,
