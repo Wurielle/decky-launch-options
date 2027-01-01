@@ -129,7 +129,7 @@ export function useLibrary() {
       if (typeof target === "number")
         current =
           activeUser && (!app?.shortcutId || canWrite)
-            ? await readOptions(target, activeUser, app?.shortcutId)
+            ? await readOptions(target, activeUser, writable, app?.shortcutId)
             : app!.launchOptions
       if (id !== request.current) return
       const runner = snapshot.usesRunner

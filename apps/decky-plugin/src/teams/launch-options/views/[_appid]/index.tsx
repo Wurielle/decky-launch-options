@@ -151,9 +151,9 @@ function OptionsTab({
       key={focusTarget?.version ?? 0}
       style={{ height: "100%" }}
     >
-      {api.showInactiveAutoManageWarning && api.scopeLabel && (
+      {api.showInactiveAutoManageWarning && (
         <InactiveAutoManageWarning
-          scopeLabel={api.scopeLabel}
+          message={api.inactiveMessage}
           onApply={api.showApply ? api.apply : undefined}
           disabled={applyDisabled(api)}
         />

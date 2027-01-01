@@ -18,6 +18,22 @@ export function createLaunchOptionsSyncService(
   isActive: () => boolean = () => true,
 ) {
   const { capabilities } = store
+  // Automatic requests can overlap while waiting for recovery or the profile
+  // queue. Only the last one settling should reveal a still-missing launcher.
+  const automaticApplies = new Map<string, number>()
+  const automaticListeners = new Set<(key?: string) => void>()
+  function beginAutomaticApply(key: string) {
+    function change(delta: number) {
+      const previous = automaticApplies.get(key) ?? 0
+      const count = previous + delta
+      if (count) automaticApplies.set(key, count)
+      else automaticApplies.delete(key)
+      if (!previous || !count)
+        for (const listener of automaticListeners) listener(key)
+    }
+    change(1)
+    return () => change(-1)
+  }
   const pendingWrite = () => !!settings.isWritePending?.()
   const originalConflict = (key: string) =>
     !!settings.hasOriginalConflict?.(key)
@@ -456,13 +472,26 @@ export function createLaunchOptionsSyncService(
 
   return {
     isLauncherReady,
+    // Decky schedules startup recovery only for saved profiles. Stop waiting
+    // for other games as soon as each profile has its own queue entry.
+    isAutomaticApplyPending: (key: string) =>
+      automaticApplies.has(key) ||
+      (!!scheduled && !!ownValue(settings.persisted()?.profiles, key)),
+    subscribeAutomaticApply(listener: (key?: string) => void) {
+      automaticListeners.add(listener)
+      return () => automaticListeners.delete(listener)
+    },
+    beginAutomaticApply,
     recoveries,
     watchOriginal,
     deferApplyUntil(ready: Promise<void>, resume?: typeof resumeCommand) {
       scheduled = ready
       resumeCommand = resume
+      for (const listener of automaticListeners) listener()
       const release = () => {
-        if (scheduled === ready) scheduled = undefined
+        if (scheduled !== ready) return
+        scheduled = undefined
+        for (const listener of automaticListeners) listener()
       }
       void ready.then(release, release)
     },
@@ -477,14 +506,19 @@ export function createLaunchOptionsSyncService(
       originalUnchanged?: () => boolean,
     ) => {
       const watch = originalUnchanged ? undefined : watchOriginal(appId)
-      return afterRecovery(store.toProfileKey(appId), (original) =>
+      const key = store.toProfileKey(appId)
+      const finish = beginAutomaticApply(key)
+      return afterRecovery(key, (original) =>
         autoApplyIfEligible(
           appId,
           original,
           onObserved,
           originalUnchanged ?? watch?.unchanged,
         ),
-      ).finally(watch?.stop)
+      ).finally(() => {
+        finish()
+        watch?.stop()
+      })
     },
     revertToOriginal: (
       snapshot: StoreAppSnapshot,

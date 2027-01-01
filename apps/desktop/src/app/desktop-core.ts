@@ -316,6 +316,7 @@ export async function openCore(
     autoManageScopes: scopes,
     capabilities: {
       autoManage: true,
+      directCommand: !launcher,
       originalLaunchOptions: true,
       manualApply: true,
       revert: true,
@@ -495,6 +496,7 @@ export async function openCore(
     )
   }
   let wasDisabled = !automatic(data)
+  let finishAutomaticApply: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
   let disposed = false
@@ -532,6 +534,10 @@ export async function openCore(
   }
   function schedule(typing = false) {
     if (disposed || !writable) return
+    // Include the typing debounce. Superseding edits share the same pending
+    // interval until the latest job completes or fails.
+    if (launcher && automatic(data))
+      finishAutomaticApply ??= core.sync.beginAutomaticApply(id)
     clearTimeout(timer)
     const job = ++revision
     // A discrete edit includes any typed draft and can enter the profile
@@ -588,6 +594,11 @@ export async function openCore(
           title: "Could not update launch options",
           body: failure.message,
         })
+      })
+      .finally(() => {
+        if (job !== revision) return
+        finishAutomaticApply?.()
+        finishAutomaticApply = undefined
       })
     return pending
   }
@@ -741,6 +752,8 @@ export async function openCore(
     dispose() {
       disposed = true
       clearTimeout(timer)
+      finishAutomaticApply?.()
+      finishAutomaticApply = undefined
       stop()
       stopErrors()
       core.settings.dispose()

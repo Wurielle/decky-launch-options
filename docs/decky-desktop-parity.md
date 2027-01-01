@@ -67,6 +67,17 @@ or `The environment variable merge` in its place.
   Reject stale writes. Disable automatic management before **Revert**
   (restore the saved original) or command **Reset** (clear an exact managed
   command when the original is empty).
+- Base **Inactive** on a verified, writable, unmanaged command. With automatic
+  management on, show `The DLO command is missing from this app's launch options.`
+  for launcher-based apps eligible for Apply, even with no saved profile.
+  Wait for pending automatic writes to settle. Windows shortcuts apply
+  arguments directly and skip this automatic-on warning. With management
+  off for the scope or this app, keep
+  `{scope label} is off and the DLO command is not present in the app's launch options.`
+  using the host's switch label. Hide the warning for managed, ambiguous,
+  loading and read-only fields. A confirmed Apply removes it. Opening desktop
+  details only reads the field. If a writable Windows game's required live
+  read fails, show the existing read error and **Reload**.
 - On a live Decky upgrade from 1.18 or 1.19, wait for the old unload before
   startup recovery or Apply. Reject a failed or stalled handoff after 15 seconds
   and release subsequent requests. The old window-local record contains only

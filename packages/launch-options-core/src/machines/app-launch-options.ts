@@ -167,6 +167,18 @@ function controls(inputs: Inputs) {
     !automatic &&
     (canApply || canRevert || capabilities.reset)
   const original = actions.getAppOriginalLaunchOptions(key)
+  const unmanaged = authoritative && snapshot?.status === "unmanaged"
+  const showInactiveAutoManageWarning =
+    capabilities.autoManage &&
+    !!scope &&
+    !!prop("settings").persisted() &&
+    unmanaged &&
+    (automatic
+      ? canApply &&
+        !readOnly &&
+        !capabilities.directCommand &&
+        !prop("sync").isAutomaticApplyPending(key)
+      : canManuallyChange)
   return {
     capabilities,
     readOnly,
@@ -185,7 +197,7 @@ function controls(inputs: Inputs) {
       !!prop("platform").pickFile &&
       prop("platform").canPickFile !== false,
     canManuallyChange,
-    showApply: canApply && authoritative && snapshot?.status === "unmanaged",
+    showApply: canApply && unmanaged,
     showRevert: canRevert && !!original,
     showReset:
       capabilities.reset &&
@@ -194,11 +206,12 @@ function controls(inputs: Inputs) {
       snapshot.isExactManagedCommand &&
       !original.trim(),
     scopeLabel: scope?.label,
-    showInactiveAutoManageWarning:
-      capabilities.autoManage &&
-      canManuallyChange &&
-      snapshot?.status === "unmanaged" &&
-      !!scope,
+    showInactiveAutoManageWarning,
+    inactiveMessage: !showInactiveAutoManageWarning
+      ? ""
+      : automatic
+        ? "The DLO command is missing from this app's launch options."
+        : `${scope.label} is off and the DLO command is not present in the app's launch options.`,
   }
 }
 
@@ -761,6 +774,11 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         const key = profileKey(params)
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
+        const stopAutomatic = prop("sync").subscribeAutomaticApply(
+          (changed) => {
+            if (changed === undefined || changed === key) refresh()
+          },
+        )
         const stopReadOnly = settings.readOnly?.subscribe(refresh)
         // Settings unlock the editor even if Steam never answers. Only live
         // command operations require an authoritative app snapshot.
@@ -802,6 +820,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         return () => {
           active = false
           stopPreferences()
+          stopAutomatic()
           stopReadOnly?.()
           stopSettings()
           stopApp?.()

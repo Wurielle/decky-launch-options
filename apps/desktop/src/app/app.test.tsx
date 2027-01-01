@@ -5093,6 +5093,163 @@ test("opens developer logs on demand, handles cancellation, truncation and read 
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 15000)
 
+const windowsRunner = {
+  home: "C:\\Test",
+  activeUser: library.activeUser,
+  windowsCommand:
+    '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c ""C:\\Test\\.dlo\\run.cmd" %command%"',
+  settings: JSON.stringify({ profiles: {} }),
+  ready: true,
+}
+
+test.each([
+  { name: "exact", value: windowsRunner.windowsCommand, writable: true },
+  {
+    name: "ambiguous",
+    value: windowsRunner.windowsCommand + " -flag",
+    writable: true,
+  },
+  { name: "read-only", value: "", writable: false },
+])(
+  "Windows $name game field does not offer Inactive Apply",
+  async ({ value, writable }) => {
+    const api = start(
+      { ...library, usesRunner: true, canWrite: writable },
+      true,
+    )
+    api.read_runner.mockResolvedValue(windowsRunner)
+    api.get_live_launch_options.mockResolvedValue(value)
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Skylight",
+      }),
+    )
+    await waitForOptions("")
+    expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+      appId: game.appId,
+      activeUser: library.activeUser,
+      ...(writable && { requireAuthoritative: true }),
+    })
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Apply DLO command")).toBeNull()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("Windows direct shortcuts have no missing launcher warning with automation on", async () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ autoManageByScope: { "steam-non-steam": true } }),
+  )
+  const api = start({ ...library, usesRunner: true, games: [shortcut] }, true)
+  api.read_runner.mockResolvedValue(windowsRunner)
+  api.get_live_launch_options.mockResolvedValue(shortcut.launchOptions)
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(shortcut.launchOptions)
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    appId: shortcut.appId,
+    shortcutId: shortcut.shortcutId,
+    activeUser: library.activeUser,
+  })
+  expect(screen.queryByText("Inactive")).toBeNull()
+  await selectGroup("Advanced")
+  expect(button("Apply").disabled).toBe(false)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("an unverified Windows read offers Reload before showing Inactive and a failed automatic write restores it", async () => {
+  const api = start({ ...library, usesRunner: true, ipcConnected: true }, true)
+  api.read_runner.mockResolvedValue(windowsRunner)
+  api.get_live_launch_options
+    .mockRejectedValueOnce("Live read failed")
+    .mockResolvedValue("")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await screen.findByText(/Live read failed/)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  fireEvent.click(button("Reload"))
+  await screen.findByText("Inactive")
+  expect(
+    api.get_live_launch_options.mock.calls.map(
+      ([args]) => args.requireAuthoritative,
+    ),
+  ).toEqual([true, true])
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  let reject!: (reason: Error) => void
+  api.save_launch_options.mockImplementationOnce(
+    () =>
+      new Promise((_, fail) => {
+        reject = fail
+      }),
+  )
+  change("-custom")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(screen.queryByText("Inactive")).toBeNull()
+  reject(new Error("Launch options changed"))
+  await screen.findByText(
+    /Could not update launch options.*Launch options changed/,
+  )
+  expect(button("Apply DLO command").disabled).toBe(false)
+  expect(editor().value).toBe("-custom")
+})
+
+test("Inactive offers one Windows Apply for an empty live Steam field with automation on and no profile", async () => {
+  const api = start(
+    {
+      ...library,
+      usesRunner: true,
+      ipcConnected: true,
+      games: [{ ...game, launchOptions: windowsRunner.windowsCommand }],
+    },
+    true,
+  )
+  api.read_runner.mockResolvedValue(windowsRunner)
+  api.get_live_launch_options.mockResolvedValue("")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await waitForOptions("")
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    appId: game.appId,
+    activeUser: library.activeUser,
+    requireAuthoritative: true,
+  })
+  expect(screen.getByText("Inactive")).toBeTruthy()
+  expect(
+    screen.getByText(
+      "The DLO command is missing from this app's launch options.",
+    ),
+  ).toBeTruthy()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const apply = button("Apply DLO command")
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      appId: game.appId,
+      expectedValue: "",
+      launchOptions: windowsRunner.windowsCommand,
+    }),
+  )
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+})
+
 test.each([game, shortcut])(
   "Apply is one-shot on a writable unmanaged $name with automation on",
   async (target) => {
@@ -5120,7 +5277,8 @@ test.each([game, shortcut])(
       }),
     )
     await waitForOptions(target.launchOptions)
-    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.getByText("Inactive")).toBeTruthy()
+    expect(button("Apply DLO command").disabled).toBe(false)
     await selectGroup("Advanced")
     expect(button("Revert").disabled).toBe(true)
     expect(api.save_runner_settings).not.toHaveBeenCalled()
@@ -5233,6 +5391,11 @@ test("Inactive preserves per-app opt-out on backup failure and retry", async () 
   })
   api.runner_history.mockRejectedValueOnce("Backup unavailable.")
   await openEditor()
+  expect(
+    screen.getByText(
+      "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
+    ),
+  ).toBeTruthy()
   const action = button("Apply DLO command")
   act(() => action.focus())
   fireEvent.click(action)

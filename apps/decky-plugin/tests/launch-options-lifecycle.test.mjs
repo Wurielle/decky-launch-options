@@ -7,6 +7,11 @@ import { beforeEach, test } from "node:test"
 import ts from "typescript"
 import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
 import { createSettingsService } from "launch-options-core/settings-service"
+import {
+  appLaunchOptionsMachine,
+  connectAppLaunchOptions,
+} from "launch-options-core/machines"
+import { startMachine } from "launch-options-core/testing/machine"
 import { resolveGame } from "./e2e/fixture.mjs"
 import { portal } from "./e2e/launches.mjs"
 
@@ -1516,6 +1521,53 @@ function sharedFile(original, disabled = false) {
     original: () => file.profiles[1].originalLaunchOptions,
   }
 }
+
+test("Inactive waits for Decky startup readiness and this game's delayed Steam confirmation", async (t) => {
+  current = "--old"
+  const shell = Promise.withResolvers()
+  let release
+  const plugin = mount({
+    shortcut: false,
+    preferences: {
+      state: { ...automatic().state, launchOptionSort: "global-active" },
+      subscribe: () => () => {},
+    },
+    service: sharedFile(current).service(),
+    shellReady: shell.promise,
+    deferDetails(callback) {
+      if (listeners.size === 2) release = callback
+      else queueMicrotask(callback)
+    },
+  })
+  await flush()
+  const services = plugin.content[1].services
+  const { api, actor } = startMachine(
+    t,
+    appLaunchOptionsMachine,
+    connectAppLaunchOptions,
+    {
+      ...services,
+      appId: "1",
+    },
+  )
+  await flush()
+  assert.equal(api().snapshot.status, "unmanaged")
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  assert.equal(plugin.sync.isAutomaticApplyPending("2"), false)
+  shell.resolve(true)
+  await flush()
+  assert.equal(typeof release, "function")
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  assert.deepEqual(writes, [])
+  release()
+  await flush()
+  assert.equal(current, info.COMMAND)
+  assert.equal(api().snapshot.status, "managed")
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  assert.equal(plugin.sync.isAutomaticApplyPending("1"), false)
+  actor.stop()
+  plugin.onDismount()
+})
 
 function visitLibraryPage(plugin, appid) {
   let cleanup

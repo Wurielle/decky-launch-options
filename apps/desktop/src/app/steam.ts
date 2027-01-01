@@ -1,6 +1,6 @@
 import { readRunner, type RunnerSnapshot } from "./runner"
 import { isSteamAccount } from "launch-options-core/account-preferences"
-import { convertFileSrc, invoke } from "@tauri-apps/api/core"
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core"
 
 export interface InstalledGame {
   appId: number
@@ -71,11 +71,14 @@ export const openAppFolder = (app: InstalledGame, activeUser: number) =>
 export const readOptions = (
   appId: number,
   activeUser: number,
+  writable: boolean,
   shortcutId?: string,
 ) =>
   invoke<string>("get_live_launch_options", {
     appId,
     activeUser,
+    // The browser fixture protocol has no live Steam client.
+    ...(isTauri() && writable && !shortcutId && { requireAuthoritative: true }),
     ...(shortcutId && { shortcutId }),
   })
 

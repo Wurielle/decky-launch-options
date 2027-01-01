@@ -421,8 +421,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     >
                       <Alert.Title>Inactive</Alert.Title>
                       <Alert.Description>
-                        {api.scopeLabel} is off and the DLO command is not
-                        present in the app&apos;s launch options.
+                        {api.inactiveMessage}
                       </Alert.Description>
                     </Alert.Content>
                     {api.showApply && (

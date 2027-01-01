@@ -418,6 +418,84 @@ fn refuses_running_unknown_and_starting_steam() {
     assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn authoritative_windows_live_read_never_substitutes_saved_options() {
+    let (_dir, mut steam) = fixture();
+    steam.inspect = || Ok(State::Live { pid: 123, user: 42 });
+    let unavailable = |_| Err("Read failed.".into());
+    let error = steam.windows_options(7, 42, true, unavailable).unwrap_err();
+    assert!(error.contains("Read failed.") && error.contains(EXIT_STEAM));
+    assert_eq!(
+        steam.windows_options(7, 42, false, unavailable).unwrap(),
+        "old"
+    );
+    for live in ["", "live"] {
+        assert_eq!(
+            steam
+                .windows_options(7, 42, true, |pid| {
+                    assert_eq!(pid, 123);
+                    Ok(live.into())
+                })
+                .unwrap(),
+            live
+        );
+    }
+    for user in [0, 43] {
+        assert_eq!(
+            steam
+                .windows_options(7, user, true, |_| panic!("unexpected IPC"))
+                .unwrap_err(),
+            CHANGED
+        );
+    }
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn authoritative_windows_disk_read_requires_a_closed_client_and_verified_account() {
+    let (_dir, mut steam) = fixture();
+    assert_eq!(steam.game_options(7, 42, true).unwrap(), "old");
+    for (app, user) in [(7, 0), (7, 43), (99, 42)] {
+        assert!(steam.game_options(app, user, true).is_err());
+    }
+    let path = steam.root.join(CONFIG);
+    let original = path.metadata().unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    assert!(steam.game_options(7, 42, true).is_err());
+    assert_eq!(steam.options(7, 42).unwrap(), "old");
+    fs::set_permissions(path, original).unwrap();
+
+    steam.inspect = || Ok(State::Running);
+    assert_eq!(steam.game_options(7, 42, true).unwrap_err(), EXIT_STEAM);
+    assert_eq!(steam.target_options(7, 42, None).unwrap(), "old");
+    steam.inspect = || Err("unknown".into());
+    assert!(
+        steam
+            .game_options(7, 42, true)
+            .unwrap_err()
+            .contains(EXIT_STEAM)
+    );
+    assert_eq!(steam.target_options(7, 42, None).unwrap(), "old");
+
+    let started = Cell::new(false);
+    let steam = Steam {
+        root: steam.root,
+        inspect: || {
+            Ok(if started.replace(true) {
+                State::Running
+            } else {
+                State::Closed
+            })
+        },
+    };
+    assert_eq!(steam.game_options(7, 42, true).unwrap_err(), EXIT_STEAM);
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
 #[test]
 fn refuses_concurrent_change_to_unrelated_content_or_backup_error() {
     let (_dir, steam) = fixture();

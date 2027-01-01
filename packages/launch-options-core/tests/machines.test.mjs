@@ -13,6 +13,56 @@ import { launchOptionFactory } from "../src/shared.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
 
+test("Inactive needs a verified unmanaged launcher target and settled automatic requests for this app", async (t) => {
+  const fixture = setup(t)
+  const { sync, store, events, settings } = fixture
+  const gate = Promise.withResolvers()
+  fixture.platform.loadSettings = () => gate.promise
+  const { api } = startMachine(
+    t,
+    appLaunchOptionsMachine,
+    connectAppLaunchOptions,
+    {
+      ...fixture,
+      appId,
+    },
+  )
+  const visible = () => api().showInactiveAutoManageWarning
+  await settle()
+  assert.equal(visible(), false)
+  gate.resolve({})
+  await settle()
+  assert.equal(visible(), true)
+  for (const change of [
+    { status: "loading" },
+    { status: "unknown" },
+    { status: "managed" },
+    { isAuthoritative: false },
+    { autoManageScopeId: "unknown" },
+  ]) {
+    store.emit(change)
+    await settle()
+    assert.equal(visible(), false)
+  }
+  store.emit()
+  await settle()
+  store.capabilities.manualApply = false
+  assert.equal(visible(), false)
+  store.capabilities.manualApply = true
+  const finishOther = sync.beginAutomaticApply("unrelated")
+  assert.equal(visible(), true)
+  const finishFirst = sync.beginAutomaticApply(api().profileKey)
+  const finishSecond = sync.beginAutomaticApply(api().profileKey)
+  finishFirst()
+  assert.equal(visible(), false)
+  finishSecond()
+  assert.equal(visible(), true)
+  finishOther()
+  settings.isWritePending = () => true
+  assert.equal(visible(), false)
+  assert.deepEqual(events, [])
+})
+
 test("Home tab is a host preference used only when opening app details", async (t) => {
   const fixture = setup(t)
   const { preferences, settings, platform, events } = fixture

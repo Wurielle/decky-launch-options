@@ -20,7 +20,7 @@ for live editing prerequisites, read-only fallback and offline saves.
 - [x] Add **Copy DLO command** on Linux to copy the literal `~/.dlo/run %command%` independently of the composed preview.
 - [x] Add **Copy to clipboard** to each backup’s action menu.
 - [x] Show “Loading backups...” and “Restoring backup...” while those operations are in progress.
-- [x] Explain in the **Inactive** warning that auto-management is off and the DLO command is missing from the app’s launch options.
+- [x] Show **Inactive** when the DLO command is missing even with auto-management on. Mention disabled management only when it is off and offer **Apply DLO command** for eligible apps.
 - [x] Show editor success notifications such as “Launch option added” and “Backup restored”.
 
 ### Developer tools

@@ -31,6 +31,8 @@ export interface StoreAutoManageScope {
 
 export interface StoreCapabilities {
   autoManage: boolean
+  /** Applies composed arguments directly, without a managed launcher. */
+  directCommand?: boolean
   manualApply: boolean
   revert: boolean
   reset: boolean
