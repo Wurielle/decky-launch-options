@@ -19,6 +19,9 @@ const compile = (file) =>
     },
   }).outputText
 const entrySource = compile(new URL("../src/index.tsx", import.meta.url))
+const legacySource = compile(
+  new URL("../src/legacy-recovery.ts", import.meta.url),
+)
 const utilitySource = compile(
   new URL("../src/adapters/decky/steam.ts", import.meta.url),
 )
@@ -34,6 +37,9 @@ let window, current, listeners, writes, heldWrites
 
 beforeEach(() => {
   window = new EventTarget()
+  window.App = {
+    m_CurrentUser: { strSteamID: String(76561197960265728n + 42n) },
+  }
   current = info.COMMAND
   listeners = new Set()
   writes = []
@@ -43,7 +49,12 @@ beforeEach(() => {
 // Execute the real entry point and Steam helpers in a fresh bundle context on
 // every reload, sharing only the same browser window and live Steam field.
 function mount({
-  account,
+  account = 42,
+  dialogs = [],
+  hints = [],
+  backendInfo = async () => ({ ...info, ACTIVE_USER: account }),
+  isCurrent = () => true,
+  readShortcut = async () => current,
   loadSettings,
   service,
   shortcut = true,
@@ -67,13 +78,20 @@ function mount({
       ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: current }
       : { strLaunchOptions: current }
   const platformAdapter = {
-    account,
-    awaitingLogin:
-      account === undefined && window.dloRestorationAccount !== undefined,
+    account: account ?? undefined,
+    awaitingLogin: account === null,
+    loadSettings: () => settingsReady,
+    readShortcut,
     observeInfo(notify) {
       let active = true
       infoReady.then((value) => {
-        if (active) notify((platformAdapter.cachedInfo = value))
+        if (active)
+          notify(
+            (platformAdapter.cachedInfo = {
+              ACTIVE_USER: platformAdapter.account,
+              ...value,
+            }),
+          )
       })
       return () => {
         active = false
@@ -128,12 +146,15 @@ function mount({
       return dloCommand
     },
   )
-  const storeAdapter = new utilityExports.SteamDeckyStoreAdapter({
-    isLauncherReady: () =>
-      typeof shellReady === "function" ? shellReady() : shellReady,
-    getInfo: () => infoReady,
-    readShortcut: async () => current,
-  })
+  const storeAdapter = new utilityExports.SteamDeckyStoreAdapter(
+    {
+      isLauncherReady: () =>
+        typeof shellReady === "function" ? shellReady() : shellReady,
+      getInfo: () => infoReady,
+      readShortcut,
+    },
+    isCurrent,
+  )
   const settingsService = service ?? {
     queryClient: {
       mount: () => events.push("mount"),
@@ -168,8 +189,14 @@ function mount({
   if (runForProfile) sync.runForProfile = runForProfile
   const modules = {
     "react/jsx-runtime": { jsx: (...args) => args },
-    "@decky/ui": { staticClasses: {} },
+    "@decky/ui": {
+      staticClasses: {},
+      showModal: (...args) => dialogs.push(args),
+    },
+    "./api": { get_info: backendInfo },
+    "./legacy-recovery": {},
     "@decky/api": {
+      toaster: { toast: (message) => hints.push(message) },
       definePlugin: (fn) => fn,
       routerHook: {
         addRoute(_path, render) {
@@ -234,6 +261,10 @@ function mount({
     )
   }
   const exports = {}
+  vm.runInContext(`(function(exports,require){${legacySource}\n})`, context)(
+    modules["./legacy-recovery"],
+    (name) => modules[name] ?? {},
+  )
   vm.runInContext(`(function(exports,require){${entrySource}\n})`, context)(
     exports,
     (name) => modules[name] ?? {},
@@ -313,6 +344,7 @@ test("plugin roots share the provider and recipe listeners follow the plugin lif
 })
 
 function manualHandoff() {
+  window.dloRestorationAccount = 42
   window.dloLaunchOptionsRestored = Promise.resolve({
     1: { originalLaunchOptions: "", managedLaunchOptions: info.COMMAND },
   })
@@ -324,7 +356,7 @@ for (const account of [42, 43]) {
     manualHandoff()
     window.dloRestorationAccount = 42
     const gate = Promise.withResolvers()
-    const plugin = mount({ settingsReady: gate.promise })
+    const plugin = mount({ account: null, settingsReady: gate.promise })
     plugin.platformAdapter.account = account
     plugin.platformAdapter.awaitingLogin = false
     gate.resolve(settings)
@@ -347,7 +379,7 @@ for (const account of [42, 43]) {
         return structuredClone(settings)
       },
     })
-    const plugin = mount({ service })
+    const plugin = mount({ account: null, service })
     await flush()
     assert.equal(service.persisted(), undefined)
     assert.deepEqual(writes, [])
@@ -368,7 +400,10 @@ for (const account of [42, 43]) {
 test("dismount while still unsigned preserves the previous account's handoff", async () => {
   manualHandoff()
   window.dloRestorationAccount = 42
-  const plugin = mount({ settingsReady: Promise.reject(new Error("Unsigned")) })
+  const plugin = mount({
+    account: null,
+    settingsReady: Promise.reject(new Error("Unsigned")),
+  })
   await flush()
   plugin.onDismount()
   await restoredWithinTurn()
@@ -536,6 +571,491 @@ async function snapshot(plugin, appid = "1") {
   return result.promise.finally(stop)
 }
 
+const wrapped = `mangohud  ${info.COMMAND} --manual --save "Été 02"`
+const legacyRecord = (original = "", command = wrapped) => ({
+  1: { originalLaunchOptions: original, managedLaunchOptions: command },
+})
+const automatic = () => ({
+  state: { autoManageByScope: { steam: true, "steam-non-steam": true } },
+})
+
+async function upgrade({
+  original = "",
+  command = wrapped,
+  disabled = false,
+  ...options
+} = {}) {
+  current = original
+  window.dloLaunchOptionsRestored = Promise.resolve(
+    legacyRecord(original, command),
+  )
+  const dialogs = [],
+    hints = []
+  const profile = {
+    state: {},
+    originalLaunchOptions: original,
+    disableAutoManageLaunchOptions: disabled,
+  }
+  const plugin = mount({
+    dialogs,
+    hints,
+    preferences: automatic(),
+    settingsReady: Promise.resolve({ profiles: { 1: profile } }),
+    ...options,
+  })
+  await flush()
+  return {
+    ...plugin,
+    dialogs,
+    hints,
+    apply: async () => plugin.sync.applyManagedCommand(await snapshot(plugin)),
+  }
+}
+
+for (const shortcut of [false, true]) {
+  const app = shortcut ? "shortcut" : "game"
+  for (const disabled of [true, false]) {
+    for (const command of [info.COMMAND, wrapped, info.COMMAND + " --manual"]) {
+      test(`silent legacy ${app} waits for unload and restores ${command} with opt-out=${disabled}`, async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] })
+        const gate = Promise.withResolvers()
+        window.dloLaunchOptionsRestored = gate.promise
+        const original = disabled
+          ? ""
+          : '  LANG=fr_FR.UTF-8 %command% --save "Été 02"  '
+        const profile = {
+          state: {},
+          originalLaunchOptions: original,
+          disableAutoManageLaunchOptions: disabled,
+        }
+        const hints = [],
+          dialogs = []
+        current = command
+        const plugin = mount({
+          shortcut,
+          preferences: automatic(),
+          dialogs,
+          hints,
+          settingsReady: Promise.resolve({ profiles: { 1: profile } }),
+        })
+        await flush()
+        const visit = plugin.sync.autoApplyIfEligible("1")
+        t.mock.timers.tick(5100)
+        await flush()
+        assert.deepEqual(writes, [])
+        current = original
+        gate.resolve(legacyRecord(original, command))
+        await visit
+        const shouldApply = !disabled || command !== info.COMMAND
+        assert.equal(current, shouldApply ? command : original)
+        assert.deepEqual(
+          writes,
+          shouldApply ? [{ appid: 1, value: command }] : [],
+        )
+        assert.deepEqual(hints, [])
+        assert.deepEqual(dialogs, [])
+        assert.deepEqual(
+          plugin.settingsService.persisted().profiles[1],
+          profile,
+        )
+        if (!shouldApply) {
+          plugin.settingsService.persisted().profiles[1].disableAutoManageLaunchOptions = false
+          await plugin.sync.autoApplyIfEligible("1")
+          assert.deepEqual(writes, [{ appid: 1, value: command }])
+        }
+      })
+    }
+  }
+
+  test(`custom ${app} restored once with global automation off and survives an owned reload`, async () => {
+    const plugin = await upgrade({
+      shortcut,
+      preferences: { state: { autoManageByScope: {} } },
+    })
+    assert.deepEqual(writes, [{ appid: 1, value: wrapped }])
+    plugin.onDismount()
+    const handoff = await restoredWithinTurn()
+    assert.equal(window.dloRestorationAccount, 42)
+    assert.equal(handoff[1].managedLaunchOptions, wrapped)
+    assert.equal(current, "")
+    mount({ shortcut })
+    await flush()
+    assert.equal(current, wrapped)
+    assert.deepEqual(plugin.dialogs, [])
+    assert.deepEqual(plugin.hints, [])
+  })
+
+  test(`stale Apply cannot strip a legacy ${app} wrapper`, async () => {
+    current = ""
+    const gate = Promise.withResolvers()
+    window.dloLaunchOptionsRestored = gate.promise
+    const plugin = mount({ shortcut })
+    const saving = plugin.sync.applyManagedCommand(await snapshot(plugin))
+    await flush()
+    assert.deepEqual(writes, [])
+    gate.resolve(legacyRecord())
+    await assert.rejects(saving, /changed or could not be verified/)
+    assert.deepEqual(writes, [{ appid: 1, value: wrapped }])
+  })
+}
+
+for (const command of [
+  "gamescope -- " + info.COMMAND + " --manual",
+  "gamemoderun " + info.FULL_SH_COMMAND_PATH + " %command% --save 'Été 02'",
+  "mangohud --dlsym gamemoderun " + info.COMMAND + " --manual",
+]) {
+  test(`silent legacy recovery preserves ${command}`, async () => {
+    const plugin = await upgrade({ command })
+    assert.deepEqual(writes, [{ appid: 1, value: command }])
+    assert.deepEqual(plugin.dialogs, [])
+    assert.deepEqual(plugin.hints, [])
+  })
+}
+
+for (const [kind, disk, allowed] of [
+  ["current", "--old", true],
+  ["unflushed", wrapped, true],
+  ["missing", null, false],
+  ["unrelated", "--different", false],
+  ["malformed", false, false],
+  ["unverified", undefined, false],
+  ["unrelated wrapper", info.COMMAND, false],
+]) {
+  test(`legacy shortcut verifies ${kind} VDF before resuming`, async () => {
+    const plugin = await upgrade({
+      original: "--old",
+      readShortcut: async () => disk,
+    })
+    await plugin.sync.autoApplyIfEligible("1")
+    assert.equal(current, allowed ? wrapped : "--old")
+    assert.deepEqual(writes, allowed ? [{ appid: 1, value: wrapped }] : [])
+    assert.deepEqual(plugin.dialogs, [])
+    assert.deepEqual(plugin.hints, [])
+  })
+}
+
+for (const reason of [
+  "field",
+  "account",
+  "Steam identity",
+  "backend account",
+  "saved original",
+  "draft original",
+  "launcher",
+  "scope",
+  "retired",
+  "pending write",
+  "conflict",
+  "observed switch",
+  "replacement",
+  "unload",
+]) {
+  test(`legacy startup cannot write after changed ${reason} during readiness`, async () => {
+    let account = 42,
+      currentUser = true,
+      calls = 0
+    const gate = Promise.withResolvers()
+    const plugin = await upgrade({
+      backendInfo: async () => ({ ...info, ACTIVE_USER: account }),
+      isCurrent: () => currentUser,
+      shellReady: async () => ++calls === 1 || gate.promise,
+    })
+    assert.equal(calls, 2)
+    if (reason === "field") current = "--my-edit"
+    if (reason === "account") currentUser = false
+    if (reason === "Steam identity")
+      window.App.m_CurrentUser.strSteamID = String(76561197960265728n + 43n)
+    if (reason === "backend account") account = 43
+    if (reason === "saved original")
+      plugin.platformAdapter.loadSettings = async () => ({
+        profiles: { 1: { originalLaunchOptions: "--new" } },
+      })
+    if (reason === "draft original")
+      plugin.settingsService.persisted().profiles[1].originalLaunchOptions =
+        "--new"
+    if (reason === "scope")
+      for (const callback of listeners) callback({ strLaunchOptions: current })
+    if (reason === "retired")
+      plugin.storeAdapter.lifecycle.retiredHandoffs.add("1")
+    if (reason === "pending write")
+      plugin.settingsService.isWritePending = () => true
+    if (reason === "conflict")
+      plugin.settingsService.hasOriginalConflict = () => true
+    if (reason === "observed switch")
+      window.dloSteamUser = { id: 42, revision: 2 }
+    if (reason === "replacement")
+      window.dloLaunchOptionsRestored = Promise.resolve({})
+    if (reason === "unload") plugin.onDismount()
+    gate.resolve(reason !== "launcher")
+    await flush()
+    assert.deepEqual(writes, [])
+    assert.deepEqual(plugin.dialogs, [])
+    assert.deepEqual(plugin.hints, [])
+  })
+}
+
+for (const shortcut of [false, true]) {
+  for (const change of [
+    "stable",
+    "backend account",
+    "saved Original",
+    "launcher",
+    ...(shortcut ? ["VDF"] : []),
+  ]) {
+    test(`late legacy setter registration rechecks ${change} for ${shortcut ? "shortcut" : "game"}`, async () => {
+      let registration = 0,
+        deliver,
+        account = 42,
+        disk = "",
+        ready = true
+      const plugin = await upgrade({
+        shortcut,
+        backendInfo: async () => ({ ...info, ACTIVE_USER: account }),
+        readShortcut: async () => disk,
+        shellReady: async () => ready,
+        deferDetails: (callback) => {
+          if (++registration === 2) deliver = callback
+          else queueMicrotask(callback)
+        },
+      })
+      assert.equal(registration, 2)
+      assert.deepEqual(writes, [])
+      if (change === "backend account") account = 43
+      if (change === "saved Original")
+        plugin.platformAdapter.loadSettings = async () => ({
+          profiles: { 1: { originalLaunchOptions: "--edited" } },
+        })
+      if (change === "VDF") disk = "--unrelated"
+      if (change === "launcher") ready = false
+      deliver()
+      await flush()
+      assert.deepEqual(
+        writes,
+        change === "stable" ? [{ appid: 1, value: wrapped }] : [],
+      )
+      assert.equal(listeners.size, 0)
+      assert.deepEqual(plugin.hints, [])
+      assert.deepEqual(plugin.dialogs, [])
+    })
+  }
+}
+
+for (const change of ["transient edit", "scope", "timeout", "dismount"]) {
+  test(`legacy recheck vetoes a ${change} during final backend verification`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const gate = Promise.withResolvers()
+    let checks = 0
+    const verified = { ...info, ACTIVE_USER: 42 }
+    const plugin = await upgrade({
+      shortcut: false,
+      backendInfo: async () => (++checks === 2 ? gate.promise : verified),
+    })
+    assert.equal(checks, 2)
+    if (change === "transient edit" || change === "scope") {
+      for (const publish of listeners) {
+        publish(
+          change === "scope"
+            ? { strShortcutExe: "game", strShortcutLaunchOptions: "" }
+            : { strLaunchOptions: "--edit" },
+        )
+        publish({ strLaunchOptions: "" })
+      }
+    }
+    if (change === "timeout") t.mock.timers.tick(5001)
+    if (change === "dismount") plugin.onDismount()
+    gate.resolve(verified)
+    await flush()
+    assert.deepEqual(writes, [])
+    assert.equal(listeners.size, 0)
+  })
+}
+
+test("legacy profiles share fresh verification without reusing a stale snapshot", async () => {
+  const profiles = {},
+    records = {}
+  for (let id = 1; id <= 30; id++) {
+    profiles[id] = settings.profiles[1]
+    records[id] = legacyRecord()[1]
+  }
+  current = ""
+  window.dloLaunchOptionsRestored = Promise.resolve(records)
+  let identities = 0,
+    loads = 0
+  const plugin = mount({
+    shortcut: false,
+    settingsReady: Promise.resolve({ profiles }),
+    backendInfo: async () => {
+      identities++
+      return { ...info, ACTIVE_USER: 42 }
+    },
+  })
+  plugin.platformAdapter.loadSettings = async () => {
+    loads++
+    return { profiles }
+  }
+  await flush()
+  assert.equal(identities, 2)
+  assert.equal(loads, 2)
+  assert.equal(writes.length, 30)
+})
+
+test("unclaimed commands never transfer from signed-out takeover to a later login", async () => {
+  current = ""
+  delete window.App.m_CurrentUser
+  window.dloLaunchOptionsRestored = Promise.resolve(legacyRecord())
+  const gate = Promise.withResolvers()
+  const plugin = mount({
+    account: null,
+    preferences: automatic(),
+    settingsReady: gate.promise,
+  })
+  window.App.m_CurrentUser = { strSteamID: String(76561197960265728n + 42n) }
+  plugin.platformAdapter.account = 42
+  plugin.platformAdapter.awaitingLogin = false
+  gate.resolve(settings)
+  await flush()
+  await plugin.sync.autoApplyIfEligible("1")
+  assert.deepEqual(writes, [])
+  plugin.onDismount()
+  assert.equal((await restoredWithinTurn())[1], undefined)
+})
+
+test("a stale field remains untouched by startup or API and fresh explicit Apply keeps its normal behavior", async () => {
+  current = "--external"
+  window.dloLaunchOptionsRestored = Promise.resolve(legacyRecord())
+  const plugin = mount({ preferences: automatic() })
+  await flush()
+  const observed = []
+  await plugin.sync.autoApplyIfEligible("1", (value) => observed.push(value))
+  assert.deepEqual(observed, ["--external"])
+  assert.deepEqual(writes, [])
+  const backups = []
+  plugin.settingsService.saveBackup = async (id, value) =>
+    backups.push([id, value])
+  await plugin.sync.applyManagedCommand(await snapshot(plugin))
+  assert.deepEqual(backups, [["1", "--external"]])
+  assert.deepEqual(writes, [{ appid: 1, value: info.COMMAND }])
+})
+
+test("legacy upgrade checks the live field in the setter after the fresh account read", async () => {
+  const gate = Promise.withResolvers()
+  const plugin = await upgrade({ backendInfo: () => gate.promise })
+  current = "--external"
+  gate.resolve({ ...info, ACTIVE_USER: 42 })
+  await flush()
+  await plugin.sync.autoApplyIfEligible("1")
+  assert.deepEqual(writes, [])
+})
+
+test("legacy verification times out and late results cannot write", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const gate = Promise.withResolvers()
+  const plugin = await upgrade({ backendInfo: () => gate.promise })
+  t.mock.timers.tick(5100)
+  await flush()
+  gate.resolve({ ...info, ACTIVE_USER: 42 })
+  await flush()
+  assert.deepEqual(writes, [])
+  assert.equal(listeners.size, 0)
+  assert.equal((await plugin.apply()).currentLaunchOptions, info.COMMAND)
+})
+
+for (const command of [
+  info.COMMAND + "; echo x",
+  "foo " + info.COMMAND,
+  "sh -c 'echo' " + info.COMMAND,
+  info.COMMAND + " $(date)",
+  info.COMMAND + "\nrm",
+  info.COMMAND + " %command%",
+  "bad",
+  info.COMMAND + " 'unterminated",
+  "/tmp/.dlo/run %command%",
+  "LD_PRELOAD=evil " + info.COMMAND,
+]) {
+  test(`untrusted legacy command stays untouched: ${JSON.stringify(command)}`, async () => {
+    const plugin = await upgrade({ command })
+    await plugin.sync.autoApplyIfEligible("1")
+    assert.deepEqual(writes, [])
+    assert.deepEqual(plugin.dialogs, [])
+    assert.deepEqual(plugin.hints, [])
+    assert.equal((await plugin.apply()).currentLaunchOptions, info.COMMAND)
+  })
+}
+
+for (const reason of [
+  "scope metadata",
+  "missing profile",
+  "launcher missing",
+  "inactive account",
+  "wrong owner",
+  "inactive UI",
+  "different Original",
+  "accessor",
+  "malformed",
+]) {
+  test(`no legacy restoration for ${reason}`, async () => {
+    current = ""
+    const hints = [],
+      dialogs = []
+    const records = legacyRecord()
+    if (reason === "scope metadata") records[1].autoManageScopeId = "steam"
+    if (reason === "wrong owner") window.dloRestorationAccount = 43
+    if (reason === "inactive UI") delete window.App.m_CurrentUser
+    if (reason === "different Original")
+      records[1].originalLaunchOptions = "--other"
+    if (reason === "accessor")
+      Object.defineProperty(records[1], "managedLaunchOptions", {
+        get: () => wrapped,
+      })
+    if (reason === "malformed") records[1].originalLaunchOptions = null
+    window.dloLaunchOptionsRestored = Promise.resolve(records)
+    mount({
+      hints,
+      dialogs,
+      settingsReady: Promise.resolve(
+        reason === "missing profile" ? { profiles: {} } : settings,
+      ),
+      shellReady: Promise.resolve(reason !== "launcher missing"),
+      isCurrent: () => reason !== "inactive account",
+    })
+    await flush()
+    assert.deepEqual(hints, [])
+    assert.deepEqual(dialogs, [])
+    assert.deepEqual(writes, [])
+  })
+}
+
+for (const bad of ["rejected", "stalled", "invalid"]) {
+  test(`a ${bad} previous unload fails closed without poisoning the queue or next reload`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    current = ""
+    window.dloLaunchOptionsRestored =
+      bad === "stalled"
+        ? never
+        : bad === "invalid"
+          ? Promise.resolve(null)
+          : Promise.reject(new Error("Legacy unload failed"))
+    const hints = [],
+      dialogs = []
+    const plugin = mount({ preferences: automatic(), hints, dialogs })
+    const visit = assert.rejects(
+      plugin.sync.autoApplyIfEligible("1"),
+      /could not be verified/,
+    )
+    await flush()
+    t.mock.timers.tick(15001)
+    await visit
+    assert.deepEqual(writes, [])
+    plugin.onDismount()
+    await restoredWithinTurn()
+    mount({ preferences: automatic(), hints, dialogs })
+    await flush()
+    assert.equal(current, info.COMMAND)
+    assert.deepEqual(dialogs, [])
+    assert.deepEqual(hints, [])
+  })
+}
+
 test("page auto-apply cannot strip a wrapper while startup is waiting for metadata", async () => {
   const wrapper = "mangohud ~/.dlo/run %command%"
   current = wrapper
@@ -653,6 +1173,7 @@ test("manual startup acknowledged only to the setter refreshes an open page", as
   const file = sharedFile("--old", true)
   file.gate.resolve()
   current = "--old"
+  window.dloRestorationAccount = 42
   window.dloLaunchOptionsRestored = Promise.resolve({
     1: { originalLaunchOptions: current, managedLaunchOptions: info.COMMAND },
   })
