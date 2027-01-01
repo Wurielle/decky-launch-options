@@ -529,6 +529,51 @@ fn respects_file_permissions_and_refuses_symlink_replacement() {
     assert!(path.is_symlink());
 }
 
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn runner_settings_recheck_the_command_after_preparation() {
+    let (dir, fixture) = fixture();
+    let root = dir.path().join(".dlo");
+    #[cfg(target_os = "linux")]
+    let library = crate::runner::Library(root.clone());
+    #[cfg(windows)]
+    let library = crate::runner::Library(dir.path().into());
+    let config = dir.path().join(CONFIG);
+    let steam = Steam {
+        root: fixture.root,
+        inspect: || {
+            // Preparation creates the library only after the first target check.
+            if root.exists() {
+                fs::write(&config, SOURCE.replace("\"old\"", "\"external\"")).unwrap();
+            }
+            Ok(State::Closed)
+        },
+    };
+    let change = crate::runner::Change {
+        app_id: 7,
+        shortcut_id: None,
+        active_user: 42,
+        expected_value: "old".into(),
+        expected_settings: None,
+        settings: r#"{"launchOptions":[],"profiles":{}}"#.into(),
+        managed: false,
+        #[cfg(target_os = "linux")]
+        needs_recipe_runner: Some(false),
+        originals: vec![],
+    };
+    assert_eq!(
+        steam.save_runner_settings(&library, &change).unwrap_err(),
+        STALE
+    );
+    assert!(!root.join("settings.json").exists());
+    assert!(!root.join(".settings-pending.json").exists());
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        SOURCE.replace("\"old\"", "\"external\"")
+    );
+    assert!(!config.with_extension("vdf.bak").exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn runner_settings_guard_account_and_steam_value_before_offline_apply_and_reset() {
@@ -889,7 +934,7 @@ fn manual_shortcut_apply_runs_packaged_override_with_original_args_and_logs() {
 #[test]
 fn live_shortcuts_use_the_authenticated_client() {
     let (_dir, steam) = linux_fixture();
-    use crate::shortcuts::live::tests::serve;
+    use crate::shortcuts::live::tests::{serve, serve_sequence};
     use serde_json::json;
     let path = steam.root.join(SHORTCUTS);
     let bytes = binary_shortcuts(&steam.root, Some("-disk"));
@@ -943,11 +988,14 @@ fn live_shortcuts_use_the_authenticated_client() {
     });
     assert_eq!(stale.unwrap_err(), STALE);
     assert!(!library.0.exists());
-    let (saved, check) = serve(json!([{"value":"-live"}]), || {
-        steam.save_runner_settings(&library, &change)
-    });
+    // Validate before preparation, before backing up Original and before commit.
+    let live = |_: &serde_json::Value| json!([{"value":"-live"}]);
+    let (saved, checks) =
+        serve_sequence([live; 3], || steam.save_runner_settings(&library, &change));
     saved.unwrap();
-    assert_eq!(check["change"], json!({"expected":"-live","value":"-live"}));
+    for check in checks {
+        assert_eq!(check["change"], json!({"expected":"-live","value":"-live"}));
+    }
     assert_eq!(
         library
             .history(42, ID, crate::runner::History::List)
