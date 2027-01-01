@@ -205,12 +205,7 @@ jobs:
           version: 10.34.4
 
       - name: Decky CLI Build
-        run: |
-          mkdir $(pwd)/cli
-          curl -L -o $(pwd)/cli/decky "https://github.com/SteamDeckHomebrew/cli/releases/latest/download/decky-linux-x86_64"
-          chmod +x $(pwd)/cli/decky
-          $(pwd)/cli/decky plugin build $(pwd)
-          mv "out/Launch Options.zip" "out/decky-launch-options.zip"
+        run: python3 .github/scripts/build-decky.py "${RELEASE_VERSION#v}"
 
       - name: Upload artifacts to Release
         uses: alexellis/upload-assets@0.4.1
@@ -387,13 +382,7 @@ jobs:
         run: npm pkg set "version=${RELEASE_TAG#v}-with-store"
 
       - name: Decky CLI Build
-        run: |
-          mkdir -p cli
-          curl --fail --location --retry 3 --output cli/decky \
-            "https://github.com/SteamDeckHomebrew/cli/releases/latest/download/decky-linux-x86_64"
-          chmod +x cli/decky
-          ./cli/decky plugin build "$PWD"
-          mv "out/Launch Options.zip" "out/decky-launch-options-with-store.zip"
+        run: python3 .github/scripts/build-decky.py "${RELEASE_TAG#v}-with-store"
 
       - name: Attach store ZIP to existing release
         env:
