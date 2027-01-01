@@ -219,6 +219,36 @@ class WindowsRunner(unittest.TestCase):
         os.environ['DLO_TEST'] = 'original'
         self.launch(env='original')
 
+    def test_setup_with_many_short_environment_variables(self):
+        from multiprocessing.shared_memory import SharedMemory
+
+        os.environ.update({f'DLO_SHORT_{n}': 'x' * 30 for n in range(300)})
+        os.environ['DLO_TEST'] = 'original-only'
+        self.profile['originalLaunchOptions'] = (
+            'set "DLO_TEST=%DLO_TEST%-%DLO_SHORT_299%" && DLO_TEST=composed %command% -new'
+        )
+        shell = run.windows_shell
+
+        def bounded_shell(command, env):
+            # Some cmd versions forward oversized values. Exercise the limit
+            # consistently, then run the actual setup and resumed interpreter.
+            return shell(command, {k: v for k, v in env.items() if len(v) <= 8191})
+
+        with patch.object(run, 'windows_shell', side_effect=bounded_shell) as setup:
+            self.launch([*self.flags, '-new'], 'composed-' + 'x' * 30)
+            self.profile.update(overrideCommandEnabled=True, overrideCommand=f'"{self.home}\\missing.exe"')
+            self.launch(env='original-only')
+        self.assertEqual(setup.call_count, 2)
+        self.assertNotIn('original-only', self.log.read_text(encoding='utf-8'))
+        for call in setup.call_args_list:
+            command, env = call.args
+            self.assertNotIn('original-only', command)
+            self.assertFalse(any('original-only' in value for value in env.values()))
+            name = env['_DLO_NEXT']
+            self.assertLess(len(name), 128)
+            with self.assertRaises(FileNotFoundError):
+                SharedMemory(name)
+
     def test_bad_settings_or_unwritable_log_still_launch(self):
         self.settings['profiles'] = []
         self.launch()
@@ -228,11 +258,12 @@ class WindowsRunner(unittest.TestCase):
         self.launch([*self.flags, '--ok'])
 
     def test_no_retry_after_spawn(self):
-        with patch.object(subprocess, 'Popen') as spawn:
-            spawn.return_value.wait.side_effect = OSError()
-            with self.assertRaises(OSError):
-                run.launch_windows(self.args, ['override.exe'], {}, [])
-            spawn.assert_called_once()
+        for setup in ([], ['set "DLO_TEST=setup"']):
+            with self.subTest(setup=setup), patch.object(subprocess, 'Popen') as spawn:
+                spawn.return_value.wait.side_effect = OSError()
+                with self.assertRaises(OSError):
+                    run.launch_windows(self.args, ['override.exe'], {}, setup)
+                spawn.assert_called_once()
 
     def test_batch_wrapper_forwards_remaining_arguments(self):
         wrapper = self.home / 'my wrapper.cmd'
@@ -241,6 +272,8 @@ class WindowsRunner(unittest.TestCase):
         self.launch([*self.flags, 'a&b', '%PATH%'])
 
     def test_pre_commands_and_failed_chain(self):
+        from multiprocessing.shared_memory import SharedMemory
+
         self.profile['originalLaunchOptions'] = (
             'cd /d "%USERPROFILE%" && echo "a && b" > launches.pre && '
             'set "DLO_TEST=setup" && %command% "a&b" "%PATH%"'
@@ -251,8 +284,11 @@ class WindowsRunner(unittest.TestCase):
         self.trace.unlink()
         self.profile['originalLaunchOptions'] = 'exit /b 19 && %command%'
         self.account.write_text(json.dumps(self.settings))
-        self.assertEqual(run.main(), 19)
+        with patch.object(run, 'windows_shell', wraps=run.windows_shell) as setup:
+            self.assertEqual(run.main(), 19)
         self.assertFalse(self.trace.exists())
+        with self.assertRaises(FileNotFoundError):
+            SharedMemory(setup.call_args.args[1]['_DLO_NEXT'])
 
     def test_recursion_guards_and_missing_recipe(self):
         self.settings['launchOptions'] = [{'id': 'recipe', 'on': '~/.dlor/run mod install -- %command% -new',
