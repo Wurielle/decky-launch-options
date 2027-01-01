@@ -31,6 +31,8 @@ export interface StoreAutoManageScope {
 
 export interface StoreCapabilities {
   autoManage: boolean
+  /** Re-enable through shared sync when the host has no edit-time Apply. */
+  applyOnEnable?: boolean
   /** Applies composed arguments directly, without a managed launcher. */
   directCommand?: boolean
   manualApply: boolean

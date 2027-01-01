@@ -168,6 +168,7 @@ function controls(inputs: Inputs) {
     (canApply || canRevert || capabilities.reset)
   const original = actions.getAppOriginalLaunchOptions(key)
   const unmanaged = authoritative && snapshot?.status === "unmanaged"
+  const automaticApplyPending = prop("sync").isAutomaticApplyPending(key)
   const showInactiveAutoManageWarning =
     capabilities.autoManage &&
     !!scope &&
@@ -177,7 +178,7 @@ function controls(inputs: Inputs) {
       ? canApply &&
         !readOnly &&
         !capabilities.directCommand &&
-        !prop("sync").isAutomaticApplyPending(key)
+        !automaticApplyPending
       : canManuallyChange)
   return {
     capabilities,
@@ -197,6 +198,7 @@ function controls(inputs: Inputs) {
       !!prop("platform").pickFile &&
       prop("platform").canPickFile !== false,
     canManuallyChange,
+    automaticApplyPending,
     showApply: canApply && unmanaged,
     showRevert: canRevert && !!original,
     showReset:
@@ -432,19 +434,47 @@ function edit(params: Params<Schema>) {
   const { prop, context, event } = params
   const { update, store, isActive } = prop("settings")
   const notify = prop("onNotify")
+  const { capabilities } = prop("store")
+  const key = profileKey(params)
   // A synchronous listener can enqueue another save before this call returns.
   // Observe our own promise, including when the page has since unmounted.
   const save: SetSettings = (recipe) => {
-    void update(recipe).catch((error) => {
+    const failed = (error: unknown) => {
       if (isActive()) notify?.(failure("Failed to save launch options", error))
-    })
+      return false
+    }
+    const snapshot = context.get("snapshot")
+    if (
+      event.type === "SET_DISABLE_AUTO_MANAGE" &&
+      !event.value &&
+      capabilities.applyOnEnable &&
+      snapshot?.isAuthoritative &&
+      snapshot.status === "unmanaged" &&
+      prop("settings").actions.getAppDisableAutoManageLaunchOptions(key) &&
+      prop("preferences").state.autoManageByScope[snapshot.autoManageScopeId]
+    ) {
+      void prop("sync")
+        .applyAfterEnable(snapshot, () => {
+          // A failed predecessor can replay this edit against an already
+          // enabled profile. Only the transition that actually saved counts.
+          let disabled = false
+          return update((draft) => {
+            disabled =
+              ownValue(draft.profiles, key)?.disableAutoManageLaunchOptions ===
+              true
+            recipe(draft)
+          }).then(() => disabled, failed)
+        })
+        .catch((error) => {
+          if (isActive())
+            notify?.(failure("Failed to apply DLO command", error))
+        })
+    } else void update(recipe).catch(failed)
   }
   const actions = {
     ...createLaunchOptionActions(save),
     ...createProfileActions(() => store.state, save),
   }
-  const { capabilities } = prop("store")
-  const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
     case "TOGGLE_OPTION": {
@@ -726,8 +756,14 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         ],
         APPLY: {
           guard: (params) => {
-            const { readOnly, showApply } = controls(params)
-            return !!params.guard("available") && !readOnly && showApply
+            const { readOnly, showApply, automaticApplyPending } =
+              controls(params)
+            return (
+              !!params.guard("available") &&
+              !readOnly &&
+              showApply &&
+              !automaticApplyPending
+            )
           },
           target: "applying",
         },

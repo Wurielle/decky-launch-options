@@ -42,7 +42,9 @@ format. Sign in to the intended Steam account first. Until migration,
 the old unversioned `settings.json` has no account boundary.
 Starting either client, viewing settings, listing backups or reading the
 library from the game launcher does not assign that data. Decky can
-initiate an automatic edit from an app page or menu. On desktop, opening
+initiate an automatic edit from an app page or menu. Both hosts check for a
+missing launcher when you turn off the per-app **Disable** switch with
+automatic management enabled for that app type. On desktop, opening
 or reloading app details, changing launch options or choosing **Run** can
 trigger [automatic Apply](decky-desktop-parity.md#desktop-automatic-apply)
 for a game or opted-in shortcut that needs the launcher.

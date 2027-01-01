@@ -12,6 +12,7 @@ import {
   connectAppLaunchOptions,
 } from "launch-options-core/machines"
 import { startMachine } from "launch-options-core/testing/machine"
+import { appPage } from "./e2e/advanced-page.mjs"
 import { resolveGame } from "./e2e/fixture.mjs"
 import { portal } from "./e2e/launches.mjs"
 
@@ -1585,6 +1586,178 @@ function visitLibraryPage(plugin, appid) {
   page.ApplyLaunchOptions({ services: plugin.content[1].services })
   return cleanup
 }
+
+async function optedOutGame(t, { field = "", original, enabled = true } = {}) {
+  current = field
+  const file = sharedFile(original, true)
+  const plugin = mount({
+    shortcut: false,
+    preferences: {
+      state: {
+        autoManageByScope: { steam: enabled },
+        launchOptionSort: "global-active",
+      },
+      subscribe: () => () => {},
+    },
+    service: file.service(),
+  })
+  await flush()
+  let leave = visitLibraryPage(plugin, "1")
+  await flush()
+  const { api } = startMachine(
+    t,
+    appLaunchOptionsMachine,
+    connectAppLaunchOptions,
+    {
+      ...plugin.content[1].services,
+      appId: "1",
+    },
+  )
+  t.after(async () => {
+    leave()
+    heldWrites = undefined
+    plugin.onDismount()
+    await window.dloLaunchOptionsRestored
+  })
+  await flush()
+  const advanced = appPage("1", { api })
+  const toggle = () =>
+    advanced().find(
+      (row) =>
+        row.type === "toggle" &&
+        row.label === 'Disable "Auto-manage Launch Options" for this app',
+    )
+  assert.equal(toggle().checked, true)
+  assert.equal(toggle().disabled, false)
+  assert.equal(api().showInactiveAutoManageWarning, true)
+  assert.deepEqual(writes, [])
+  async function revisit() {
+    leave()
+    leave = visitLibraryPage(plugin, "1")
+    await flush()
+  }
+  return { api, toggle, file, plugin, revisit }
+}
+
+for (const [name, field, original] of [
+  ["no saved Original", "", undefined],
+  ["an empty Original", "", ""],
+  ["a saved Original", "", "--saved"],
+  ["a custom Steam command", "  LANG=C %command% --old  ", ""],
+]) {
+  test(
+    "Advanced immediately resumes automatic management with " + name,
+    async (t) => {
+      const { api, toggle, file, plugin } = await optedOutGame(t, {
+        field,
+        original,
+      })
+      const backups = []
+      plugin.settingsService.saveBackup = async (_, command) =>
+        backups.push(command)
+      heldWrites = []
+      toggle().onChange(false)
+      await flush()
+      assert.equal(
+        plugin.settingsService.persisted().profiles[1]
+          .disableAutoManageLaunchOptions,
+        true,
+      )
+      assert.deepEqual(writes, [])
+      assert.equal(plugin.sync.isAutomaticApplyPending("1"), true)
+      assert.equal(api().showInactiveAutoManageWarning, false)
+      file.gate.resolve()
+      await flush()
+      assert.equal(toggle().checked, false)
+      assert.deepEqual(writes, [{ appid: 1, value: info.COMMAND }])
+      assert.deepEqual(backups, field ? [field] : [])
+      assert.equal(file.original() ?? "", field || original || "")
+      assert.equal(plugin.sync.isAutomaticApplyPending("1"), true)
+      assert.equal(api().showInactiveAutoManageWarning, false)
+      const [publish] = heldWrites
+      heldWrites = undefined
+      publish()
+      await flush()
+      assert.equal(current, info.COMMAND)
+      assert.equal(api().snapshot.status, "managed")
+      assert.equal(plugin.sync.isAutomaticApplyPending("1"), false)
+      assert.equal(writes.length, 1)
+    },
+  )
+}
+
+test("Advanced opt-in preserves Original on a revisit after Steam loses the launcher", async (t) => {
+  const { toggle, file, revisit } = await optedOutGame(t, {
+    original: "--saved",
+  })
+  file.gate.resolve()
+  toggle().onChange(false)
+  await flush()
+  assert.equal(current, info.COMMAND)
+  await revisit()
+  assert.equal(writes.length, 1)
+  current = ""
+  await revisit()
+  assert.equal(writes.length, 2)
+  assert.equal(current, info.COMMAND)
+  assert.equal(file.original(), "--saved")
+})
+
+test("Advanced saves the opt-in without applying when the Steam scope is off", async (t) => {
+  const { api, toggle, file, plugin } = await optedOutGame(t, {
+    enabled: false,
+    original: "--saved",
+  })
+  file.gate.resolve()
+  toggle().onChange(false)
+  await flush()
+  assert.equal(toggle().checked, false)
+  assert.equal(
+    plugin.settingsService.persisted().profiles[1]
+      .disableAutoManageLaunchOptions,
+    undefined,
+  )
+  assert.equal(file.original(), "--saved")
+  assert.equal(api().showInactiveAutoManageWarning, true)
+  assert.deepEqual(writes, [])
+})
+
+test("Advanced never applies a rejected opt-in", async (t) => {
+  const { toggle, file, plugin } = await optedOutGame(t, {
+    original: "--saved",
+  })
+  toggle().onChange(false)
+  await flush()
+  const saving = plugin.settingsService.flush()
+  file.gate.reject(new Error("Settings refused"))
+  await assert.rejects(saving, /Settings refused/)
+  await flush()
+  assert.equal(toggle().checked, true)
+  assert.equal(file.original(), "--saved")
+  assert.equal(plugin.sync.isAutomaticApplyPending("1"), false)
+  assert.deepEqual(writes, [])
+})
+
+test("Advanced cancels a pending opt-in when the app is disabled again", async (t) => {
+  const { toggle, file, plugin } = await optedOutGame(t, {
+    original: "--saved",
+  })
+  const ready = Promise.withResolvers()
+  plugin.storeAdapter.isLauncherReady = () => ready.promise
+  file.gate.resolve()
+  toggle().onChange(false)
+  await flush()
+  assert.equal(plugin.sync.isAutomaticApplyPending("1"), true)
+  assert.equal(toggle().disabled, false)
+  toggle().onChange(true)
+  await flush()
+  ready.resolve(true)
+  await flush()
+  assert.equal(toggle().checked, true)
+  assert.equal(file.original(), "--saved")
+  assert.equal(plugin.sync.isAutomaticApplyPending("1"), false)
+  assert.deepEqual(writes, [])
+})
 
 test("A Steam Properties edit survives plugin reload, Portal's next library visit and Revert", async () => {
   const old = "DLO_QA_ORIG=old %command%"

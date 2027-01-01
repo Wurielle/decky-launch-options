@@ -872,7 +872,10 @@ In **Advanced**, **Apply** installs the managed command once for an eligible unm
 even with automatic management on. It leaves that setting unchanged. Disable automatic
 management before using **Revert** to restore the saved original or **Reset** to clear an
 exact managed command when the original is empty. Disabling management alone leaves the
-field unchanged. **Reset launch options selection** in **Advanced** or **Preset actions**
+field unchanged. When you turn off the per-app **Disable** switch in **Advanced**,
+Decky and desktop apply a missing launcher immediately if automatic management is on
+for that app type and the field is safe to update. An empty field keeps your saved
+Original. **Reset launch options selection** in **Advanced** or **Preset actions**
 asks for confirmation before clearing only the app’s selections.
 
 On **Windows x64 and Linux x86-64**, live edits require a signed-in Steam client with working IPC.

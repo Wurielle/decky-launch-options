@@ -60,6 +60,15 @@ or `The environment variable merge` in its place.
 
 ### Advanced and recovery
 
+- When the user turns off the per-app **Disable** switch in **Advanced**,
+  apply the missing launcher once after the preference saves if automatic
+  management is on for that scope. Require a verified, writable, unmanaged
+  target. Recheck the account, scope, field and opt-out before writing.
+  While automatic Apply is pending, disable one-time **Apply** and leave
+  the switch usable so the user can opt out again. Desktop handles the
+  change through its normal edit path. Windows shortcuts
+  keep direct arguments. An empty Steam field must preserve a saved Original
+  on re-enable, retry and later visits.
 - Offer one-time **Apply** for a verified, writable, unmanaged app or
   shortcut even with automatic management on. Leave the preference unchanged.
   When the **Inactive** warning appears, offer **Apply DLO command** there

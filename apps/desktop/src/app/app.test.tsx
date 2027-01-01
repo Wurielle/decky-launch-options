@@ -5846,6 +5846,130 @@ test.each([game, shortcut])(
   },
 )
 
+async function windowsOptOut(field = "", original?: string, enabled = true) {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByAccount: { "steam.1234": { steam: enabled } },
+    }),
+  )
+  const api = startLauncher(field, {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: {
+        [game.appId]: {
+          state: {},
+          disableAutoManageLaunchOptions: true,
+          originalLaunchOptions: original,
+        },
+      },
+    }),
+  })
+  await visit(game, original ?? "")
+  await screen.findByText("Inactive")
+  await selectGroup("Advanced")
+  const toggle = screen.getByLabelText<HTMLInputElement>(
+    'Disable "Auto-manage launch options" for this app',
+  )
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  return { api, toggle }
+}
+
+test.each([
+  { field: "", original: undefined },
+  { field: "", original: "" },
+  { field: "", original: "--saved" },
+  { field: "  LANG=C %command% --old  ", original: "" },
+])(
+  "Windows Advanced opt-in immediately installs the launcher once for field $field and Original $original",
+  async ({ field, original }) => {
+    const { api, toggle } = await windowsOptOut(field, original)
+    const resume = delaySteam(api)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    const { change } = api.save_runner_settings.mock.lastCall![0]
+    expect(change).toMatchObject({
+      ...gameIdentity,
+      expectedValue: field,
+      managed: true,
+    })
+    const profile = JSON.parse(change.settings).profiles[game.appId]
+    expect(profile?.disableAutoManageLaunchOptions).not.toBe(true)
+    expect(profile?.originalLaunchOptions ?? "").toBe(original || field)
+    if (field)
+      expect(
+        api.save_runner_settings.mock.calls[0][0].change.originals,
+      ).toContain(field)
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: field,
+      expectedSettings: change.settings,
+      launchOptions: windowsRunner.windowsCommand,
+    })
+    expect(toggle.checked).toBe(false)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => resume())
+    await waitForOptions(original || field)
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test("Windows Advanced opt-in respects the disabled Steam scope", async () => {
+  const { api, toggle } = await windowsOptOut("-current", "--saved", false)
+  await act(async () => fireEvent.click(toggle))
+  expect(toggle.checked).toBe(false)
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(change.managed).toBe(false)
+  const profile = JSON.parse(change.settings).profiles[game.appId]
+  expect(profile.disableAutoManageLaunchOptions).not.toBe(true)
+  expect(profile.originalLaunchOptions).toBe("--saved")
+  await selectGroup("Local")
+  await screen.findByText("Inactive")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test.each(["rejected", "switched back"])(
+  "Windows Advanced opt-in never installs the launcher if the pending save is %s",
+  async (reason) => {
+    const { api, toggle } = await windowsOptOut("", "--saved")
+    const { pending, resume } = pauseWrite()
+    const save = api.save_runner_settings.getMockImplementation()!
+    api.save_runner_settings.mockImplementationOnce(async (args) => {
+      await pending
+      if (reason === "rejected") throw new Error("Settings refused")
+      return save(args)
+    })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledOnce())
+    expect(toggle.checked).toBe(false)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    if (reason === "switched back") fireEvent.click(toggle)
+    await act(async () => resume())
+    if (reason === "rejected") await screen.findByText(/Settings refused/)
+    else {
+      expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+      const { change } = api.save_runner_settings.mock.lastCall![0]
+      expect(
+        JSON.parse(change.settings).profiles[game.appId]
+          .disableAutoManageLaunchOptions,
+      ).toBe(true)
+    }
+    expect(toggle.checked).toBe(true)
+    await selectGroup("Local")
+    await screen.findByText("Inactive")
+    await waitForOptions("--saved")
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
 test("Inactive preserves per-app opt-out on backup failure and retry", async () => {
   const api = startLauncher("-current", {
     ...linuxRunner,
