@@ -26,8 +26,25 @@ export function refreshSettings(previous, edited, incoming) {
   for (const key of ["launchOptions", "environmentVariableMerges"]) {
     if (equal(base[key], edit[key])) continue
     const records = (s) => new Map((s[key] ?? []).map((row) => [row.id, row]))
-    const merged = mergeRecords(records(base), records(edit), records(fresh))
-    result[key] = [...merged.values()]
+    const before = records(base)
+    const after = records(edit)
+    const merged = mergeRecords(before, after, records(fresh))
+    const order = [...after.keys()]
+    // Keep native ordering for content-only edits. A move or insertion
+    // changes the browser order independently of the records' contents.
+    if (
+      equal(
+        [...before.keys()].filter((id) => after.has(id)),
+        order,
+      )
+    ) {
+      result[key] = [...merged.values()]
+    } else {
+      result[key] = [
+        ...order.filter((id) => merged.has(id)).map((id) => merged.get(id)),
+        ...[...merged.values()].filter((row) => !after.has(row.id)),
+      ]
+    }
   }
   return JSON.stringify(result)
 }
