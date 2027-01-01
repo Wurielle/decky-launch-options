@@ -74,8 +74,16 @@ export async function exercise(bundle, rpc) {
         _version: 2,
         callable:
           (method) =>
-          (...args) =>
-            rpc(method, ...args),
+          async (...args) => {
+            const result = await rpc(method, ...args)
+            // This isolated backend has no loginusers.vdf and uses the
+            // unscoped API. Do not model a signed-out production account.
+            if (method === "get_info" && result.ACTIVE_USER === null) {
+              const { ACTIVE_USER, ...legacy } = result
+              return legacy
+            }
+            return result
+          },
         toaster: { toast: (n) => notes.push(n.title) },
         openFilePicker: async () => {
           const result = picks.shift()

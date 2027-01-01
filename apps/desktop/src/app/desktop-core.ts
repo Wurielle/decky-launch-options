@@ -162,7 +162,14 @@ export async function openCatalog(
     preferences: preferences(account),
     formatExecutablePath: (path) => path,
     getDebugLog,
-    loadSettings: async () => data,
+    async loadSettings() {
+      const recovered = await shared?.recover()
+      if (shared && recovered) {
+        data = recovered
+        events.updateRunner(shared.snapshot())
+      }
+      return data
+    },
     async saveSettings(next) {
       if (!writable || !isSteamAccount(account))
         throw new Error("Launch options are read-only.")
@@ -393,7 +400,15 @@ export async function openCore(
     pickFile,
     copyToClipboard,
     getDebugLog,
-    loadSettings: async () => data,
+    async loadSettings() {
+      const recovered = await shared?.recover()
+      if (shared && recovered) {
+        data = recovered
+        prepared = false
+        events.updateRunner?.(shared.snapshot())
+      }
+      return data
+    },
     async saveSettings(next) {
       if (!writable) throw new Error("Launch options are read-only.")
       if (shared) await serialize(() => saveShared(next))
@@ -503,6 +518,7 @@ export async function openCore(
       },
       (reason) => {
         if (disposed || edit !== originalEdit) return
+        if (core.settings.committedSettings(reason)) return
         const error =
           reason instanceof Error ? reason : new Error(String(reason))
         rejectedOriginal = { value, error }
@@ -536,7 +552,8 @@ export async function openCore(
         await core.settings.flush()
         if (disposed || job !== revision) return
         const original = data.profiles[id]?.originalLaunchOptions ?? ""
-        if (lastOriginal && original !== lastOriginal)
+        // Runner saves already backed up the displaced value before publication.
+        if (!shared && lastOriginal && original !== lastOriginal)
           await core.settings.saveBackup(id, lastOriginal)
         lastOriginal = original
         if (disposed || job !== revision) return
@@ -698,10 +715,13 @@ export async function openCore(
     },
     onNotify: events.notify,
     async flush() {
-      // A newer change can arrive while a native write is being verified.
+      // An edit queued behind a Steam write has a settings promise before
+      // it reaches schedule(). Drain again only if more work arrived.
+      let saving: ReturnType<typeof core.settings.flush>
       let draining: Promise<void>
       do {
-        await core.settings.flush()
+        saving = core.settings.flush()
+        await saving
         if (timer) {
           clearTimeout(timer)
           timer = undefined
@@ -710,7 +730,11 @@ export async function openCore(
         draining = pending
         await draining
         await core.sync.runForProfile(id, async () => {})
-      } while (timer || draining !== pending)
+      } while (
+        timer ||
+        draining !== pending ||
+        saving !== core.settings.flush()
+      )
       if (failure) throw failure
       if (rejectedOriginal) throw rejectedOriginal.error
     },

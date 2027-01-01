@@ -190,15 +190,12 @@ impl Library {
     }
 
     fn check_recovery(&self) -> Result<(), String> {
-        if (!exists(&self.0, true)?
-            || (!exists(&self.0.join("settings.json"), false)?
-                && !exists(&self.0.join(".settings-pending.json"), false)?))
-            && self
-                .home()
-                .join(".dlo.backup/settings.json")
-                .try_exists()
-                .map_err(error)?
-        {
+        fn has_settings(root: &Path) -> Result<bool, String> {
+            Ok(exists(root, true)?
+                && (exists(&root.join("settings.json"), false)?
+                    || exists(&root.join(".settings-pending.json"), false)?))
+        }
+        if !has_settings(&self.0)? && has_settings(&self.home().join(".dlo.backup"))? {
             return Err(
                 "Restore your existing ~/.dlo.backup before creating a new library.".into(),
             );
@@ -460,6 +457,25 @@ mod tests {
             settings: r#"{"profiles":{"7":{"state":{"a":true},"originalLaunchOptions":"-old"}},"launchOptions":[{"id":"a","on":"-new"}]}"#.into(),
             originals: vec!["-old".into()],
         }
+    }
+
+    #[test]
+    fn recovery_recognizes_a_committed_journal_before_projection() {
+        let home = tempdir().unwrap();
+        let library = Library(home.path().join(".dlo"));
+        let backup = home.path().join(".dlo.backup");
+        fs::create_dir(&backup).unwrap();
+        let pending = backup.join(".settings-pending.json");
+        let record = r#"{"store":"steam","accountId":42,"global":{"_dloVersion":2,"launchOptions":[]},"account":{"profiles":{}}}"#;
+        fs::write(&pending, record).unwrap();
+        let recovery = "Restore your existing ~/.dlo.backup before creating a new library.";
+        assert_eq!(library.provision().unwrap_err(), recovery);
+        assert!(!library.0.exists());
+        directory(&library.0).unwrap();
+        assert_eq!(library.snapshot(42).err().unwrap(), recovery);
+        assert_eq!(fs::read_to_string(&pending).unwrap(), record);
+        fs::write(library.0.join(".settings-pending.json"), record).unwrap();
+        library.check_recovery().unwrap();
     }
 
     #[test]

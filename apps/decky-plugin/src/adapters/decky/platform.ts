@@ -29,6 +29,19 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return accountPreferences(this.account, this.isCurrent)
   }
 
+  private checkingPreferences?: Promise<void>
+
+  // Concurrent changes share a live identity check and apply in request order.
+  // Clients with synchronous identity signals can still save immediately.
+  savePreferences(save: () => void) {
+    const check = this.checkingPreferences ?? this.session.verifyPreferences?.()
+    if (!check) return save()
+    this.checkingPreferences ??= check.finally(() => {
+      this.checkingPreferences = undefined
+    })
+    return this.checkingPreferences.then(save)
+  }
+
   isCurrent = () => {
     const info = this.cachedInfo
     return (
@@ -56,7 +69,7 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
     return result
   }
 
-  loadSettings = async () => {
+  async signIn() {
     // Decky may initialize before login. Retry on the existing settings load
     // path, but never rebind services that have already owned an account.
     if (this.awaitingLogin) {
@@ -72,6 +85,10 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
         }
       }
     }
+    return this.account
+  }
+  loadSettings = async () => {
+    if (this.awaitingLogin) await this.signIn()
     // loginusers.vdf may still be catching up with a completed Steam login.
     // Re-check the backend on retry, keeping the Steam binding fixed.
     if (

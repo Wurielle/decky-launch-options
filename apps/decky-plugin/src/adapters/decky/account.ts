@@ -69,5 +69,21 @@ export async function bindSteamAccount(
       (!observed || (observed.revision === revision && observed.id === account))
     )
   }
-  return { account, isCurrent, legacy, retry: () => bindSteamAccount(getInfo) }
+  // A backend-only or WebChat-only login has no synchronous change signal.
+  // Refresh it before a local preference write, which has no backend guard.
+  const verifyPreferences =
+    !observed && initial === undefined && account
+      ? async () => {
+          const live = await bindSteamAccount(getInfo)
+          if (live.account !== account || !live.isCurrent())
+            throw new Error("Library changed. Reload before editing.")
+        }
+      : undefined
+  return {
+    account,
+    isCurrent,
+    legacy,
+    verifyPreferences,
+    retry: () => bindSteamAccount(getInfo),
+  }
 }

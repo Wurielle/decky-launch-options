@@ -227,6 +227,7 @@ export function Management({
             </StateMessage>
           )}
           <Definitions
+            key={state.sessionId}
             session={state.catalog}
             collection={collection}
             editable={state.editable}

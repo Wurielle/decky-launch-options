@@ -574,16 +574,18 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         }
         // Same-value saves validate the account and field in the real Steam
         // session without issuing a setter, including for already managed apps.
-        self.save_target(
-            change.app_id,
-            change.active_user,
-            &change.expected_value,
-            &change.expected_value,
-            change.shortcut_id.as_deref(),
-        )?;
-        library.save_verified(change, &self.root, &state, || {
-            self.validate_runner_user(change.active_user, true)
-        })
+        let verify = || {
+            self.save_target(
+                change.app_id,
+                change.active_user,
+                &change.expected_value,
+                &change.expected_value,
+                change.shortcut_id.as_deref(),
+            )
+            .map(|_| ())
+        };
+        verify()?;
+        library.save_verified(change, &self.root, &state, verify)
     }
 
     #[cfg(test)]

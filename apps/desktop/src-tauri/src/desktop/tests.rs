@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn preference_generations_order_snapshots_even_when_values_repeat() {
+    let mut desktop = Desktop {
+        generation: 0,
+        settings: Settings {
+            path: None,
+            options: Options::default(),
+        },
+        updates: None,
+        login: Err("unavailable"),
+        startup_error: None,
+        tray: None,
+        last_available: false,
+        window: WindowState::Open,
+    };
+    let first = desktop.preferences();
+    let second = desktop.preferences();
+    desktop.settings.options.close_to_tray = false;
+    let saved = desktop.preferences();
+    assert_eq!(serde_json::to_value(first).unwrap()["generation"], 1);
+    assert_eq!(second.generation, 2);
+    assert_eq!(saved.generation, 3);
+    assert!(second.close_to_tray && !saved.close_to_tray);
+}
+
+#[test]
 fn only_login_with_a_usable_tray_skips_taskbar_startup() {
     assert!(!start_in_tray(false, true));
     assert!(!start_in_tray(false, false));

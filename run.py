@@ -929,27 +929,62 @@ def windows_spawn(argv, env):
     return subprocess.Popen(argv, env=env)
 
 
+def _after_windows_setup():
+    from contextlib import closing
+    from multiprocessing.shared_memory import SharedMemory
+
+    name = os.environ.pop('_DLO_NEXT', None)
+    if not name:
+        return 1
+    os.environ.pop('_DLO_PYTHON', None)
+    os.environ.pop('_DLO_ENGINE', None)
+    with closing(SharedMemory(name)) as handoff:
+        # Windows rounds the attached view up to a page boundary.
+        command = json.loads(bytes(handoff.buf[1:]).rstrip(b'\0'))
+        try:
+            child = windows_spawn(command, os.environ.copy())
+        except (OSError, ValueError):
+            # Only a failed spawn requests fallback. A setup failure or any
+            # game exit status must never cause the parent to start a game.
+            handoff.buf[0] = 1
+            return 1
+    return child.wait()
+
+
 def launch_windows(args, executable_args, applied_env_vars, pre_commands):
+    from contextlib import ExitStack
+
     original_env = os.environ.copy()
     env = {**original_env, **applied_env_vars}
-    try:
-        if pre_commands:
-            # Resume inside the shell's environment and working directory so
-            # set/cd take effect. Only the setup commands pass through cmd's
-            # parser. Neither the game's argv nor the wrappers are shell text.
-            env['_DLO_PYTHON'] = sys.executable
-            env['_DLO_ENGINE'] = os.path.abspath(__file__)
-            env['_DLO_NEXT'] = json.dumps([args, executable_args], ensure_ascii=False)
-            resume = '"%_DLO_PYTHON%" -IB "%_DLO_ENGINE%" --after-setup'
-            child = windows_shell(' && '.join([*pre_commands, resume]), env)
+    with ExitStack() as cleanup:
+        try:
+            if pre_commands:
+                from multiprocessing.shared_memory import SharedMemory
+
+                # Keep the original environment in this process. Only a short
+                # name crosses cmd.exe, even for large argument lists. Windows
+                # releases the mapping on last close, including failed setup.
+                payload = json.dumps(executable_args).encode('ascii')
+                handoff = SharedMemory('dlo-' + os.urandom(16).hex(), create=True, size=1 + len(payload))
+                cleanup.callback(handoff.close)
+                handoff.buf[0] = 0
+                handoff.buf[1:] = payload
+                env['_DLO_NEXT'] = handoff.name
+                env['_DLO_PYTHON'] = sys.executable
+                env['_DLO_ENGINE'] = os.path.abspath(__file__)
+                resume = '"%_DLO_PYTHON%" -IB "%_DLO_ENGINE%" --after-setup'
+                child = windows_shell(' && '.join([*pre_commands, resume]), env)
+            else:
+                child = windows_spawn(executable_args, env)
+        except (OSError, ValueError):
+            if not pre_commands and executable_args == args and env == original_env:
+                raise
         else:
-            child = windows_spawn(executable_args, env)
-    except (OSError, ValueError):
-        if executable_args == args and env == original_env:
-            raise
-        child = windows_spawn(args, original_env)
-    # Never relaunch on a nonzero exit or an error waiting for a started game.
-    return child.wait()
+            # Never retry an error waiting for an already started game.
+            status = child.wait()
+            if not pre_commands or not handoff.buf[0]:
+                return status
+    return windows_spawn(args, original_env).wait()
 
 
 def write_logs(appid, args, executable_args, applied_env_vars, skipped_prefixes, pre_commands):
@@ -1014,12 +1049,7 @@ def main():
     if not args:
         return 1
     if WINDOWS and args == ['--after-setup']:
-        if '_DLO_NEXT' not in os.environ:
-            return 1
-        original, command = json.loads(os.environ.pop('_DLO_NEXT'))
-        os.environ.pop('_DLO_PYTHON', None)
-        os.environ.pop('_DLO_ENGINE', None)
-        return launch_windows(original, command, {}, [])
+        return _after_windows_setup()
 
     appid = None
     skipped_prefixes = []

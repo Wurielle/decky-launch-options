@@ -57,6 +57,43 @@ test("refresh preserves only edited profiles and option definitions", () => {
   })
 })
 
+test("a saved reorder survives native profile changes and fresh definitions", async () => {
+  const a = { id: "a" }
+  const b = { id: "b" }
+  const base = {
+    profiles: {},
+    launchOptions: [a, b],
+    environmentVariableMerges: [],
+  }
+  let settings = JSON.stringify(base)
+  const invoke = preview(async ({ command }) => {
+    if (command === "get_library")
+      return { activeUser: 42, usesRunner: true, games: [] }
+    expect(command).toBe("read_runner")
+    return { activeUser: 42, settings }
+  })
+  await invoke({ command: "get_library" })
+  await invoke({
+    command: "save_runner_catalog",
+    change: {
+      activeUser: 42,
+      expectedSettings: settings,
+      settings: JSON.stringify({ ...base, launchOptions: [b, a] }),
+    },
+  })
+  const read = async () =>
+    JSON.parse(
+      (await invoke({ command: "read_runner", activeUser: 42 })).settings,
+    )
+  const profiles = { 7: { originalLaunchOptions: "-new" } }
+  settings = JSON.stringify({ ...base, profiles })
+  expect(await read()).toEqual({ ...base, profiles, launchOptions: [b, a] })
+  const updated = { ...a, on: "-updated" }
+  const added = { id: "c" }
+  settings = JSON.stringify({ ...base, launchOptions: [updated, b, added] })
+  expect((await read()).launchOptions).toEqual([b, updated, added])
+})
+
 test("commands, settings and history never forward writes to the native reader", async () => {
   let user = 42
   let value = "before"

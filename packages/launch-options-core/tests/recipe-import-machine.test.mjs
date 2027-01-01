@@ -738,3 +738,21 @@ test("a failed save returns to the same preview for retry and reports the error"
   assert.equal(api().state, "closed")
   assert.equal(platform.data.launchOptions[0].id, id)
 })
+
+test("raw command fields cannot break the review or publish invalid settings", async (t) => {
+  const { api, settings, notifications } = await start(t)
+  for (const command of [123, false, null, {}, []]) {
+    for (const field of ["on", "off"]) {
+      api().open([{ ...option, [field]: command }])
+      await settle()
+      assert.equal(api().launchOptions[0][field], "")
+      api().submit()
+      await settle()
+      assert.equal(api().state, "reviewing")
+      assert.equal(notifications.at(-1)?.title, "Recipe import failed")
+      assert.deepEqual(settings.persisted().launchOptions, [])
+      api().cancel()
+      await settle()
+    }
+  }
+})

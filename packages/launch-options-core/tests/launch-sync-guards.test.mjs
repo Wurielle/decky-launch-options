@@ -1,7 +1,27 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate as flush } from "node:timers/promises"
+import { classifyCommand } from "launch-options-core/dlo-command"
 import { appId, profileKey, setup } from "./core-fixture.mjs"
+
+test("launcher substitutions in assignments cannot become an Original", () => {
+  const info = {
+    COMMAND: "~/.dlo/run %command%",
+    SHORT_SH_COMMAND_PATH: "~/.dlo/run",
+    FULL_SH_COMMAND_PATH: "/home/deck/.dlo/run",
+  }
+  for (const command of [
+    'OUT="$(~/.dlo/run %command%)" echo ready',
+    "OUT=$(~/.dlo/run %command%) echo ready",
+    `bash -c 'OUT="$(~/.dlo/run %command%)" printf ready'`,
+  ])
+    assert.equal(classifyCommand(command, info), "unknown", command)
+  for (const command of [
+    'OUT="$(echo ~/.dlo/run)" echo ready',
+    `OUT='$(~/.dlo/run %command%)' echo ready`,
+  ])
+    assert.equal(classifyCommand(command, info), "unmanaged", command)
+})
 
 for (const reset of [true, false]) {
   test(`fallback ${reset ? "Reset" : "Revert"} refuses stale commands, scope and identity`, async (t) => {

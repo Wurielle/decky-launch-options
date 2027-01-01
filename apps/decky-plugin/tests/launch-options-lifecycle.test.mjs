@@ -68,6 +68,8 @@ function mount({
       : { strLaunchOptions: current }
   const platformAdapter = {
     account,
+    awaitingLogin:
+      account === undefined && window.dloRestorationAccount !== undefined,
     observeInfo(notify) {
       let active = true
       infoReady.then((value) => {
@@ -342,6 +344,67 @@ function manualHandoff() {
   })
   current = ""
 }
+
+for (const account of [42, 43]) {
+  test(`late sign-in to account ${account} only resumes its own manual handoff`, async () => {
+    manualHandoff()
+    window.dloRestorationAccount = 42
+    const gate = Promise.withResolvers()
+    const plugin = mount({ settingsReady: gate.promise })
+    plugin.platformAdapter.account = account
+    plugin.platformAdapter.awaitingLogin = false
+    gate.resolve(settings)
+    await flush()
+    assert.equal(current, account === 42 ? info.COMMAND : "")
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
+}
+
+for (const account of [42, 43]) {
+  test(`a successful panel retry after unsigned startup only resumes account ${account}'s own handoff`, async () => {
+    manualHandoff()
+    window.dloRestorationAccount = 42
+    let signedIn = false
+    const service = createSettingsService({
+      loadSettings: async () => {
+        if (!signedIn)
+          throw new Error("Library changed. Reload before editing.")
+        return structuredClone(settings)
+      },
+    })
+    const plugin = mount({ service })
+    await flush()
+    assert.equal(service.persisted(), undefined)
+    assert.deepEqual(writes, [])
+    signedIn = true
+    plugin.platformAdapter.account = account
+    plugin.platformAdapter.awaitingLogin = false
+    await service.load()
+    await flush()
+    assert.equal(current, account === 42 ? info.COMMAND : "")
+    await service.load()
+    await flush()
+    assert.equal(writes.length, account === 42 ? 1 : 0)
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
+}
+
+test("dismount while still unsigned preserves the previous account's handoff", async () => {
+  manualHandoff()
+  window.dloRestorationAccount = 42
+  const plugin = mount({ settingsReady: Promise.reject(new Error("Unsigned")) })
+  await flush()
+  plugin.onDismount()
+  await restoredWithinTurn()
+  assert.deepEqual(writes, [])
+  const next = mount({ account: 42 })
+  await flush()
+  assert.equal(current, info.COMMAND)
+  next.onDismount()
+  await restoredWithinTurn()
+})
 
 test("a reload into another account ignores the previous manual restoration", async () => {
   manualHandoff()

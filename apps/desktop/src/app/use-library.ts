@@ -32,7 +32,11 @@ export function useLibrary() {
   )
   const [notice, setNotice] = useState<string>()
   const [libraryError, setLibraryError] = useState<string>()
-  const [currentSession, setSession] = useState<DesktopCore | Catalog>()
+  const [opened, setSession] = useState<{
+    id: number
+    core: DesktopCore | Catalog
+  }>()
+  const currentSession = opened?.core
   const session =
     currentSession && "appId" in currentSession ? currentSession : undefined
   const catalog = manager ? currentSession : undefined
@@ -153,7 +157,7 @@ export function useLibrary() {
         return
       }
       active.current = core
-      setSession(core)
+      setSession({ id, core })
     } catch (error) {
       if (id === request.current)
         setNotice("Could not reload launch options. " + String(error))
@@ -256,6 +260,7 @@ export function useLibrary() {
     library,
     manager,
     catalog,
+    sessionId: opened?.id,
     game,
     notice,
     libraryError,

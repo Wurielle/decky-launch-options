@@ -39,7 +39,8 @@ export function effectiveLaunchOptionCommand(
   item: LaunchOption,
   checked: boolean,
 ) {
-  return (checked ? item.on : item.valueId ? "" : item.off).trim()
+  const command = checked ? item.on : item.valueId ? "" : item.off
+  return typeof command === "string" ? command.trim() : ""
 }
 
 export function isLaunchOptionActive(item: LaunchOption, checked: boolean) {

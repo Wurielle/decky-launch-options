@@ -228,7 +228,7 @@ function RecipeReview({
           {api.error}
         </StateMessage>
       )}
-      <Feedback notice={notice} />
+      {api.state === "awaitingSave" && <Feedback notice={notice} />}
       {pending && (
         <Confirmation api={api} title={pending.title} action="Add all">
           {pending.description}

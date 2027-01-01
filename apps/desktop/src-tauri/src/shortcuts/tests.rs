@@ -74,9 +74,17 @@ fn serve_with<T>(
     respond: impl FnOnce(&Value) -> Value + Send + 'static,
     operation: impl FnOnce() -> T,
 ) -> (T, Value) {
+    let (result, mut requests) = serve_sequence([respond], operation);
+    (result, requests.pop().unwrap())
+}
+
+pub fn serve_sequence<T, const N: usize>(
+    responses: [impl FnOnce(&Value) -> Value + Send + 'static; N],
+    operation: impl FnOnce() -> T,
+) -> (T, Vec<Value>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     SERVER.set(Some(listener.local_addr().unwrap()));
-    let server = std::thread::spawn(move || {
+    fn request(listener: &TcpListener, respond: impl FnOnce(&Value) -> Value) -> Value {
         listener.set_nonblocking(true).unwrap();
         let accept = || {
             let start = Instant::now();
@@ -137,6 +145,12 @@ fn serve_with<T>(
             json!({"value":respond(&params["arguments"][0]["value"])})
         });
         second["params"]["arguments"][0]["value"].clone()
+    }
+    let server = std::thread::spawn(move || {
+        responses
+            .into_iter()
+            .map(|respond| request(&listener, respond))
+            .collect()
     });
     let result = operation();
     SERVER.set(None);

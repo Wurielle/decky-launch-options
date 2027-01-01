@@ -20,7 +20,8 @@ import {
 import { StrictMode } from "react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import App from "./app"
-import { optionCounts } from "./desktop-core"
+import { openCatalog, optionCounts } from "./desktop-core"
+import { useReview } from "./store/review"
 import type { LibrarySnapshot } from "./steam"
 
 const game = {
@@ -786,6 +787,58 @@ test("desktop switches retry a failed read and recover a rejected save in place"
   expect(screen.queryByRole("alert")).toBeNull()
 })
 
+test("Windows startup approval disabled during save shows one alert and reloads the disabled switch", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  const loginError =
+    "To start at login, turn on Launch Options in Windows Startup Apps."
+  api.get_desktop_preferences
+    .mockResolvedValueOnce({ ...installed, generation: 1 })
+    .mockResolvedValue({
+      ...installed,
+      generation: 2,
+      startAtLogin: false,
+      loginAvailable: false,
+      loginError,
+    })
+  api.set_desktop_preference.mockRejectedValueOnce(loginError)
+  fireEvent.click(button("Settings"))
+  const login = await screen.findByLabelText<HTMLInputElement>("Start at login")
+  fireEvent.click(login)
+  await waitFor(() => expect(login.disabled).toBe(true))
+  expect(login.checked).toBe(false)
+  expect(screen.getByText(loginError).getAttribute("role")).toBe("alert")
+})
+
+test("native close drains Original edits made while a desktop preference is saving", async () => {
+  const api = start(library, true)
+  await openEditor()
+  fireEvent.click(button("Settings"))
+  let finish!: () => void
+  api.set_desktop_preference.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ ...installed, closeToTray: false })
+      }),
+  )
+  fireEvent.click(await screen.findByLabelText("Close to tray"))
+  await waitFor(() => expect(api.set_desktop_preference).toHaveBeenCalledOnce())
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await requestClose()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  change("-late")
+  await waitForOptions("-late")
+  await act(async () => finish())
+  await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledOnce())
+  expect(api.save_launch_options).toHaveBeenCalledWith(
+    expect.objectContaining({ launchOptions: "-late" }),
+  )
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.finish_window_close.mock.invocationCallOrder[0],
+  )
+})
+
 test("native close waits for desktop preferences even after dismissing Settings and cancels Quit on failure", async () => {
   const api = start(library, true)
   await screen.findByText("Skylight")
@@ -834,6 +887,39 @@ test("a launcher warning leaves the library and Settings accessible until recove
   fireEvent.click(button("Refresh library"))
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
   expect(api.save_runner_settings).not.toHaveBeenCalled()
+})
+
+test("older update replies and events cannot revert a newer automatic update preference", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  const initial = { ...installed, generation: 1, updates: { automatic: true } }
+  const older = { ...initial, generation: 2 }
+  api.get_desktop_preferences.mockResolvedValue(initial)
+  api.set_desktop_preference.mockResolvedValue({
+    ...installed,
+    generation: 3,
+    updates: { automatic: false },
+  })
+  let finish!: () => void
+  api.check_for_update.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(older)
+      }),
+  )
+  fireEvent.click(button("Settings"))
+  const toggle = await screen.findByLabelText<HTMLInputElement>(
+    "Check for updates automatically",
+  )
+  fireEvent.click(button("Check for updates"))
+  await screen.findByText(/Checking for updates/)
+  fireEvent.click(toggle)
+  await waitFor(() => expect(toggle.checked).toBe(false))
+  await act(async () => emit("desktop-preferences-changed", older))
+  expect(toggle.checked).toBe(false)
+  await act(async () => finish())
+  expect(toggle.checked).toBe(false)
+  expect(screen.queryByText("Launch Options is up to date.")).toBeNull()
 })
 
 test("signed desktop update checks support opt-out, manual retry and version-bound installation", async () => {
@@ -1219,13 +1305,14 @@ test("launch manager preserves a New draft and edits and removes individual drop
   await waitFor(() => expect(saved()[0].name).toBe("Changed"))
   expect(saved()[1].name).toBe("Zoom")
   fireEvent.click(button("Remove launch option"))
+  await screen.findByText('Do you want to remove the "Large" dropdown value?')
   fireEvent.click(await screen.findByText("Cancel"))
   expect(saved()).toHaveLength(3)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(screen.queryByText("Launch option removed")).toBeNull()
   fireEvent.click(button("Remove launch option"))
   fireEvent.click(await screen.findByText("Confirm"))
-  await expectSuccessToast("Launch option removed", "Changed has been removed.")
+  await expectSuccessToast("Launch option removed", "Large has been removed.")
   await waitFor(() =>
     expect(saved().map((row: { id: string }) => row.id)).toEqual([
       "two",
@@ -1376,6 +1463,28 @@ test("launch manager confirms global enablement and updates all cards without wr
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 15000)
+
+test("manager navigation follows a reloaded local catalog after a stale save", async () => {
+  start({ ...library, games: [] })
+  await screen.findByRole("heading", { name: "All apps" })
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      environmentVariableMerges: [
+        { id: "external", name: "EXTERNAL", delimiter: ":" },
+      ],
+    }),
+  )
+  fillCatalog("Environment variable name", "TEST")
+  fireEvent.click(button("Add environment variable merge"))
+  fireEvent.click(await screen.findByText("Reload"))
+  await screen.findByRole("button", { name: "EXTERNAL" })
+  fillCatalog("Environment variable name", "NEXT")
+  fireEvent.click(button("Add environment variable merge"))
+  await screen.findByRole("button", { name: "NEXT" })
+})
 
 test("a failed manager save keeps the draft for retry without changing Steam", async () => {
   const api = start({ ...library, usesRunner: true, games: [] })
@@ -2407,6 +2516,87 @@ test("native close waits for the last edit to reach Steam", async () => {
   await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledTimes(1))
 })
 
+test.each(["save", "reject"])(
+  "native close waits for settings queued behind a Steam write (%s)",
+  async (outcome) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({ autoManageByScope: { "steam-non-steam": true } }),
+    )
+    const api = start({ ...library, usesRunner: true, games: [shortcut] }, true)
+    let settings: string | null = null
+    api.read_runner.mockImplementation(async () => ({
+      home: "C:\\Test",
+      activeUser: library.activeUser,
+      windowsCommand: '"C:\\Test\\.dlo\\run.cmd" %command%',
+      settings,
+      ready: true,
+    }))
+    api.save_runner_settings.mockImplementation(async ({ change }) => {
+      settings = change.settings
+    })
+    let releaseSteam!: () => void
+    api.save_launch_options.mockImplementation(
+      async ({ appId, launchOptions }) => {
+        await new Promise<void>((resolve) => {
+          releaseSteam = resolve
+        })
+        return { appId, savedValue: launchOptions }
+      },
+    )
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Orbit",
+      }),
+    )
+    await waitForOptions("-current")
+    change("-first")
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    await requestClose()
+
+    let releaseSettings!: () => void
+    api.save_runner_settings.mockImplementationOnce(async ({ change }) => {
+      await new Promise<void>((resolve) => {
+        releaseSettings = resolve
+      })
+      if (outcome === "reject") throw new Error("Write refused")
+      settings = change.settings
+    })
+    change("-second")
+    await waitForOptions("-second")
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    await act(async () => releaseSteam())
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => releaseSettings())
+    if (outcome === "reject") {
+      expect(api.cancel_window_close).toHaveBeenCalledOnce()
+      expect(api.finish_window_close).not.toHaveBeenCalled()
+      expect(api.save_launch_options).toHaveBeenCalledOnce()
+      expect(editor().value).toBe("-second")
+      fireEvent.click(button("Retry"))
+      await requestClose()
+    }
+    await waitFor(() =>
+      expect(api.save_launch_options).toHaveBeenCalledTimes(2),
+    )
+    expect(api.save_launch_options).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedValue: "-first",
+        launchOptions: "-second",
+        expectedSettings: settings,
+      }),
+    )
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => releaseSteam())
+    expect(api.finish_window_close).toHaveBeenCalledOnce()
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(
+      outcome === "reject" ? 3 : 2,
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(2)
+  },
+)
+
 test("allows retry after a failed Steam read", async () => {
   const api = start()
   api.get_live_launch_options.mockRejectedValueOnce("Unavailable")
@@ -3189,6 +3379,18 @@ async function openDropdownEditor(fallbackValue = false) {
   return { picker, parent, values, actions }
 }
 
+test("removing a single dropdown value from its own editor names only that value", async () => {
+  const { actions, values } = await openDropdownEditor(true)
+  await actions("OpenGL", "Edit")
+  const child = within(
+    await screen.findByRole("dialog", { name: "Edit dropdown value" }),
+  )
+  fireEvent.click(child.getByRole("button", { name: "Remove launch option" }))
+  await screen.findByText('Do you want to remove the "OpenGL" dropdown value?')
+  fireEvent.click(button("Confirm"))
+  await waitFor(() => expect(values()).toEqual(["Vulkan", "Automatic"]))
+})
+
 test("edits a non-selected dropdown value independently and returns to the common fields", async () => {
   const { picker, parent, values, actions } = await openDropdownEditor(true)
   expect(values()).toEqual(["OpenGL", "Vulkan", "Automatic"])
@@ -3774,6 +3976,64 @@ const sampleRecipe = {
     { id: "extra", name: "TEST_CONFIG", delimiter: ":" },
   ],
 }
+
+test("a late missing-recipe failure clears the pending notice and allows retry", async () => {
+  const notify = vi.fn()
+  const catalog = await openCatalog(1234, true, {
+    synced: vi.fn(),
+    updateRunner: vi.fn(),
+    notify,
+  })
+  const save = vi.fn().mockRejectedValue(new Error("Timed out"))
+  let finish!: () => void
+  vi.spyOn(catalog.settings, "lateCommit").mockReturnValue(
+    new Promise((resolve) => {
+      finish = () => resolve(undefined)
+    }),
+  )
+  function Review() {
+    const review = useReview(catalog.settings, notify)
+    return (
+      <>
+        <button
+          onClick={() =>
+            void review.open(
+              {
+                name: "Test",
+                launchOptions: [launchOptionFactory({ name: "Test" })],
+              },
+              { save, signal: new AbortController().signal },
+            )
+          }
+        >
+          Review
+        </button>
+        {review.dialog}
+      </>
+    )
+  }
+  try {
+    render(
+      <ChakraProvider value={desktopSystem}>
+        <Review />
+      </ChakraProvider>,
+    )
+    fireEvent.click(button("Review"))
+    const submit = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Add to Launch Options",
+    })
+    fireEvent.click(submit)
+    await screen.findByText(/Recipe save still pending/)
+    expect(submit.disabled).toBe(true)
+    await act(async () => finish())
+    await screen.findByText(/The recipe was not saved/)
+    expect(screen.queryByText(/Recipe save still pending/)).toBeNull()
+    expect(submit.disabled).toBe(false)
+    expect(notify).not.toHaveBeenCalled()
+  } finally {
+    catalog.dispose()
+  }
+})
 
 test("recipe store can search and refetch public recipes after the initial library read fails", async () => {
   const api = start({ ...library, usesRunner: true })

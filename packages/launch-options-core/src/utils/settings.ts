@@ -143,8 +143,8 @@ export function normalizeSettings(
     launchOptions: launchOptions.map((item) => ({
       ...item,
       name: item.name ?? "",
-      on: item.on ?? "",
-      off: item.off ?? "",
+      on: typeof item.on === "string" ? item.on : "",
+      off: typeof item.off === "string" ? item.off : "",
       enableGlobally: !!item.enableGlobally,
       group: typeof item.group === "string" ? item.group : "",
       valueId: item.valueId || "",

@@ -6,6 +6,7 @@ import { connectConfirmation, matchesConfirmation } from "./confirmation.ts"
 import { notificationName } from "./notification.ts"
 import {
   createLaunchOptionActions,
+  importCommandError,
   resolveImportDefaults,
 } from "../settings/launch-option-actions.ts"
 import {
@@ -46,6 +47,8 @@ function preview(input: RecipeInput) {
   const recipe = Array.isArray(input) ? { launchOptions: input } : input
   return {
     success: importSuccess(input),
+    // Keep malformed payloads out of both the rendered preview and the save.
+    commandError: importCommandError(recipe.launchOptions ?? []),
     launchOptions: sortBy(
       (recipe.launchOptions ?? []).map(launchOptionFactory),
       ["name"],
@@ -261,8 +264,16 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
         if (event.type !== "SUBMIT" && event.type !== "CONFIRM") return
         const { reviewed, confirmationId } = event
         const settings = prop("settings")
-        const { launchOptions, environmentVariableMerges } =
+        const { launchOptions, environmentVariableMerges, commandError } =
           context.get("preview")
+        if (commandError) {
+          send({
+            type: "FAILED",
+            confirmationId,
+            error: new Error(commandError),
+          })
+          return
+        }
         const active = () =>
           settings.isActive?.() !== false && prop("isActive")?.() !== false
         const complete = (warning?: string) => {

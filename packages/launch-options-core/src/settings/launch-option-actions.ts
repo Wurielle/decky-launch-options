@@ -133,6 +133,18 @@ export function createValueIdEdit(source: Settings, ids: string[]) {
   }
 }
 
+export function importCommandError(items: Partial<LaunchOption>[]) {
+  if (
+    items.some(
+      ({ on, off }) =>
+        (on !== undefined && typeof on !== "string") ||
+        (off !== undefined && typeof off !== "string"),
+    )
+  )
+    return "Launch option commands must be strings or omitted."
+  return undefined
+}
+
 function validateRecipeIds(items: { id?: string }[], label: string) {
   const seen = new Set<string>()
   for (const { id } of items) {
@@ -427,6 +439,8 @@ export function createLaunchOptionActions(setSettings: SetSettings) {
           )
         )
           throw new Error("Launch option group must be a string or omitted.")
+        const commandError = importCommandError(launchOptions)
+        if (commandError) throw new Error(commandError)
         validateRecipeIds(launchOptions, "Launch option")
         validateRecipeIds(
           environmentVariableMerges,

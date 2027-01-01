@@ -13,25 +13,26 @@ export function createPluginServices() {
   const { platformAdapter, storeAdapter } = createDeckyAdapters(onSignIn)
   const { lifecycle } = storeAdapter
   const key = "steam." + (platformAdapter.account ?? "legacy")
-  const fence = platformAdapter.awaitingLogin ? {} : (fences[key] ??= {})
+  const awaitingLogin = platformAdapter.awaitingLogin
   const core = createLaunchOptionsCore({
     platform: platformAdapter,
     store: storeAdapter,
     isActive: () => lifecycle.active && lifecycle.isCurrent(),
-    fence,
+    fence: awaitingLogin ? undefined : (fences[key] ??= {}),
+    bindFence: awaitingLogin
+      ? async () => {
+          const account = await platformAdapter.signIn()
+          if (!account || !lifecycle.active)
+            throw new Error("Library changed. Reload before editing.")
+          return (fences["steam." + account] ??= {})
+        }
+      : undefined,
     onSubscriberError: (error) =>
       console.error("DLO settings listener failed", error),
   })
 
-  function onSignIn(account: number) {
+  function onSignIn() {
     if (!lifecycle.active) throw new Error("Decky Launch Options is unloading")
-    const id = "steam." + account
-    const previous = fences[id]
-    if (previous?.pending || previous?.recovery)
-      throw new Error(
-        "Previous settings write is still pending. Settings are read-only.",
-      )
-    fences[id] = fence
     core.preferences.reload()
   }
   return {

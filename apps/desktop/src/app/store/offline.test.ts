@@ -230,6 +230,36 @@ test("offline restart restores both scopes, never catalogs or transient errors, 
   }
 })
 
+test("JSON decoding failures keep cached listings and files while invalid definitions are skipped", async () => {
+  const client = new QueryClient()
+  const malformed = {
+    ...response(null),
+    json: async () => {
+      throw new SyntaxError("Invalid Store JSON.")
+    },
+  }
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(malformed)
+    .mockResolvedValueOnce(
+      response([...list, { type: "file", name: "new.json" }]),
+    )
+    .mockResolvedValueOnce(malformed)
+    .mockResolvedValueOnce(response({ ...definition, id: "new" }))
+    .mockResolvedValueOnce(response(list))
+    .mockResolvedValueOnce(response({ invalid: true }))
+  const option = { ...presetQueryOptions(source, "42", fetcher), staleTime: 0 }
+  const cached = { presets: [definition], errors: [] }
+  client.setQueryData(option.queryKey, cached)
+  await expect(client.fetchQuery(option)).rejects.toThrow("Invalid Store JSON.")
+  expect(client.getQueryData(option.queryKey)).toEqual(cached)
+  const partial = await client.fetchQuery(option)
+  expect(partial.presets.map((preset) => preset.id)).toEqual(["quality", "new"])
+  expect(partial.errors).toEqual(["Invalid Store JSON."])
+  expect(await client.fetchQuery(option)).toEqual({ presets: [], errors: [] })
+  client.clear()
+})
+
 test("partial discovery keeps known files, updates peers and reports errors only for populated stores", async () => {
   const client = new QueryClient()
   const fetcher = async (url: string) => {

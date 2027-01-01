@@ -247,6 +247,9 @@ Desktop browser previews keep store data in the current tab across reloads.
   edits before either close or quit and keep the window accessible on
   failure. Development runs disable login registration. Browser preview
   simulates these preferences in the current tab without OS changes.
+  If Windows disables the registered startup entry, keep **Start at login**
+  off and unavailable. Show `To start at login, turn on Launch Options in Windows Startup Apps.`
+  Use the same message if Windows disables it while saving.
 - **Desktop updates.** Only eligible signed AppImage and NSIS installations
   show **Check for updates automatically** after **Start at login**. It
   defaults on. **Check for updates** also works after opt-out. Only

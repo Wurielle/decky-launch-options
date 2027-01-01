@@ -170,6 +170,10 @@ struct Entry {
 #[cfg(windows)]
 impl Entry {
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const APPROVAL: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const DISABLED: &str = "To start at login, turn on Launch Options in Windows Startup Apps.";
+
     fn new(app: &tauri::App, exe: &str) -> Result<Self> {
         let command = format!("\"{exe}\" --autostart");
         if command.encode_utf16().count() >= 260 {
@@ -183,14 +187,39 @@ impl Entry {
 
     fn active(&self) -> Result<bool> {
         use winreg::{RegKey, enums::*};
-        match RegKey::predef(HKEY_CURRENT_USER)
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let run = user
             .open_subkey_with_flags(Self::KEY, KEY_QUERY_VALUE)
-            .and_then(|key| key.get_value::<String, _>(&self.name))
-        {
-            Ok(value) if value == self.command => Ok(true),
-            Ok(_) => Err(CONFLICT),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(CHECK),
+            .and_then(|key| key.get_value::<String, _>(&self.name));
+        self.effective(run, || {
+            user.open_subkey_with_flags(Self::APPROVAL, KEY_QUERY_VALUE)
+                .and_then(|key| key.get_raw_value(&self.name))
+        })
+    }
+
+    // Startup Apps can disable a registered command without removing it.
+    // Never edit Windows' approval record or rewrite a disabled Run entry.
+    fn effective(
+        &self,
+        run: std::io::Result<String>,
+        approval: impl FnOnce() -> std::io::Result<winreg::RegValue<'static>>,
+    ) -> Result<bool> {
+        match run {
+            Ok(value) if value == self.command => (),
+            Ok(_) => return Err(CONFLICT),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(CHECK),
+        }
+        match approval() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Ok(value) if value.vtype == winreg::enums::REG_BINARY && value.bytes.len() == 12 => {
+                match value.bytes[..4] {
+                    [2 | 6, 0, 0, 0] => Ok(true),
+                    [3 | 7, 0, 0, 0] => Err(Self::DISABLED),
+                    _ => Err(CHECK),
+                }
+            }
+            _ => Err(CHECK),
         }
     }
 
@@ -209,6 +238,52 @@ impl Entry {
         }
         .map_err(|_| UPDATE)
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_startup_opt_out_overrides_a_registered_command() {
+    use std::io::ErrorKind;
+    use winreg::{RegValue, enums::*};
+    let entry = Entry {
+        name: "test".into(),
+        command: "app.exe --autostart".into(),
+    };
+    let registered = |approval| entry.effective(Ok(entry.command.clone()), || approval);
+    let status = |flag| {
+        let mut bytes = vec![0; 12];
+        bytes[0] = flag;
+        bytes[4] = 123; // timestamp bytes do not affect approval
+        registered(Ok(RegValue {
+            vtype: REG_BINARY,
+            bytes: bytes.into(),
+        }))
+    };
+    assert_eq!(
+        entry.effective(Err(ErrorKind::NotFound.into()), || unreachable!()),
+        Ok(false)
+    );
+    assert_eq!(
+        entry.effective(Ok("other".into()), || unreachable!()),
+        Err(CONFLICT)
+    );
+    assert_eq!(registered(Err(ErrorKind::NotFound.into())), Ok(true));
+    assert_eq!(status(2), Ok(true));
+    assert_eq!(status(6), Ok(true));
+    assert_eq!(status(3), Err(Entry::DISABLED));
+    assert_eq!(status(7), Err(Entry::DISABLED));
+    assert_eq!(status(255), Err(CHECK));
+    assert_eq!(
+        registered(Err(ErrorKind::PermissionDenied.into())),
+        Err(CHECK)
+    );
+    assert_eq!(
+        registered(Ok(RegValue {
+            vtype: REG_BINARY,
+            bytes: vec![2].into(),
+        })),
+        Err(CHECK)
+    );
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

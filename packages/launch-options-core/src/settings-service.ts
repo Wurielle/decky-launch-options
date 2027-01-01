@@ -60,7 +60,7 @@ type IssuedWrite = {
 type BackupState = {
   deleting: Map<string, Set<{ id?: string }>>
   clearing: Map<string, Set<Promise<void>>>
-  adding?: Map<string, Set<Promise<void>>>
+  adding: Map<string, Set<Promise<void>>>
   owner?: {
     verifyDeletion(profileKey: string, backupId?: string): Promise<void>
     refreshAddition(profileKey: string): Promise<void>
@@ -123,6 +123,8 @@ class CommittedSaveError extends Error {
 
 export interface SettingsServiceOptions {
   fence?: SettingsWriteFence
+  // A host starting before login must wait for its account before choosing a fence.
+  bindFence?: () => Promise<SettingsWriteFence>
   onSubscriberError?: (error: unknown) => void
 }
 
@@ -131,7 +133,7 @@ export function createSettingsService(
   queryClient = new QueryClient(),
   options: SettingsServiceOptions = {},
 ) {
-  const fence: SettingsWriteFence = options.fence ?? fences.get(platform) ?? {}
+  let fence: SettingsWriteFence = options.fence ?? fences.get(platform) ?? {}
   fences.set(platform, fence)
   const lateCommits = new WeakMap<Error, Promise<Settings | undefined>>()
   const lateWarnings = new WeakMap<Error, string>()
@@ -167,7 +169,7 @@ export function createSettingsService(
 
   function assertWritable() {
     assertActive()
-    if (isWritePending()) throw pendingWriteError()
+    if (bindFence || isWritePending()) throw pendingWriteError()
   }
 
   function snapshot(raw: StoredSettings | null): Snapshot {
@@ -226,7 +228,24 @@ export function createSettingsService(
     )
   }
 
+  let bindFence = options.bindFence
   async function readCurrent(observe = false) {
+    // Bind before issuing the first read so it also observes any displaced
+    // restore. Never swap fences on an already loaded account.
+    if (bindFence) {
+      const bound = await bounded(bindFence(), "Binding settings account")
+      assertActive()
+      if (bindFence) {
+        bindFence = undefined
+        fence = bound
+        fences.set(platform, fence)
+        observations = fence.recovery?.changes
+        backups.owner = undefined
+        backups = backupState(fence)
+        backups.owner = owner
+        if (fence.pending || fence.recovery) startRecovery()
+      }
+    }
     // Invalidating a pending first fetch reuses that fetch in TanStack.
     // Retry if the watcher saw a change since this request started.
     // Repeated changes must not hold the public API queue indefinitely.
@@ -720,15 +739,19 @@ export function createSettingsService(
   // An older list response can land after a newer delete has hidden its
   // rows, even across reloads. Share exclusions and bounded waits, but
   // always use the current owner's adapter and query client for refreshes.
-  const backups: BackupState = (fence.backups ??= {
-    deleting: new Map(),
-    clearing: new Map(),
-  })
-  const { deleting, clearing } = backups
-  // A prior bundle may have created the shared maps before adding was tracked.
-  const adding = (backups.adding ??= new Map<string, Set<Promise<void>>>())
+  function backupState(fence: SettingsWriteFence): BackupState {
+    const state = (fence.backups ??= {
+      deleting: new Map(),
+      clearing: new Map(),
+      adding: new Map(),
+    })
+    // Older bundles did not track additions.
+    state.adding ??= new Map()
+    return state
+  }
+  let backups = backupState(fence)
   function isBackupDeleting(profileKey: string, id: string) {
-    const requests = deleting.get(profileKey)
+    const requests = backups.deleting.get(profileKey)
     if (requests)
       for (const request of requests)
         if (request.id === undefined || request.id === id) return true
@@ -818,13 +841,14 @@ export function createSettingsService(
   function markDeleting(profileKey: string, backupId?: string) {
     // The host can remove a file long before it replies. Disable the
     // corresponding actions as soon as the user confirms the request.
-    const requests = deleting.get(profileKey) ?? new Set<{ id?: string }>()
+    const requests =
+      backups.deleting.get(profileKey) ?? new Set<{ id?: string }>()
     const deletion = { id: backupId }
     requests.add(deletion)
-    deleting.set(profileKey, requests)
+    backups.deleting.set(profileKey, requests)
     return () => {
       if (requests.delete(deletion) && !requests.size)
-        deleting.delete(profileKey)
+        backups.deleting.delete(profileKey)
     }
   }
 
@@ -834,7 +858,7 @@ export function createSettingsService(
     let request: Promise<void> | undefined
     try {
       // Include in-flight saves, even those issued by a retired bundle.
-      const earlier = adding.get(profileKey)
+      const earlier = backups.adding.get(profileKey)
       if (backupId === undefined && earlier) {
         await bounded(
           Promise.allSettled(earlier),
@@ -900,23 +924,24 @@ export function createSettingsService(
     isBackupDeleting,
     async saveBackup(profileKey: string, command: string) {
       assertWritable()
-      const previous = clearing.get(profileKey)
+      const previous = backups.clearing.get(profileKey)
       if (previous) {
         await Promise.allSettled(previous)
         assertWritable()
-        if (clearing.has(profileKey))
+        if (backups.clearing.has(profileKey))
           throw new Error("Another backup deletion is still pending")
       }
       const request = platform.saveBackup(profileKey, command)
-      const additions = adding.get(profileKey) ?? new Set<Promise<void>>()
+      const additions =
+        backups.adding.get(profileKey) ?? new Set<Promise<void>>()
       additions.add(request)
-      adding.set(profileKey, additions)
+      backups.adding.set(profileKey, additions)
       // Track the actual insertion, independent of list refreshes and the
       // caller's bounded wait. A timeout does not cancel the host operation.
       const saved = request
         .finally(() => {
           additions.delete(request)
-          if (!additions.size) adding.delete(profileKey)
+          if (!additions.size) backups.adding.delete(profileKey)
         })
         .then(() => backups.owner?.refreshAddition(profileKey))
       await bounded(saved, "Saving backup")
@@ -928,14 +953,15 @@ export function createSettingsService(
     async deleteAllBackups(profileKey: string) {
       assertWritable()
       const removal = removeBackups(profileKey)
-      const removals = clearing.get(profileKey) ?? new Set<Promise<void>>()
+      const removals =
+        backups.clearing.get(profileKey) ?? new Set<Promise<void>>()
       removals.add(removal)
-      clearing.set(profileKey, removals)
+      backups.clearing.set(profileKey, removals)
       try {
         await removal
       } finally {
         removals.delete(removal)
-        if (!removals.size) clearing.delete(profileKey)
+        if (!removals.size) backups.clearing.delete(profileKey)
       }
     },
     dispose() {

@@ -40,8 +40,8 @@ export const launchOptionFactory = (
   // Note: do not spread as launchOptions can be provided by third-party plugins
   id: recipeItemId(launchOption.id),
   name: launchOption.name || "",
-  on: launchOption.on || "",
-  off: launchOption.off || "",
+  on: typeof launchOption.on === "string" ? launchOption.on : "",
+  off: typeof launchOption.off === "string" ? launchOption.off : "",
   enableGlobally: launchOption.enableGlobally || false,
   // Keep malformed third-party groups visible to batch validation, even falsy ones.
   group: launchOption.group === undefined ? "" : launchOption.group,

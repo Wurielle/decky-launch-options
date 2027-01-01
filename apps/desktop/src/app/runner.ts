@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { replaceEqualDeep } from "@tanstack/query-core"
 import type { OriginalLaunchOptionsBackup } from "launch-options-core/adapters"
 import {
   appLaunchOptionsIsDloCommand,
@@ -189,6 +190,42 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   }
 
   let state = snapshot
+  let confirmed = settings
+  let unverified: { next: Settings; serialized: string } | undefined
+  async function persist(
+    command: "save_runner_settings" | "save_runner_catalog",
+    next: Settings,
+    change: { settings: string; [key: string]: unknown },
+  ) {
+    try {
+      await invoke(command, { change })
+      confirmed = next
+      unverified = undefined
+    } catch (error) {
+      // Publication of the journal can precede a durability error. Let
+      // the settings service's verification read decide whether it landed.
+      unverified = { next, serialized: change.settings }
+      throw error
+    }
+  }
+  async function recover() {
+    const attempt = unverified
+    if (!attempt) return
+    const live = await readRunner(account)
+    if (live.home !== snapshot.home || live.windowsCommand !== windowsCommand)
+      throw new Error("Library changed. Reload before editing.")
+    if (attempt !== unverified) return
+    // Native serialization can reorder object keys. Only adopt an exact
+    // match, including metadata, never a competing writer's newer snapshot.
+    const submitted = JSON.parse(attempt.serialized)
+    const actual = parse(live.settings, file)
+    unverified = undefined
+    if (replaceEqualDeep(submitted, actual) !== submitted) return
+    state = live
+    confirmed = attempt.next
+    if (pending) localStorage.setItem(migrated, "true")
+    return attempt.next
+  }
   function recordSave(serialized: string, managed = false) {
     state = { ...state, settings: serialized, ready: managed || state.ready }
     if (managed) delete state.warning
@@ -206,12 +243,10 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   async function saveCatalog(next: Settings) {
     checkMigration()
     const serialized = JSON.stringify({ ...raw, ...next })
-    await invoke("save_runner_catalog", {
-      change: {
-        activeUser: account,
-        expectedSettings: state.settings,
-        settings: serialized,
-      },
+    await persist("save_runner_catalog", next, {
+      activeUser: account,
+      expectedSettings: state.settings,
+      settings: serialized,
     })
     return recordSave(serialized)
   }
@@ -240,30 +275,35 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
       throw new Error("Original launch options cannot invoke the DLO runner.")
     if (windowsCommand && status(steamCommand(next, id, true)) !== "unmanaged")
       throw new Error("Launch options cannot invoke the DLO runner.")
-    const saved = settings.profiles[id]?.originalLaunchOptions
-    const originals = [...new Set([saved, expectedValue, original])].filter(
+    // Both native hosts must finish these backups before publishing next.
+    // Keep the first-save migration set, then protect only a displaced Original.
+    const saved = confirmed.profiles[id]?.originalLaunchOptions
+    const candidates =
+      state === snapshot
+        ? [saved, expectedValue, original]
+        : saved !== original
+          ? [saved]
+          : []
+    const originals = [...new Set(candidates)].filter(
       (value): value is string =>
         !!value?.trim() && status(value) === "unmanaged",
     )
     const serialized = JSON.stringify({ ...raw, ...next })
-    await invoke("save_runner_settings", {
-      change: {
-        activeUser: account,
-        appId,
-        expectedValue,
-        expectedSettings: state.settings,
-        settings: serialized,
-        managed,
-        // Check the effective command, not the whole recipe catalog. A shell
-        // expansion or wrapper may still need the recipe launcher.
-        needsRecipeRunner:
-          managed &&
-          !windowsCommand &&
-          classifyCommand(steamCommand(next, id), recipeLauncher) !==
-            "unmanaged",
-        ...(shortcutId && { shortcutId }),
-        originals: state === snapshot ? originals : [],
-      },
+    await persist("save_runner_settings", next, {
+      activeUser: account,
+      appId,
+      expectedValue,
+      expectedSettings: state.settings,
+      settings: serialized,
+      managed,
+      // Check the effective command, not the whole recipe catalog. A shell
+      // expansion or wrapper may still need the recipe launcher.
+      needsRecipeRunner:
+        managed &&
+        !windowsCommand &&
+        classifyCommand(steamCommand(next, id), recipeLauncher) !== "unmanaged",
+      ...(shortcutId && { shortcutId }),
+      originals,
     })
     return recordSave(serialized, managed)
   }
@@ -275,6 +315,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
     wasDirect,
     save,
     saveCatalog,
+    recover,
     snapshot: () => state,
     exact: (value: string) =>
       windowsCommand

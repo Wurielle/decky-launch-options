@@ -13,9 +13,70 @@ type HSteamUser = i32;
 // EConfigStore values from Steam's internal client headers
 const E_CONFIG_STORE_USER_LOCAL: i32 = 3;
 
+// Use the same SteamClient020 interface as the Linux helper for the full
+// lifetime of the handles. Only the config store needs the private engine.
+#[repr(C)]
+struct ClientMethods {
+    create_pipe: unsafe extern "C" fn(*mut c_void) -> HSteamPipe,
+    release_pipe: unsafe extern "C" fn(*mut c_void, HSteamPipe) -> bool,
+    connect_user: unsafe extern "C" fn(*mut c_void, HSteamPipe) -> HSteamUser,
+    _create_local_user: *const c_void,
+    release_user: unsafe extern "C" fn(*mut c_void, HSteamPipe, HSteamUser),
+}
+
+struct Connection {
+    client: *mut c_void,
+    methods: *const ClientMethods,
+    pipe: HSteamPipe,
+    user: HSteamUser,
+}
+
+impl Connection {
+    // The SteamClient020 object and its vtable must outlive the connection.
+    unsafe fn open(client: *mut c_void) -> Result<Self, String> {
+        let unavailable = "The store client engine is unavailable.";
+        let methods = unsafe {
+            *client
+                .cast::<*const ClientMethods>()
+                .as_ref()
+                .ok_or(unavailable)?
+        };
+        let api = unsafe { methods.as_ref() }.ok_or(unavailable)?;
+        let pipe = unsafe { (api.create_pipe)(client) };
+        if pipe == 0 {
+            return Err("The client returned 0 when opening the IPC pipe.".into());
+        }
+        let mut connection = Self {
+            client,
+            methods,
+            pipe,
+            user: 0,
+        };
+        connection.user = unsafe { (api.connect_user)(client, pipe) };
+        if connection.user == 0 {
+            return Err(
+                "IClientEngine::ConnectToGlobalUser returned 0. Check that you are signed in."
+                    .into(),
+            );
+        }
+        Ok(connection)
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // STEAM_MODULE stays loaded and IPC_SINGLETON serializes replacement.
+        unsafe {
+            let api = &*self.methods;
+            if self.user != 0 {
+                (api.release_user)(self.client, self.pipe, self.user);
+            }
+            (api.release_pipe)(self.client, self.pipe);
+        }
+    }
+}
+
 // Verified against Steam x64 steamclient64.dll (CLIENTENGINE_INTERFACE_VERSION005)
-const SLOT_CREATE_STEAM_PIPE: usize = 0;
-const SLOT_CONNECT_TO_GLOBAL_USER: usize = 3;
 const SLOT_GET_ICLIENT_CONFIG_STORE: usize = 44;
 
 // Verified against IClientConfigStoreMap (22 methods, no virtual destructor at slot 0)
@@ -57,13 +118,14 @@ unsafe fn read_msvc_rtti_name(obj: *const c_void) -> Option<String> {
     }
 }
 
-/// Holds a process-lifetime connection to Steam's `steamclient64.dll` IPC.
+/// Holds one session's connection to Steam's `steamclient64.dll` IPC.
 /// IMPORTANT: `steamclient64.dll` spawns internal IPC/worker threads and MUST NOT be unloaded
 /// with `FreeLibrary` while the process is still running, or those threads will crash in unmapped memory.
 pub struct SteamIpcClient {
     steam_pid: u32,
     user: u32,
     config_store: *mut c_void,
+    _connection: Connection,
 }
 
 // Guarded behind a global Mutex so only one thread invokes Steam IPC at a time.
@@ -102,30 +164,23 @@ impl SteamIpcClient {
         if engine_vtable.is_null() {
             return Err("The store client engine is unavailable.".into());
         }
-        type CreateSteamPipeFn = unsafe extern "C" fn(*mut c_void) -> HSteamPipe;
-        let create_pipe: CreateSteamPipeFn =
-            unsafe { std::mem::transmute(*engine_vtable.add(SLOT_CREATE_STEAM_PIPE)) };
-        let pipe = unsafe { create_pipe(client_engine) };
-        if pipe == 0 {
-            return Err("The client returned 0 when opening the IPC pipe.".into());
-        }
-
-        type ConnectToGlobalUserFn = unsafe extern "C" fn(*mut c_void, HSteamPipe) -> HSteamUser;
-        let connect_user: ConnectToGlobalUserFn =
-            unsafe { std::mem::transmute(*engine_vtable.add(SLOT_CONNECT_TO_GLOBAL_USER)) };
-        let user = unsafe { connect_user(client_engine, pipe) };
-        if user == 0 {
-            return Err(
-                "IClientEngine::ConnectToGlobalUser returned 0. Check that you are signed in."
-                    .into(),
-            );
-        }
-
+        let client = unsafe { create_interface(c"SteamClient020".as_ptr(), &mut ret_code) };
+        let connection = unsafe { Connection::open(client)? };
         type GetIClientConfigStoreFn =
             unsafe extern "C" fn(*mut c_void, HSteamUser, HSteamPipe) -> *mut c_void;
         let get_config_store: GetIClientConfigStoreFn =
             unsafe { std::mem::transmute(*engine_vtable.add(SLOT_GET_ICLIENT_CONFIG_STORE)) };
-        let config_store = unsafe { get_config_store(client_engine, user, pipe) };
+        let config_store =
+            unsafe { get_config_store(client_engine, connection.user, connection.pipe) };
+        unsafe { Self::from_store(active_pid, account, connection, config_store) }
+    }
+
+    unsafe fn from_store(
+        active_pid: u32,
+        account: u32,
+        connection: Connection,
+        config_store: *mut c_void,
+    ) -> Result<Self, String> {
         if config_store.is_null() {
             return Err("GetIClientConfigStore returned null.".into());
         }
@@ -145,6 +200,7 @@ impl SteamIpcClient {
             steam_pid: active_pid,
             user: account,
             config_store,
+            _connection: connection,
         })
     }
 
@@ -262,4 +318,83 @@ pub fn with_steam_ipc<T>(
     let result = f(client)?;
     client.check_account()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    struct FakeClient {
+        methods: *const ClientMethods,
+        pipe: i32,
+        user: i32,
+        released: Vec<(i32, i32)>,
+    }
+
+    unsafe extern "C" fn create(client: *mut c_void) -> i32 {
+        unsafe { (*client.cast::<FakeClient>()).pipe }
+    }
+
+    unsafe extern "C" fn connect(client: *mut c_void, _: i32) -> i32 {
+        unsafe { (*client.cast::<FakeClient>()).user }
+    }
+
+    unsafe extern "C" fn release_user(client: *mut c_void, pipe: i32, user: i32) {
+        unsafe { (*client.cast::<FakeClient>()).released.push((pipe, user)) }
+    }
+
+    unsafe extern "C" fn release_pipe(client: *mut c_void, pipe: i32) -> bool {
+        unsafe { (*client.cast::<FakeClient>()).released.push((pipe, 0)) }
+        true
+    }
+
+    #[test]
+    fn releases_only_acquired_handles_on_failure_and_replacement() {
+        let methods = ClientMethods {
+            create_pipe: create,
+            release_pipe,
+            connect_user: connect,
+            _create_local_user: null(),
+            release_user,
+        };
+        let mut fake = FakeClient {
+            methods: &methods,
+            pipe: 0,
+            user: 0,
+            released: vec![],
+        };
+        let client = (&raw mut fake).cast();
+        let open = || unsafe { Connection::open(client) };
+        assert!(open().is_err());
+        assert!(fake.released.is_empty());
+        fake.pipe = 11;
+        assert!(open().is_err());
+        assert_eq!(fake.released, [(11, 0)]);
+
+        fake.user = 22;
+        let mut missing_vtable = null::<usize>();
+        for store in [null_mut(), (&raw mut missing_vtable).cast()] {
+            fake.released.clear();
+            let result = unsafe { SteamIpcClient::from_store(1, 42, open().unwrap(), store) };
+            assert!(result.is_err());
+            assert_eq!(fake.released, [(11, 22), (11, 0)]);
+        }
+
+        fake.released.clear();
+        let connected = || SteamIpcClient {
+            steam_pid: 1,
+            user: 42,
+            config_store: null_mut(),
+            _connection: open().unwrap(),
+        };
+        let mut current = Some(connected());
+        assert!(fake.released.is_empty());
+        fake.pipe = 33;
+        drop(current.replace(connected()));
+        assert_eq!(fake.released, [(11, 22), (11, 0)]);
+        drop(current);
+        assert_eq!(fake.released, [(11, 22), (11, 0), (33, 22), (33, 0)]);
+    }
 }
