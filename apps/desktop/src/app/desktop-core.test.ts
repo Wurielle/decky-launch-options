@@ -196,6 +196,19 @@ test("drains edits during a slow write, skipping superseded jobs and verifying i
   ])
 })
 
+test("a new settings tail without a scheduled sync adds just one drain pass", async () => {
+  const { core, save } = await setup()
+  const tail = vi.spyOn(core.settings, "flush")
+  const closing = core.flush()
+  // Even an unchanged edit goes through settings preflight. It has no timer
+  // or Steam job to signal that the first pass needs another look.
+  const edit = core.settings.update(() => {})
+  await Promise.all([closing, edit])
+  // Each pass reads the tail at entry and checks it after the profile barrier.
+  expect(tail).toHaveBeenCalledTimes(4)
+  expect(save).not.toHaveBeenCalled()
+})
+
 test("keeps failed verification visible to flush and never advances the expected command on failure", async () => {
   const { actions, core, settle, save, events } = await setup()
   save.mockResolvedValueOnce({

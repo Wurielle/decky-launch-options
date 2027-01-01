@@ -2516,6 +2516,87 @@ test("native close waits for the last edit to reach Steam", async () => {
   await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledTimes(1))
 })
 
+test.each(["save", "reject"])(
+  "native close waits for settings queued behind a Steam write (%s)",
+  async (outcome) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({ autoManageByScope: { "steam-non-steam": true } }),
+    )
+    const api = start({ ...library, usesRunner: true, games: [shortcut] }, true)
+    let settings: string | null = null
+    api.read_runner.mockImplementation(async () => ({
+      home: "C:\\Test",
+      activeUser: library.activeUser,
+      windowsCommand: '"C:\\Test\\.dlo\\run.cmd" %command%',
+      settings,
+      ready: true,
+    }))
+    api.save_runner_settings.mockImplementation(async ({ change }) => {
+      settings = change.settings
+    })
+    let releaseSteam!: () => void
+    api.save_launch_options.mockImplementation(
+      async ({ appId, launchOptions }) => {
+        await new Promise<void>((resolve) => {
+          releaseSteam = resolve
+        })
+        return { appId, savedValue: launchOptions }
+      },
+    )
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Orbit",
+      }),
+    )
+    await waitForOptions("-current")
+    change("-first")
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    await requestClose()
+
+    let releaseSettings!: () => void
+    api.save_runner_settings.mockImplementationOnce(async ({ change }) => {
+      await new Promise<void>((resolve) => {
+        releaseSettings = resolve
+      })
+      if (outcome === "reject") throw new Error("Write refused")
+      settings = change.settings
+    })
+    change("-second")
+    await waitForOptions("-second")
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    await act(async () => releaseSteam())
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => releaseSettings())
+    if (outcome === "reject") {
+      expect(api.cancel_window_close).toHaveBeenCalledOnce()
+      expect(api.finish_window_close).not.toHaveBeenCalled()
+      expect(api.save_launch_options).toHaveBeenCalledOnce()
+      expect(editor().value).toBe("-second")
+      fireEvent.click(button("Retry"))
+      await requestClose()
+    }
+    await waitFor(() =>
+      expect(api.save_launch_options).toHaveBeenCalledTimes(2),
+    )
+    expect(api.save_launch_options).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedValue: "-first",
+        launchOptions: "-second",
+        expectedSettings: settings,
+      }),
+    )
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => releaseSteam())
+    expect(api.finish_window_close).toHaveBeenCalledOnce()
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(
+      outcome === "reject" ? 3 : 2,
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(2)
+  },
+)
+
 test("allows retry after a failed Steam read", async () => {
   const api = start()
   api.get_live_launch_options.mockRejectedValueOnce("Unavailable")

@@ -714,10 +714,13 @@ export async function openCore(
     },
     onNotify: events.notify,
     async flush() {
-      // A newer change can arrive while a native write is being verified.
+      // An edit queued behind a Steam write has a settings promise before
+      // it reaches schedule(). Drain again only if more work arrived.
+      let saving: ReturnType<typeof core.settings.flush>
       let draining: Promise<void>
       do {
-        await core.settings.flush()
+        saving = core.settings.flush()
+        await saving
         if (timer) {
           clearTimeout(timer)
           timer = undefined
@@ -726,7 +729,11 @@ export async function openCore(
         draining = pending
         await draining
         await core.sync.runForProfile(id, async () => {})
-      } while (timer || draining !== pending)
+      } while (
+        timer ||
+        draining !== pending ||
+        saving !== core.settings.flush()
+      )
       if (failure) throw failure
       if (rejectedOriginal) throw rejectedOriginal.error
     },
