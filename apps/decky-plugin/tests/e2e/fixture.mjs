@@ -30,11 +30,12 @@ export function resolveGame(data, id, executable = "/fixture/game") {
       "-B",
       "-c",
       `
-import json, sys
-from run import get_final_args_details
+import json, sys, run
+# Decky builds POSIX commands even when the test host is Windows.
+run.WINDOWS = False
 settings, appid, executable = json.load(sys.stdin)
 sys.argv = ["run.py", executable]
-print(json.dumps(get_final_args_details(settings, appid)))
+print(json.dumps(run.get_final_args_details(settings, appid)))
 `,
     ],
     {
