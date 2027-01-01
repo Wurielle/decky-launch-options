@@ -124,13 +124,8 @@ export function presetQueryOptions(
       )
       if (response.status === 404) return { presets: [], errors: [] }
       if (!response.ok) throw downloadHttpError(response.status, "presets")
-      let entries: unknown
-      try {
-        entries = await response.json()
-      } catch {
-        signal.throwIfAborted()
-        return { presets: [], errors: [] }
-      }
+      const entries: unknown = await response.json()
+      signal.throwIfAborted()
       if (!Array.isArray(entries)) return { presets: [], errors: [] }
       const names = new Set<string>()
       const files = entries.filter((entry) => {
@@ -147,14 +142,15 @@ export function presetQueryOptions(
       })
       const results = await Promise.all(
         files.map(async (entry): Promise<PresetDiscovery> => {
-          let file: Awaited<ReturnType<typeof fetchPresetResource>>
+          let definition: unknown
           try {
-            file = await fetchPresetResource(
+            const file = await fetchPresetResource(
               `https://raw.githubusercontent.com/${repository}/refs/heads/${branch}/${directory}/${encodeURIComponent(entry.name)}`,
               fetcher,
               signal,
             )
             if (!file.ok) throw downloadHttpError(file.status, "presets")
+            definition = await file.json()
           } catch (error) {
             signal.throwIfAborted()
             return {
@@ -167,7 +163,7 @@ export function presetQueryOptions(
           }
           try {
             return {
-              presets: [parsePresetDefinition(await file.json(), entry.name)],
+              presets: [parsePresetDefinition(definition, entry.name)],
               errors: [],
             }
           } catch {
