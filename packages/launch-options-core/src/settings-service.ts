@@ -48,6 +48,8 @@ type ReadSnapshot = Snapshot & { revision: number }
 type Observations = {
   before: StoredSettings | null
   settings: Settings
+  // Older bundles may have left an in-flight write without a raw snapshot.
+  raw?: Settings
   latest?: Promise<StoredSettings | null | undefined>
 }
 type IssuedWrite = {
@@ -75,7 +77,8 @@ function recordObservation(changes: Observations, request: Promise<Snapshot>) {
     request.catch(() => undefined),
   ]).then(([previous, result]) => {
     // Failed normalization must never replace a usable recovery point.
-    if (!result || isEqual(result.raw, changes.settings)) return previous
+    if (!result || isEqual(result.raw, changes.raw ?? changes.settings))
+      return previous
     const { raw } = result
     // Returning to the original after a restore is itself a replacement.
     if (previous === undefined && isEqual(raw, changes.before)) return previous
@@ -170,6 +173,15 @@ export function createSettingsService(
   function assertWritable() {
     assertActive()
     if (bindFence || isWritePending()) throw pendingWriteError()
+  }
+
+  // Compare against the complete file the host will expose after saving.
+  // Keep opaque metadata out of the editor and the RPC payload.
+  function prepareWrite(before: StoredSettings | null, settings: Settings) {
+    const raw = platform.retainsSettingsMetadata
+      ? { ...before, ...settings }
+      : settings
+    return { before, settings, raw }
   }
 
   function snapshot(raw: StoredSettings | null): Snapshot {
@@ -519,7 +531,7 @@ export function createSettingsService(
       if (latest !== changes.latest || actual.revision !== watchRevision)
         continue
       if (revision !== fence.revision) return actual
-      const committed = isEqual(actual.raw, changes.settings)
+      const committed = isEqual(actual.raw, changes.raw ?? changes.settings)
       // A refused repair leaves our own displaced write on disk. Keep the
       // target until a guarded retry succeeds or a newer file supersedes it.
       if (!committed && (!depth || !isEqual(actual.raw, changes.before)))
@@ -533,18 +545,15 @@ export function createSettingsService(
         )
       // Keep observing the repair itself. Only a change during that write
       // can supersede its target, never a signal from the first write.
-      const repair: Observations = {
-        before: actual.raw,
-        settings:
-          observed === undefined
-            ? changes.settings
-            : snapshot(observed).settings,
-      }
+      const repair = prepareWrite(
+        actual.raw,
+        observed === undefined ? changes.settings : snapshot(observed).settings,
+      )
       observations = repair
       await write(repair, depth + 1)
       return (
         (await checkForRestore(repair, depth + 1, false, maxDepth)) ?? {
-          raw: repair.settings,
+          raw: repair.raw,
           settings: repair.settings,
         }
       )
@@ -577,10 +586,10 @@ export function createSettingsService(
     if (!matches) return conflict(current)
     if (next === base) return next
 
-    const changes: Observations = { before: current.raw, settings: next }
+    const changes = prepareWrite(current.raw, next)
     originalWrite = {
       before: current.settings.profiles,
-      submitted: next,
+      submitted: changes.raw,
       conflicts: new Set(),
     }
     observations = changes
@@ -611,18 +620,18 @@ export function createSettingsService(
       const actual = await readCurrent(readOnly.state).catch(() => undefined)
       // A timeout read can already match our submission while a displaced
       // restore is still waiting for the host reply. Only recovery can decide.
-      if (!actual || readOnly.state) unconfirmedSave(error, next)
-      if (!isEqual(actual.raw, next)) {
+      if (!actual || readOnly.state) unconfirmedSave(error, changes.raw)
+      if (!isEqual(actual.raw, changes.raw)) {
         if (!isEqual(actual.raw, current.raw)) return conflict(actual)
         throw error
       }
       committedError = new CommittedSaveError(error, next)
     }
     const replacement = await checkForRestore(changes).catch((error) =>
-      unconfirmedSave(error, next),
+      unconfirmedSave(error, changes.raw),
     )
     if (replacement) return conflict(replacement)
-    await publish({ raw: next, settings: next })
+    await publish({ raw: changes.raw, settings: next })
     if (committedError) throw committedError
     return next
   }

@@ -66,6 +66,15 @@ management separately in Decky and desktop for each Steam account.
   profiles and history before the first edit. Catalog edits, backup saves
   and backup deletions all count. Other accounts start with the shared
   definitions and their own empty profiles.
+  - **Upgrading Decky from 1.18 or 1.19 in the same Steam window.**
+    Stay signed in to the same Steam account while updating. The old plugin
+    did not record an owner, so recovery assumes one user for this upgrade.
+    Decky silently restores supported custom launcher commands, including
+    their flags, even for manually managed apps. The standard launcher still
+    follows your automatic management settings. Decky leaves the field alone
+    if it cannot verify the account, saved Original or current Steam field.
+    Keep a separate copy of custom commands before restarting Steam. The
+    old handoff exists only in that window.
 - **Windows x64.** Each older account keeps using its own library until
   migrated. If its definitions differ from the shared catalog, saving
   stops. Preserve both copies and reconcile the differences before retrying.

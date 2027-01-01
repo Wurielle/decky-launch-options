@@ -27,6 +27,7 @@ import {
   resumeRestoration,
 } from "./adapters/decky"
 import { createPluginServices } from "./stores"
+import { legacyRecovery } from "./legacy-recovery"
 
 let dismount: (() => void) | undefined
 
@@ -68,15 +69,16 @@ export default definePlugin(() => {
   // Decky may still be signing in during the first settings load. Keep the
   // account and promise together, and check ownership only when used.
   const restorationAccount = window.dloRestorationAccount
+  const legacy = legacyRecovery(services)
   const previousRestoration =
-    platformAdapter.awaitingLogin ||
-    restorationAccount === platformAdapter.account
+    restorationAccount !== undefined &&
+    (platformAdapter.awaitingLogin ||
+      restorationAccount === platformAdapter.account)
       ? window.dloLaunchOptionsRestored
       : undefined
   const awaitingRestoration =
     platformAdapter.awaitingLogin &&
-    restorationAccount !== undefined &&
-    previousRestoration !== undefined
+    (previousRestoration !== undefined || !!legacy)
   const ownsRestoration = () =>
     !platformAdapter.awaitingLogin &&
     restorationAccount === platformAdapter.account
@@ -94,9 +96,16 @@ export default definePlugin(() => {
   })
   // Let a delayed startup probe recover closed apps even after new Apply
   // requests have stopped waiting for it. Never bypass the prior Steam writes.
-  let releaseTimer: ReturnType<typeof setTimeout>
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined
+  let scheduling = true
   const deadline = new Promise<void>((resolve) => {
-    releaseTimer = setTimeout(resolve, 5000)
+    const start = () => {
+      if (scheduling) releaseTimer = setTimeout(resolve, 5000)
+    }
+    // The old setter can outlast the readiness deadline. Reserve the first
+    // turn in the app queue after unload, even for an already open page.
+    if (legacy) void legacy.ready.then(start)
+    else start()
   })
   async function loadAfterLogin(error: unknown) {
     // All initial identity reads can finish before login. Reuse the first
@@ -114,7 +123,7 @@ export default definePlugin(() => {
       })
     })
     await Promise.race([loaded, stopped]).finally(() => unsubscribe())
-    return launchOptionsLifecycle.active && ownsRestoration()
+    return launchOptionsLifecycle.active && (ownsRestoration() || legacy)
       ? settingsService.persisted()
       : undefined
   }
@@ -138,10 +147,12 @@ export default definePlugin(() => {
       loadForRecovery(),
       metadata,
       storeAdapter.isLauncherReady(),
+      legacy?.ready,
     ]),
     stopped,
   ])
     .finally(() => {
+      scheduling = false
       clearTimeout(releaseTimer)
       stopMetadata()
     })
@@ -149,7 +160,7 @@ export default definePlugin(() => {
       if (!ready || !launchOptionsLifecycle.active) return
       const [pending, settings, info, hasShellScript] = ready
       const restored = ownsRestoration() ? pending : undefined
-      if (!settings || !hasShellScript) return
+      if (!settings || !hasShellScript || legacy?.failed) return
       // Queue recovery before any page or API Apply can replace a wrapper
       // left in the reload handoff with the bare launcher.
       const appids = Object.keys(settings.profiles).filter(isSteamProfileKey)
@@ -158,6 +169,7 @@ export default definePlugin(() => {
           launchOptionsSyncService.runForProfile(appid, async () => {
             if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
               return
+            if (legacy?.has(appid)) return legacy.recover(appid)
             const confirmed = await applyProfileLaunchOptions(
               launchOptionsLifecycle,
               Number(appid),
@@ -198,15 +210,21 @@ export default definePlugin(() => {
   const ready = Promise.all([
     previousRestoration,
     Promise.race([scheduled, deadline]),
+    legacy?.ready,
   ]).then(([restored]) => {
+    if (legacy?.failed)
+      throw new Error("Launch options changed or could not be verified")
     handoffs = restored
   })
   launchOptionsSyncService.deferApplyUntil(
     ready,
     (appid, current, scope, explicit) => {
       const restored = handoffs?.[appid]
-      if (!ownsRestoration() || !restored || retiredHandoffs.has(appid))
-        return undefined
+      if (retiredHandoffs.has(appid)) return undefined
+      if (!ownsRestoration() || !restored)
+        return legacy?.has(appid) && (!explicit || scheduling)
+          ? null
+          : undefined
       const profile = settingsService.persisted()?.profiles[appid]
       if (
         profile?.originalLaunchOptions !==
@@ -275,6 +293,7 @@ export default definePlugin(() => {
       window.dloLaunchOptionsRestored = Promise.all([
         previousRestoration,
         Promise.allSettled(launchOptionsLifecycle.writes),
+        legacy?.ready,
       ]).then(async ([pending]) => {
         const restored = unsigned || ownsRestoration() ? { ...pending } : {}
         for (const appid of retiredHandoffs) delete restored[appid]
