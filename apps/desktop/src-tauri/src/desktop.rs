@@ -44,6 +44,7 @@ impl Default for Options {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
+    generation: u64,
     show_tray_icon: bool,
     close_to_tray: bool,
     tray_available: bool,
@@ -118,6 +119,7 @@ enum WindowState {
 }
 
 pub struct Desktop {
+    generation: u64,
     settings: Settings,
     updates: Option<updates::Updates>,
     login: Result<login::Login, &'static str>,
@@ -132,7 +134,9 @@ impl Desktop {
         self.tray.as_ref().is_some_and(tray::Tray::available)
     }
 
-    fn preferences(&self) -> Preferences {
+    fn preferences(&mut self) -> Preferences {
+        // Events and command replies can arrive out of order after we unlock.
+        self.generation += 1;
         let options = self.settings.options;
         let tray_available = self.available();
         let login = self
@@ -141,6 +145,7 @@ impl Desktop {
             .map_err(|e| *e)
             .and_then(login::Login::active);
         Preferences {
+            generation: self.generation,
             show_tray_icon: options.show_tray_icon,
             close_to_tray: options.close_to_tray,
             updates: self
@@ -452,6 +457,7 @@ pub fn setup(app: &tauri::App) -> bool {
     let quiet = start_in_tray(autostart(), available);
     let updates = updates::Updates::new(app);
     app.manage(Mutex::new(Desktop {
+        generation: 0,
         updates,
         settings,
         login,

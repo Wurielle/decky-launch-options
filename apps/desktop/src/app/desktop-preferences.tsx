@@ -13,6 +13,7 @@ const options = [
 
 type Preference = (typeof options)[number][0]
 type Preferences = Record<Exclude<Preference, "automaticUpdates">, boolean> & {
+  generation?: number
   updates?: {
     automatic: boolean
     checking?: boolean
@@ -39,6 +40,7 @@ export function useDesktopPreferences(
   const [saving, setSaving] = useState(false)
   const pending = useRef<Promise<Preferences>>()
   const revision = useRef(0)
+  const generation = useRef(0)
   const windowAction = useRef<"close" | "install">()
   const [installing, setInstalling] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -46,6 +48,10 @@ export function useDesktopPreferences(
   const [updateError, setUpdateError] = useState<string>()
 
   function update(snapshot: Preferences) {
+    // Native replies and events can arrive out of lock order. The browser
+    // preview has no events and does not issue generations.
+    if ((snapshot.generation ?? 0) < generation.current) return false
+    generation.current = snapshot.generation ?? 0
     revision.current++
     if (snapshot.updates?.checking) {
       setChecked(false)
@@ -53,6 +59,7 @@ export function useDesktopPreferences(
     }
     setValues(snapshot)
     setLoadError(undefined)
+    return true
   }
 
   useEffect(() => {
@@ -80,7 +87,8 @@ export function useDesktopPreferences(
     setLoadError(undefined)
     try {
       const current = await invoke<Preferences>("get_desktop_preferences")
-      if (id === revision.current) update(current)
+      if (current.generation !== undefined || id === revision.current)
+        update(current)
     } catch (error) {
       if (id === revision.current) setLoadError(message(error))
     }
@@ -119,8 +127,7 @@ export function useDesktopPreferences(
     setUpdateError(undefined)
     try {
       const current = await invoke<Preferences>("check_for_update")
-      update(current)
-      setChecked(!current.updates?.checking)
+      if (update(current)) setChecked(!current.updates?.checking)
     } catch (error) {
       setUpdateError(message(error))
     } finally {

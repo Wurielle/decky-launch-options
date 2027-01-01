@@ -40,10 +40,10 @@ export function useWindowClose(
           windowAction.current = "close"
           setError(undefined)
           try {
-            await Promise.all([
-              latest.current.state.flush(),
-              latest.current.desktop.flush(),
-            ])
+            // Settings can close while its save is pending. Drain the active
+            // editor last so edits made during that wait are included.
+            await latest.current.desktop.flush()
+            await latest.current.state.flush()
             await invoke("finish_window_close")
           } catch (reason) {
             setError("Could not finish saving. " + String(reason))
