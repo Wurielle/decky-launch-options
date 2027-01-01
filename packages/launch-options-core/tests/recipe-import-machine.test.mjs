@@ -147,7 +147,11 @@ test("review sorts both lists, generates stable IDs and saves the preview in one
     [...view.launchOptions].reverse(),
   )
   assert.deepEqual(notifications, [
-    { tone: "success", title: "Recipe imported" },
+    {
+      tone: "success",
+      title: "Recipe imported",
+      body: "The recipe has been imported.",
+    },
   ])
 })
 
@@ -190,7 +194,12 @@ test("unreviewed import stays busy until both lists are persisted and ignores do
     await save(data)
   }
   const custom = { id: "custom", name: "EXAMPLE_CONFIG", delimiter: "::" }
-  api().open({ ...recipe, environmentVariableMerges: [custom] })
+  const input = {
+    ...recipe,
+    name: "Overlay pack",
+    environmentVariableMerges: [custom],
+  }
+  api().open(input)
   api().requestAddAllWithoutReview()
   await settle()
   assert.doesNotMatch(api().warning, /Globally enabled/)
@@ -204,12 +213,17 @@ test("unreviewed import stays busy until both lists are persisted and ignores do
   assert.equal(api().canSubmit, false)
   assert.equal(api().pendingConfirmation, null)
   assert.deepEqual(notifications, [])
+  input.name = "Changed while saving"
   resolve()
   await settle()
   assert.equal(api().state, "closed")
   assert.deepEqual(events, ["save"])
   assert.deepEqual(notifications, [
-    { tone: "success", title: "Recipe imported" },
+    {
+      tone: "success",
+      title: "Recipe imported",
+      body: "Overlay pack recipe has been imported.",
+    },
   ])
   assert.equal(platform.data.launchOptions[0].id, option.id)
   assert.deepEqual(platform.data.environmentVariableMerges[0], custom)
@@ -248,18 +262,36 @@ test("reimport updates by ID without resetting profile or global choices and unr
   )
 })
 
-for (const [label, input, title] of [
-  ["legacy array", [option], "Launch option imported"],
+for (const [label, input, title, body] of [
+  [
+    "legacy array",
+    [option],
+    "Launch option imported",
+    "Overlay has been imported.",
+  ],
+  [
+    "blank option name",
+    [{ id: "blank", name: " " }],
+    "Launch option imported",
+    "The launch option has been imported.",
+  ],
   [
     "multiple options",
     [option, { id: "extra", name: "Extra" }],
     "Launch options imported",
+    "2 launch options have been imported.",
   ],
-  ["omitted merges", { launchOptions: [option] }, "Recipe imported"],
+  [
+    "omitted merges",
+    { name: "Graphics", launchOptions: [option] },
+    "Recipe imported",
+    "Graphics recipe has been imported.",
+  ],
   [
     "empty merges",
     { launchOptions: [option], environmentVariableMerges: [] },
     "Recipe imported",
+    "The recipe has been imported.",
   ],
 ]) {
   test(`options only (${label}) preserve merge rules`, async (t) => {
@@ -276,7 +308,7 @@ for (const [label, input, title] of [
     )
     api().confirm()
     await settle()
-    assert.deepEqual(notifications, [{ tone: "success", title }])
+    assert.deepEqual(notifications, [{ tone: "success", title, body }])
     assert.deepEqual(
       platform.data.launchOptions.map((item) => item.id).sort(),
       (input.launchOptions ?? input).map((item) => item.id).sort(),
@@ -291,11 +323,11 @@ for (const [label, input, title] of [
 for (const launchOptions of [undefined, []]) {
   test(`merge-only recipes with ${launchOptions ? "empty" : "omitted"} options preserve existing options`, async (t) => {
     const before = [launchOptionFactory(option)]
-    const { api, platform } = await start(t, {
+    const { api, platform, notifications } = await start(t, {
       launchOptions: before,
       environmentVariableMerges: [],
     })
-    api().open({ ...recipe, launchOptions })
+    api().open({ ...recipe, name: "Merge rules", launchOptions })
     api().requestAddAllWithoutReview()
     await settle()
     assert.equal(api().importItems, "environment variable merges")
@@ -312,6 +344,13 @@ for (const launchOptions of [undefined, []]) {
     await settle()
     assert.deepEqual(platform.data.launchOptions, before)
     assert.deepEqual(platform.data.environmentVariableMerges, [rule])
+    assert.deepEqual(notifications, [
+      {
+        tone: "success",
+        title: "Recipe imported",
+        body: "Merge rules recipe has been imported.",
+      },
+    ])
   })
 }
 

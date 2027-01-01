@@ -1221,8 +1221,10 @@ test("launch manager preserves a New draft and edits and removes individual drop
   fireEvent.click(await screen.findByText("Cancel"))
   expect(saved()).toHaveLength(3)
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(screen.queryByText("Launch option removed")).toBeNull()
   fireEvent.click(button("Remove launch option"))
   fireEvent.click(await screen.findByText("Confirm"))
+  await expectSuccessToast("Launch option removed", "Changed has been removed.")
   await waitFor(() =>
     expect(saved().map((row: { id: string }) => row.id)).toEqual([
       "two",
@@ -1278,6 +1280,10 @@ test("merge manager persists settings only and details use the changed delimiter
   fillCatalog("Delimiter", ":")
   expect(api.save_runner_catalog).not.toHaveBeenCalled()
   fireEvent.click(button("Add environment variable merge"))
+  await expectSuccessToast(
+    "Environment variable merge added",
+    "TEST has been added.",
+  )
   await waitFor(() => expect(catalogInput("Delimiter").value).toBe(""))
   fillCatalog("Environment variable name", "Unsubmitted")
   fireEvent.click(button("TEST"))
@@ -1319,6 +1325,10 @@ test("merge manager persists settings only and details use the changed delimiter
   await screen.findByText("RENAMED")
   fireEvent.click(button("Remove environment variable merge"))
   fireEvent.click(await screen.findByText("Confirm"))
+  await expectSuccessToast(
+    "Environment variable merge removed",
+    "RENAMED has been removed.",
+  )
   await waitFor(() =>
     expect(JSON.parse(settings).environmentVariableMerges).toEqual([]),
   )
@@ -2242,7 +2252,7 @@ test("creates grouped options through the shared editor and confirms removal", a
   await modal.findByText("Group")
   await type("Group", "Startup")
   fireEvent.click(modal.getByRole("button", { name: "Add launch option" }))
-  await screen.findByText("Launch option added")
+  await expectSuccessToast("Launch option added", "Skip intro has been added.")
   fireEvent.click(await screen.findByText("Startup"))
   await screen.findByText("Skip intro")
   expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -2532,6 +2542,38 @@ test("backup menus keep raw commands and confirm deletion of only the requested 
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual([rows[0]])
   fireEvent.click(modal.getByRole("button", { name: "Close" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("deleting all backups names the current app in the success toast", async () => {
+  const key = "dlo.desktop.steam.1234.backups.100"
+  localStorage.setItem(
+    key,
+    JSON.stringify([
+      { id: "latest", date: "2026-03-10T12:01:00Z", command: "-old" },
+    ]),
+  )
+  const api = start()
+  await openEditor()
+  fireEvent.click(button("Advanced"))
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Backups actions" }),
+  )
+  fireEvent.click(await screen.findByText("Delete all"))
+  const prompt = within(
+    await screen.findByRole("dialog", {
+      name: "Delete original launch options backups",
+    }),
+  )
+  expect(
+    screen.queryByText("Deleted original launch options backups"),
+  ).toBeNull()
+  fireEvent.click(prompt.getByRole("button", { name: "Delete" }))
+  await expectSuccessToast(
+    "Deleted original launch options backups",
+    "All original launch options backups for Skylight have been deleted.",
+  )
+  expect(localStorage.getItem(key)).toBeNull()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -3183,6 +3225,10 @@ test("manages unset dropdown values with bounded moves, fallback, duplication an
   expect(values()).toHaveLength(4)
   await actions("OpenGL (Copy)", "Remove")
   fireEvent.click(await screen.findByText("Confirm"))
+  await expectSuccessToast(
+    "Launch option removed",
+    "OpenGL (Copy) has been removed.",
+  )
   await waitFor(() =>
     expect(values()).toEqual(["OpenGL", "Automatic", "Vulkan"]),
   )
@@ -3193,6 +3239,12 @@ test("manages unset dropdown values with bounded moves, fallback, duplication an
   fireEvent.click(button("Cancel"))
   await waitFor(() => expect(screen.queryByText("Cancel")).toBeNull())
   expect(values()).toHaveLength(3)
+  fireEvent.click(parent.getByText("Remove launch options"))
+  fireEvent.click(await screen.findByText("Confirm"))
+  await expectSuccessToast(
+    "Launch options removed",
+    "3 launch options have been removed.",
+  )
 })
 
 test("Quick select lists all IDs, resets its prompt and clears Add and Edit via None", async () => {
@@ -3703,13 +3755,13 @@ test("recipe browsing survives a settings error and imports remain guarded until
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
 })
 
-async function expectSuccessToast(title: string, body?: string) {
+async function expectSuccessToast(title: string, body: string) {
   const message = await screen.findByText(title)
   const toast = message.closest('[role="status"][data-live-announcer]')
   expect(toast).toBeTruthy()
   expect(message.closest('[aria-hidden="true"]')).toBeNull()
   expect(screen.getAllByText((text) => text.startsWith(title))).toHaveLength(1)
-  if (body) expect(toast?.contains(screen.getByText(body))).toBe(true)
+  expect(toast?.contains(screen.getByText(body))).toBe(true)
 }
 
 async function recipeReview() {
@@ -3845,7 +3897,10 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   expect(screen.queryByText("Recipe imported")).toBeNull()
   expect(JSON.parse(settings).launchOptions).toEqual([])
   fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
-  await expectSuccessToast("Recipe imported")
+  await expectSuccessToast(
+    "Recipe imported",
+    "Renderer pack recipe has been imported.",
+  )
   expect(screen.queryByText(/Fixture full/)).toBeNull()
   const saved = JSON.parse(settings)
   expect(saved.launchOptions).toHaveLength(2)
@@ -3988,7 +4043,10 @@ test("game presets recover missing recipes without selecting them and reset only
   const review = await recipeReview()
   fireEvent.click(review.getByRole("button", { name: "Add to Launch Options" }))
   await screen.findByText("Apply preset")
-  await expectSuccessToast("Recipe imported")
+  await expectSuccessToast(
+    "Recipe imported",
+    "Renderer pack recipe has been imported.",
+  )
   expect(screen.getByRole("dialog").contains(title)).toBe(true)
   expect(screen.queryByText(/Applied Quality preset/)).toBeNull()
   expect(

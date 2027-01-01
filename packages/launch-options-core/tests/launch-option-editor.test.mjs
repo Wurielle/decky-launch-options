@@ -144,7 +144,13 @@ test("create buffers fields, requires confirmation, and submits once before rese
   assert.notEqual(api().data.id, id)
   assert.equal(api().data.group, "")
   assert.equal(api().priorityInput, "")
-  assert.equal(notifications[0].tone, "success")
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Launch option added",
+      body: "Test has been added.",
+    },
+  ])
 })
 
 test("a late create preserves a new partial priority input without closing the form", async (t) => {
@@ -208,7 +214,9 @@ test("live global enable clears profile selections only after confirmation and p
 })
 
 test("quick-select tracks current settings while rename, duplicate and group deletion stay scoped", async (t) => {
-  const { api, settings, find } = await editor(t, { deleteByValueId: true })
+  const { api, settings, find, notifications } = await editor(t, {
+    deleteByValueId: true,
+  })
   assert.deepEqual(api().groupOptions, ["", "Apps", "Tools"])
   assert.deepEqual(api().valueIdOptions, ["", "channel", "version"])
   api().setField("valueId", "channel")
@@ -241,6 +249,13 @@ test("quick-select tracks current settings while rename, duplicate and group del
   api().confirm()
   await settle()
   assert.equal(api().data, undefined)
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Launch options removed",
+      body: "4 launch options have been removed.",
+    },
+  ])
   assert.deepEqual(
     settings.persisted().launchOptions.map((item) => item.id),
     ["late", "other"],
@@ -554,7 +569,10 @@ for (const explicit of [true, false]) {
 }
 
 test("single removal clears only its profile flags across apps before a stable ID is reused", async (t) => {
-  const { api, settings } = await editor(t, {}, [{ id: "a" }, { id: "other" }])
+  const { api, settings, notifications } = await editor(t, {}, [
+    { id: "a" },
+    { id: "other" },
+  ])
   await settings.update((draft) => {
     draft.profiles.two = profileFactory({ state: { a: false, other: false } })
   })
@@ -562,6 +580,7 @@ test("single removal clears only its profile flags across apps before a stable I
   await settle()
   api().confirm()
   await settle()
+  assert.equal(notifications[0].body, "The launch option has been removed.")
   settings.actions.batchCreateLaunchOptions([
     launchOptionFactory({ id: "a", on: "--new" }),
     launchOptionFactory({ id: "other", on: "--updated" }),
@@ -632,9 +651,29 @@ for (const result of ["group", "value", "rejected", "unmounted"]) {
   })
 }
 
+test("deleting a one-item dropdown reports the single option name", async (t) => {
+  const { api, notifications } = await editor(t, { deleteByValueId: true }, [
+    { id: "a", name: "Version", valueId: "version", valueName: "First" },
+  ])
+  api().requestDelete()
+  await settle()
+  assert.equal(api().pendingConfirmation.deleteGroup, true)
+  api().confirm()
+  await settle()
+  assert.deepEqual(notifications, [
+    {
+      tone: "success",
+      title: "Launch option removed",
+      body: "Version has been removed.",
+    },
+  ])
+})
+
 test("deleting the active dropdown value retargets fallback, then first remaining, then closes", async (t) => {
   let closed = 0
-  const { api, find } = await editor(t, { onDelete: () => closed++ })
+  const { api, find, notifications } = await editor(t, {
+    onDelete: () => closed++,
+  })
   api().requestDeleteValue("a")
   await settle()
   assert.equal(api().state, "confirmingDeleteValue")
@@ -661,6 +700,14 @@ test("deleting the active dropdown value retargets fallback, then first remainin
   assert.equal(api().activeId, undefined)
   assert.equal(closed, 1)
   assert.ok(find("other"))
+  assert.deepEqual(
+    notifications.map(({ body }) => body),
+    [
+      "First has been removed.",
+      "The dropdown value has been removed.",
+      "The dropdown value has been removed.",
+    ],
+  )
 })
 
 test("external removal dismisses a stale value confirmation and stopping unsubscribes", async (t) => {

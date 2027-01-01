@@ -36,6 +36,22 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   `Do you want to remove 2 launch options?` with the actual name or count
   and correct singular or plural.
 
+#### Editor feedback
+
+Use the saved name or the confirmed removal count in each success toast.
+For a single dropdown value, use its value name. Keep names unquoted.
+
+| Trigger | Title | Body |
+| --- | --- | --- |
+| Add a launch option | `Launch option added` | `{name} has been added.` |
+| Remove one option or dropdown value in the editor | `Launch option removed` | `{name} has been removed.` |
+| Remove multiple options in the editor | `Launch options removed` | `{count} launch options have been removed.` |
+| Add a merge | `Environment variable merge added` | `{name} has been added.` |
+| Remove a merge | `Environment variable merge removed` | `{name} has been removed.` |
+
+If a name is missing or blank, use `The launch option`, `The dropdown value`
+or `The environment variable merge` in its place.
+
 ### Advanced and recovery
 
 - Offer one-time **Apply** for a verified, writable, unmanaged app or
@@ -53,6 +69,10 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   recoverable history and report partial failures. If a required backup
   fails during manual or automatic Apply, preserve Original and the app
   command, report **Failed to apply DLO command** and allow retry.
+- After **Delete all** succeeds, show **Deleted original launch options backups**
+  with `All original launch options backups for {game} have been deleted.`
+  Use the app's display name. If unavailable, use
+  `All original launch options backups for this app have been deleted.`
 - Always confirm **Reset launch options selection** from **Advanced** and
   **Presets → Preset actions** wherever present. Ask “Do you want to reset
   the launch options selection for this app?” Focus **Cancel** first.
@@ -108,10 +128,14 @@ apply message but omits the required missing-recipe success toast.
 
 | Trigger | Title | Body |
 | --- | --- | --- |
-| Desktop Recipe store, **Add {name} recipe** in Presets or Decky `dlo-add-recipe`, even for options or merges alone | `Recipe imported` | None |
-| Decky `dlo-add-launch-options` with one option | `Launch option imported` | None |
-| The same event with multiple options | `Launch options imported` | None |
+| Desktop Recipe store, **Add {name} recipe** in Presets or Decky `dlo-add-recipe`, even for options or merges alone | `Recipe imported` | `{name} recipe has been imported.` |
+| Decky `dlo-add-launch-options` with one option | `Launch option imported` | `{name} has been imported.` |
+| The same event with multiple options | `Launch options imported` | `{count} launch options have been imported.` |
 | **Apply preset** or **Apply preset anyway** | `Applied {name} preset` | `1 launch option applied` or `{count} launch options applied` for zero or more than one |
+
+Use the recipe name for a recipe import, even when adding a missing recipe
+from a preset. For a missing or blank name, use `The recipe has been imported.`
+or `The launch option has been imported.` as appropriate.
 
 Both **Add to Launch Options** and **Add all without review → Add all**
 submit an import. Close only the recipe review on success. Keep the preset
@@ -254,6 +278,10 @@ Desktop browser previews keep store data in the current tab across reloads.
 | On command example  | `E.g.: SteamDeck=1 ~/script/install %command% -novid`                   | `E.g.: LOG_LEVEL=debug %command%`                    |
 | Off command example | `E.g.: SteamDeck=0 ~/script/uninstall %command% -novid`                 | `E.g.: LOG_LEVEL=info %command%`                     |
 | Preference error    | Unable to save plugin preferences                                       | Unable to save preferences.                          |
+
+On a preference save failure, Decky shows a critical toast with the title
+above and the body `Your plugin preferences could not be saved.` Desktop
+keeps its inline error.
 
 The plugin in this tree also uses the desktop override hint. The desktop
 examples are from the global manager. Keep desktop copy store-neutral where

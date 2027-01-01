@@ -55,27 +55,21 @@ function renderList(api, onEdit, props) {
   return elements
 }
 
-test("Decky opens Local with a live Active tab on its left and omits empty scopes", async (t) => {
-  const fixture = setup(t)
-  fixture.platform.data.launchOptions = [
-    { id: "parent", name: "Video", group: "Graphics", on: "--video" },
-    { id: "fps", name: "Video FPS", group: "Graphics", off: "--no-fps" },
-    { id: "debug", name: "Debug", enableGlobally: true, on: "--debug" },
-  ]
-  await fixture.settings.load()
-  const { actor, api } = startMachine(t, appLaunchOptionsMachine, connect, {
-    ...fixture,
-    appId,
-  })
-  await settle()
+async function openPage(t, fixture, id = appId) {
+  let machine
   const jsx = (type, props) => ({ type, props })
   const { AppLaunchOptionsPage } = component(
     "teams/launch-options/views/[_appid]/index",
     {
       "react/jsx-runtime": { jsx, jsxs: jsx },
       react: { useState: (initial) => [initial], useEffect() {} },
-      "@decky/ui": { useParams: () => ({ appid: appId }) },
-      "@zag-js/react": { useMachine: () => actor.service },
+      "@decky/ui": { useParams: () => ({ appid: id }) },
+      "@zag-js/react": {
+        useMachine(definition, props) {
+          machine ??= startMachine(t, definition, connect, props)
+          return machine.actor.service
+        },
+      },
       "launch-options-core/machines": machines,
       "../../../../components/plugin-provider": {
         usePlugin: () => fixture,
@@ -86,10 +80,27 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
       "../../components/launch-option-list": { LaunchOptionList: "list" },
     },
   )
-  function page() {
+  function render() {
     const root = AppLaunchOptionsPage()
-    return root.type(root.props).props.children.props.children.props
+    return root.type(root.props)
   }
+  render()
+  await settle()
+  return {
+    ...machine,
+    page: () => render().props.children.props.children.props,
+  }
+}
+
+test("Decky opens Local with a live Active tab on its left and omits empty scopes", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "parent", name: "Video", group: "Graphics", on: "--video" },
+    { id: "fps", name: "Video FPS", group: "Graphics", off: "--no-fps" },
+    { id: "debug", name: "Debug", enableGlobally: true, on: "--debug" },
+  ]
+  await fixture.settings.load()
+  const { api, page } = await openPage(t, fixture)
   const { tabs, activeTab, onShowTab, autoFocusContents } = page()
   assert.equal(activeTab, "local")
   assert.equal(autoFocusContents, true)
@@ -136,6 +147,46 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   onShowTab("local")
   await settle()
   assert.equal(page().activeTab, "local")
+})
+
+test("Decky uses the route's app name for backup deletion and tolerates missing Steam metadata", async (t) => {
+  const fixture = setup(t)
+  await fixture.settings.load()
+  const notes = []
+  fixture.onNotify = (note) => notes.push(note)
+  fixture.store.subscribeApp = (id, notify) => {
+    notify({
+      ...fixture.store.snapshot(),
+      appId: id,
+      profileKey: fixture.store.toProfileKey(id),
+    })
+    return () => {}
+  }
+  globalThis.window = {
+    appStore: {
+      GetAppOverviewByAppID(id) {
+        if (id === 400) return { display_name: "Portal" }
+        throw new Error("Steam is loading")
+      },
+    },
+  }
+  t.after(() => delete globalThis.window)
+  for (const [id, name] of [
+    ["400", "Portal"],
+    ["620", "this app"],
+  ]) {
+    const { api, actor } = await openPage(t, fixture, id)
+    api().requestDeleteAllBackups()
+    await settle()
+    api().confirm()
+    await settle()
+    assert.deepEqual(notes.pop(), {
+      tone: "success",
+      title: "Deleted original launch options backups",
+      body: `All original launch options backups for ${name} have been deleted.`,
+    })
+    actor.stop()
+  }
 })
 
 test("Decky highlights the active Off command while a blank selection stays uncolored", async (t) => {

@@ -61,7 +61,15 @@ for (const mode of ["warning", "late", "aborted"]) {
       } else {
         assert.deepEqual(
           notices.slice(1),
-          active ? [{ tone: "success", title: "Recipe imported" }] : [],
+          active
+            ? [
+                {
+                  tone: "success",
+                  title: "Recipe imported",
+                  body: "The recipe has been imported.",
+                },
+              ]
+            : [],
         )
       }
     },
@@ -90,7 +98,13 @@ test("inline errors keep the review open and only a successful retry notifies", 
   api().submit()
   await settle()
   assert.equal(api().state, "closed")
-  assert.deepEqual(notices, [{ tone: "success", title: "Recipe imported" }])
+  assert.deepEqual(notices, [
+    {
+      tone: "success",
+      title: "Recipe imported",
+      body: "The recipe has been imported.",
+    },
+  ])
 })
 
 test("a review deactivated before its queued save result cannot notify or close its host", async (t) => {

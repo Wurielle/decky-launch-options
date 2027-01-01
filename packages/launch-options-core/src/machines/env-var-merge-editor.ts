@@ -2,6 +2,7 @@ import { createMachine, type Params, type Service } from "@zag-js/core"
 import { isEqual } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
+import { notificationName } from "./notification.ts"
 import {
   type ConfirmationEvent,
   connectConfirmation,
@@ -78,10 +79,13 @@ function reconcileCreate({ prop, context, refs }: EditorParams) {
 
 // Bind the existing recipes to the promise for this particular save.
 function actions(
-  { prop, send }: EditorParams,
+  { prop, send, context }: EditorParams,
   operation: "create" | "update" | "delete",
 ) {
   const notify = prop("onNotify")
+  const name =
+    notificationName(context.get("data")?.name) ??
+    "The environment variable merge"
   return createEnvironmentVariableMergeActions(async (recipe) => {
     try {
       await prop("settings").update(recipe)
@@ -102,12 +106,11 @@ function actions(
     if (operation === "create") send({ type: "SUBMIT_DONE", success: true })
     if (operation === "delete") prop("onDelete")?.()
     if (operation !== "update") {
+      const action = operation === "create" ? "added" : "removed"
       notify?.({
         tone: "success",
-        title:
-          operation === "create"
-            ? "Environment variable merge added"
-            : "Environment variable merge removed",
+        title: `Environment variable merge ${action}`,
+        body: `${name} has been ${action}.`,
       })
     }
   })

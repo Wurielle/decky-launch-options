@@ -3,6 +3,7 @@ import { sortBy } from "es-toolkit"
 import type { Notification } from "../adapters/index.ts"
 import type { SettingsService } from "../settings-service.ts"
 import { connectConfirmation, matchesConfirmation } from "./confirmation.ts"
+import { notificationName } from "./notification.ts"
 import {
   createLaunchOptionActions,
   resolveImportDefaults,
@@ -17,14 +18,34 @@ import {
 
 export type RecipeInput = Partial<Recipe> | Partial<LaunchOption>[]
 
+function importSuccess(input: RecipeInput): Notification {
+  if (!Array.isArray(input)) {
+    const name = notificationName(input.name)
+    return {
+      tone: "success",
+      title: "Recipe imported",
+      body: `${name ?? "The"} recipe has been imported.`,
+    }
+  }
+  if (input.length === 1) {
+    const name = notificationName(input[0]?.name) ?? "The launch option"
+    return {
+      tone: "success",
+      title: "Launch option imported",
+      body: `${name} has been imported.`,
+    }
+  }
+  return {
+    tone: "success",
+    title: "Launch options imported",
+    body: `${input.length} launch options have been imported.`,
+  }
+}
+
 function preview(input: RecipeInput) {
   const recipe = Array.isArray(input) ? { launchOptions: input } : input
   return {
-    successTitle: Array.isArray(input)
-      ? input.length === 1
-        ? "Launch option imported"
-        : "Launch options imported"
-      : "Recipe imported",
+    success: importSuccess(input),
     launchOptions: sortBy(
       (recipe.launchOptions ?? []).map(launchOptionFactory),
       ["name"],
@@ -340,7 +361,7 @@ export const recipeImportMachine = createMachine<RecipeImportSchema>({
                   title: "Recipe import warning",
                   body: event.warning,
                 }
-              : { tone: "success", title: context.get("preview").successTitle },
+              : context.get("preview").success,
           )
       },
     },

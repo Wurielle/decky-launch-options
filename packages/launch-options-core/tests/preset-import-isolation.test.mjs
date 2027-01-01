@@ -461,7 +461,13 @@ async function recoveryFixture(t, options, states, launchOptions) {
       await settings.flush()
       await settle()
       assert.equal(review.api().state, "closed", review.api().error)
-      assert.deepEqual(notices, [{ tone: "success", title: "Recipe imported" }])
+      assert.deepEqual(notices, [
+        {
+          tone: "success",
+          title: "Recipe imported",
+          body: "Renderer recipe has been imported.",
+        },
+      ])
       await settings.load()
       const saved = settings.store.state
       assert.deepEqual(

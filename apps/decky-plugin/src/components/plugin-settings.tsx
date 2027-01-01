@@ -25,7 +25,11 @@ export function PluginSettings() {
     try {
       preferences.setState(update)
     } catch {
-      onNotify({ tone: "error", title: "Unable to save plugin preferences" })
+      onNotify({
+        tone: "error",
+        title: "Unable to save plugin preferences",
+        body: "Your plugin preferences could not be saved.",
+      })
     }
   }
   const { autoManageByScope, useHierarchy, showCommands, launchOptionSort } =

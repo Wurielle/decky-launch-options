@@ -258,7 +258,8 @@ for (const reload of [false, true]) {
         ...fixture,
         settings: owner,
         appId,
-        onNotify: (n) => notices.push(n.tone),
+        appName: reload ? undefined : "Night Flight",
+        onNotify: (n) => notices.push(n),
       })
       await settle()
       api().requestDeleteAllBackups()
@@ -276,7 +277,15 @@ for (const reload of [false, true]) {
       gate.resolve()
       await Promise.all([saving, later])
       await settle()
-      assert.deepEqual(notices, ["success"])
+      assert.deepEqual(notices, [
+        {
+          tone: "success",
+          title: "Deleted original launch options backups",
+          body: reload
+            ? "All original launch options backups for this app have been deleted."
+            : "All original launch options backups for Night Flight have been deleted.",
+        },
+      ])
       assert.deepEqual(
         platform.backups.map((b) => b.command),
         ["unrelated", "later"],

@@ -154,6 +154,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
     platform,
     sync,
     appId,
+    appName: state.game?.name,
     onNotify,
     loadSettings: false,
   })

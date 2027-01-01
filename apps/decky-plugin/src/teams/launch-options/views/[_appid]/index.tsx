@@ -382,10 +382,20 @@ export function AppLaunchOptionsPage() {
   return <AppLaunchOptions key={appid} appId={appid} />
 }
 
+function appName(appId: string) {
+  try {
+    return window.appStore?.GetAppOverviewByAppID?.(Number(appId))?.display_name
+  } catch {
+    // Steam's overview can be unavailable while the library is loading.
+    return undefined
+  }
+}
+
 function AppLaunchOptions({ appId }: { appId: string }) {
   const { settings, preferences, store, platform, sync, onNotify } = usePlugin()
   const service = useMachine(appLaunchOptionsMachine, {
     appId,
+    appName: appName(appId),
     settings,
     loadSettings: false,
     preferences,

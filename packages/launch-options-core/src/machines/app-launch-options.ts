@@ -23,6 +23,7 @@ import {
   matchesConfirmation,
 } from "./confirmation.ts"
 import type { LaunchOption } from "../shared.ts"
+import { notificationName } from "./notification.ts"
 import {
   effectiveLaunchOptionCommand,
   globalValueIds,
@@ -71,6 +72,7 @@ type Schema = {
     sync: ReturnType<typeof createLaunchOptionsSyncService>
     preferences: PreferencesStore
     appId: string
+    appName?: string
     /** Set to false when the host owns loading, retries and error feedback. */
     loadSettings?: boolean
     onNotify?: (notification: Notification) => void
@@ -565,11 +567,13 @@ function execute(params: Params<Schema>) {
   let active = true
   async function run(): Promise<Notification | undefined> {
     if (event.type === "CONFIRM") {
+      const name = notificationName(prop("appName")) ?? "this app"
       context.set("pending", null)
       await settings.deleteAllBackups(key)
       return {
         tone: "success",
         title: "Deleted original launch options backups",
+        body: `All original launch options backups for ${name} have been deleted.`,
       }
     }
     if (event.type === "BROWSE_OVERRIDE") {
