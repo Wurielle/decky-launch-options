@@ -168,15 +168,21 @@ test("Decky keeps legacy opt-outs and UI choices while isolating management by S
   first.save({
     ...original,
     showCommands: true,
+    defaultTab: "active",
     autoManageByScope: { steam: true, "steam-non-steam": false },
   })
   current = 43
   assert.throws(() => first.save(original), /Library changed/)
-  assert.deepEqual(second.load(), { ...original, showCommands: true })
+  assert.deepEqual(second.load(), {
+    ...original,
+    showCommands: true,
+    defaultTab: "active",
+  })
   second.save({ ...second.load(), useHierarchy: false })
   current = 42
   assert.deepEqual(first.load(), {
     showCommands: true,
+    defaultTab: "active",
     useHierarchy: false,
     autoManageByScope: { steam: true, "steam-non-steam": false },
   })

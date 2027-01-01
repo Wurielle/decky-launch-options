@@ -621,6 +621,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   await screen.findByText("Skylight")
   fireEvent.click(screen.getByText("Settings"))
   const settings = within(await screen.findByRole("dialog"))
+  const defaultTab = settings.getByRole("combobox", { name: "Default tab" })
   const sort = settings.getByRole("combobox", { name: "Sort launch options" })
   const redists = settings.getByLabelText("Show redistributables")
   const theme = settings.getByRole("combobox", { name: "Theme" })
@@ -634,7 +635,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
       .getByRole("dialog")
       .querySelectorAll('button, input[type="checkbox"]'),
   )
-  expect(controls[0]).toBe(sort)
+  expect(controls.slice(0, 2)).toEqual([defaultTab, sort])
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
@@ -1715,7 +1716,7 @@ const groupButton = (name: string) =>
 const groupCount = (name: string) =>
   groupButton(name).lastElementChild?.textContent
 
-test("places Active above Local but opens each app on Local", async () => {
+test("places Active above Local but opens each app on Local by default", async () => {
   const api = start()
   await openEditor()
   const active = groupButton("Active")
@@ -1731,6 +1732,59 @@ test("places Active above Local but opens each app on Local", async () => {
   await screen.findByRole("heading", { name: "All apps" })
   await openEditor()
   expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("Default tab saves immediately and only changes future app visits", async () => {
+  const key = "dlo.desktop.preferences"
+  const previous = JSON.stringify({
+    launchOptionSort: "local-active",
+    showCommands: true,
+  })
+  localStorage.setItem(key, previous)
+  const api = start()
+  await openEditor()
+  expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
+  expect(localStorage.getItem(key)).toBe(previous)
+  fireEvent.click(button("Settings"))
+  const tab = await screen.findByRole("combobox", { name: "Default tab" })
+  expect(tab.textContent).toBe("Local")
+  fireEvent.click(tab)
+  const list = within(await openListbox())
+  expect(
+    list.getAllByRole("option", { hidden: true }).map((row) => row.textContent),
+  ).toEqual(["Local", "Active"])
+  fireEvent.click(list.getByText("Active"))
+  await waitFor(() => expect(tab.textContent).toBe("Active"))
+  const saved = localStorage.getItem(key)!
+  expect(JSON.parse(saved)).toMatchObject({
+    defaultTab: "active",
+    launchOptionSort: "local-active",
+    showCommands: true,
+  })
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true")
+  fireEvent.click(button("Back to apps"))
+  await screen.findByRole("heading", { name: "All apps" })
+  fireEvent.click(button("Settings"))
+  expect(
+    (await screen.findByRole("combobox", { name: "Default tab" })).textContent,
+  ).toBe("Active")
+  fireEvent.click(button("Close settings"))
+  await openEditor()
+  expect(groupButton("Active").getAttribute("aria-pressed")).toBe("true")
+  fireEvent.click(groupButton("Local"))
+  await waitFor(() =>
+    expect(groupButton("Local").getAttribute("aria-pressed")).toBe("true"),
+  )
+  fireEvent.click(button("Back to apps"))
+  await openEditor()
+  expect(groupButton("Active").getAttribute("aria-pressed")).toBe("true")
+  expect(localStorage.getItem(key)).toBe(saved)
+  expect(localStorage.getItem("dlo.desktop.steam.1234")).toBeNull()
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
 
@@ -4629,10 +4683,11 @@ test.each([
         .getByRole("button", { name: "Developer options" })
         .getAttribute("aria-expanded"),
     ).toBe("false")
-    const sort = dialog.getByRole("combobox", { name: "Sort launch options" })
+    const defaultTab = dialog.getByRole("combobox", { name: "Default tab" })
     expect(copy.closest("fieldset")?.firstElementChild).toBe(copy)
     expect(
-      copy.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING,
+      copy.compareDocumentPosition(defaultTab) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
     act(() => copy.focus())
     fireEvent.click(copy)

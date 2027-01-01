@@ -149,6 +149,23 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   assert.equal(page().activeTab, "local")
 })
 
+test("Decky uses the saved default on entry and keeps manual tab changes local to the page", async (t) => {
+  const fixture = setup(t)
+  const { preferences, platform, settings, events } = fixture
+  platform.preferences.load = () => ({ defaultTab: "active" })
+  preferences.reload()
+  await settings.load()
+  const { page } = await openPage(t, fixture)
+  const active = page().tabs.find((tab) => tab.title === "Active")
+  assert.equal(page().activeTab, active.id)
+  page().onShowTab("local")
+  await settle()
+  assert.equal(page().activeTab, "local")
+  assert.equal(preferences.state.defaultTab, "active")
+  assert.equal(platform.preferences.saved, undefined)
+  assert.deepEqual(events, [])
+})
+
 test("Decky uses the route's app name for backup deletion and tolerates missing Steam metadata", async (t) => {
   const fixture = setup(t)
   await fixture.settings.load()

@@ -168,9 +168,21 @@ test("settings controls persist the provider's preferences and adapter scopes", 
   await settings.load()
   renderProvider()
   const { PluginSettings } = component("plugin-settings", modules)
-  const [sort, scopes, hierarchy, commands] = PluginSettings().props.children
-  const dropdown = sort.props.children.props.children.props
+  const [tab, sort, scopes, hierarchy, commands] =
+    PluginSettings().props.children
   const field = (row) => row.props.children.props
+  const defaultTab = field(tab).children.props
+  const dropdown = field(sort).children.props
+  assert.equal(field(tab).label, "Default tab")
+  assert.equal(field(sort).label, "Sort launch options")
+  assert.deepEqual(defaultTab.rgOptions, [
+    { data: "local", label: "Local" },
+    { data: "active", label: "Active" },
+  ])
+  assert.equal(defaultTab.selectedOption, "local")
+  assert.equal(platform.preferences.saved, undefined)
+  defaultTab.onChange(defaultTab.rgOptions[1])
+  assert.equal(platform.preferences.saved.defaultTab, "active")
   assert.equal(dropdown.selectedOption, "global-active")
   assert.deepEqual(
     scopes.map((row) => field(row).label),
@@ -185,22 +197,46 @@ test("settings controls persist the provider's preferences and adapter scopes", 
     autoManageByScope: { games: true, other: true },
     useHierarchy: false,
     showCommands: false,
+    defaultTab: "active",
     launchOptionSort: "local-active",
   })
+})
+
+test("a failed preference save keeps the default tab unchanged and shows a critical toast", async (t) => {
+  const { platform, settings, renderProvider, modules, toasts } = fixture(t)
+  await settings.load()
+  renderProvider()
+  platform.preferences.save = () => {
+    throw new Error("quota")
+  }
+  const { PluginSettings } = component("plugin-settings", modules)
+  const tab = () =>
+    PluginSettings().props.children[0].props.children.props.children.props
+  assert.equal(tab().selectedOption, "local")
+  tab().onChange({ data: "active" })
+  assert.equal(tab().selectedOption, "local")
+  assert.deepEqual(toasts, [
+    {
+      title: "Unable to save plugin preferences",
+      body: "Your plugin preferences could not be saved.",
+      duration: 5000,
+      critical: true,
+    },
+  ])
 })
 
 test("management switches wait for verified settings while display switches stay editable", async (t) => {
   const { settings, renderProvider, modules } = fixture(t)
   const { PluginSettings } = component("plugin-settings", modules)
   renderProvider()
-  const [, scopes, hierarchy, commands] = PluginSettings().props.children
+  const [, , scopes, hierarchy, commands] = PluginSettings().props.children
   for (const row of scopes)
     assert.equal(row.props.children.props.disabled, true)
   for (const row of [hierarchy, commands])
     assert.ok(!row.props.children.props.disabled)
   await settings.load()
   renderProvider()
-  for (const row of PluginSettings().props.children[1])
+  for (const row of PluginSettings().props.children[2])
     assert.equal(row.props.children.props.disabled, false)
 })
 
@@ -213,7 +249,12 @@ test("settings hide all scope toggles when the store cannot auto-manage", async 
   const rows = PluginSettings().props.children.flat().filter(Boolean)
   assert.deepEqual(
     rows.map((row) => row.props.children.props.label),
-    ["Sort launch options", "Enable hierarchy display", "Show commands"],
+    [
+      "Default tab",
+      "Sort launch options",
+      "Enable hierarchy display",
+      "Show commands",
+    ],
   )
 })
 

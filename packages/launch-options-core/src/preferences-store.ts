@@ -27,6 +27,7 @@ export function createPreferencesStore(
       showCommands: false,
       launchOptionSort: "global-active",
       ...saved,
+      defaultTab: saved.defaultTab === "active" ? "active" : "local",
       autoManageByScope: {
         ...Object.fromEntries(
           scopes.map((scope) => [scope.id, scope.defaultEnabled]),

@@ -647,14 +647,20 @@ function execute(params: Params<Schema>) {
 
 export const appLaunchOptionsMachine = createMachine<Schema>({
   initialState: () => "loading",
-  context: ({ bindable }) => ({
+  context: ({ bindable, prop }) => ({
     confirmationId: bindable(() => ({ defaultValue: 0, sync: true })),
     snapshot: bindable<StoreAppSnapshot | null>(() => ({
       defaultValue: null,
       sync: true,
     })),
     revision: bindable(() => ({ defaultValue: 0 })),
-    tab: bindable(() => ({ defaultValue: "local", sync: true })),
+    tab: bindable(() => ({
+      defaultValue:
+        prop("preferences").state.defaultTab === "active"
+          ? activeViewId
+          : "local",
+      sync: true,
+    })),
     pending: bindable<Pending | null>(() => ({
       defaultValue: null,
       sync: true,

@@ -41,7 +41,7 @@ import {
 import { ErrorBanner, StateMessage } from "./state-message"
 import { useStore } from "@tanstack/react-store"
 import { isSteamAccount } from "launch-options-core/account-preferences"
-import type { LaunchOptionSort } from "launch-options-core/adapters"
+import type { DefaultTab, LaunchOptionSort } from "launch-options-core/adapters"
 import { desktopFont, themeOptions, useDesktopTheme } from "./theme"
 import { DesktopSelect } from "./desktop-select"
 import { DesktopSwitches, type DesktopPreferences } from "./desktop-preferences"
@@ -159,6 +159,22 @@ function LibrarySettings({
                       Unable to save preferences.
                     </StateMessage>
                   )}
+                  <DesktopSelect
+                    inSettings
+                    label="Default tab"
+                    items={[
+                      { value: "local", label: "Local" },
+                      { value: "active", label: "Active" },
+                    ]}
+                    value={prefs.defaultTab}
+                    onChange={(value) =>
+                      save(() =>
+                        preferences.setState((state) => {
+                          state.defaultTab = value as DefaultTab
+                        }),
+                      )
+                    }
+                  />
                   <DesktopSelect
                     inSettings
                     label="Sort launch options"

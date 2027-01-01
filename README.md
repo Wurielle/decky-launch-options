@@ -178,6 +178,11 @@ Open the plugin tab to manage your launch options and create a new launch option
 
 On your app page, click on the settings button and click on **Launch Options**.
 
+Launch Options opens on **Local** by default. To start on **Active**, change
+**Default tab** above **Sort launch options** in the plugin panel. The change
+takes effect the next time you open an app's launch options. Switching tabs
+while editing leaves your default unchanged.
+
 ![Screenshot of the settings for an app in Steam](./assets/app-page.png)
 
 ![Screenshot of the Decky Launch Options plugin on the Steam Deck](./assets/screenshot.png)
@@ -779,7 +784,10 @@ The installed app and development build share one window per desktop session.
 Choose **Quit** in the tray before switching builds. A repeat login launch
 leaves the existing window as it is.
 
-Select a card to edit its launch options. Use **Back to apps** to return to the same search
+Select a card to edit its launch options. In **Settings → Default tab**, choose
+**Local** (the default) or **Active** for the next time you open an app.
+Desktop and Decky remember this choice separately.
+Use **Back to apps** to return to the same search
 and view. The sidebar opens **Recipe store**, the global **Launch options** manager and
 **Env. variable merges**. Each app has its own **Presets** page.
 The desktop editor uses `launch-options-core` for option definitions, groups, dropdowns and

@@ -6,8 +6,13 @@ import {
   ToggleField,
 } from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
-import type { LaunchOptionSort } from "launch-options-core/adapters"
+import type { DefaultTab, LaunchOptionSort } from "launch-options-core/adapters"
 import { usePlugin } from "./plugin-provider"
+
+const defaultTabOptions: Array<{ data: DefaultTab; label: string }> = [
+  { data: "local", label: "Local" },
+  { data: "active", label: "Active" },
+]
 
 const launchOptionSortOptions: Array<{
   data: LaunchOptionSort
@@ -32,11 +37,29 @@ export function PluginSettings() {
       })
     }
   }
-  const { autoManageByScope, useHierarchy, showCommands, launchOptionSort } =
-    useStore(preferences)
+  const {
+    autoManageByScope,
+    useHierarchy,
+    showCommands,
+    defaultTab,
+    launchOptionSort,
+  } = useStore(preferences)
 
   return (
     <>
+      <PanelSectionRow>
+        <Field childrenLayout="below" label="Default tab">
+          <Dropdown
+            rgOptions={defaultTabOptions}
+            selectedOption={defaultTab}
+            onChange={(option: SingleDropdownOption) => {
+              save((state) => {
+                state.defaultTab = option.data as DefaultTab
+              })
+            }}
+          />
+        </Field>
+      </PanelSectionRow>
       <PanelSectionRow>
         <Field childrenLayout={"below"} label={"Sort launch options"}>
           <Dropdown
