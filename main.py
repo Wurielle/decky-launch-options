@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from copy import deepcopy
 from datetime import datetime
 import json
 import os
@@ -20,17 +21,19 @@ if str(PLUGIN_DIR) not in sys.path:
 # and add the `decky-loader/plugin/imports` path to `python.analysis.extraPaths` in `.vscode/settings.json`
 import decky
 from py_modules import vdf
+import run as storage
+import runner_install
 
 DECKY_USER_HOME = getattr(decky, "DECKY_USER_HOME", str(Path.home()))
 SETTINGS_FOLDER_NAME = '.dlo'
-SETTINGS_FOLDER_PATH = os.path.join(os.path.expanduser('~'), SETTINGS_FOLDER_NAME)
+SETTINGS_FOLDER_PATH = os.path.join(DECKY_USER_HOME, SETTINGS_FOLDER_NAME)
 SETTINGS_BACKUP_FOLDER_PATH = f"{SETTINGS_FOLDER_PATH}.backup"
 SETTINGS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'settings.json')}"
 DEBUG_LOG_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'debug.log')}"
 BACKUPS_PATH = f"{os.path.join(SETTINGS_FOLDER_PATH, 'backups')}"
 JSON_FILE_LOCK = threading.RLock()
 
-PY_LAUNCHER_PATH = os.path.join(decky.DECKY_PLUGIN_DIR, "run.py")
+PY_LAUNCHER_PATH = os.path.join(SETTINGS_FOLDER_PATH, "run.py")
 
 SH_COMMAND_NAME = "run"
 SHORT_SH_COMMAND_PATH = os.path.join('~', SETTINGS_FOLDER_NAME, SH_COMMAND_NAME)
@@ -64,106 +67,69 @@ class Plugin:
         if folder_path.exists() or not backup_folder_path.is_dir():
             return
 
-        shutil.copytree(backup_folder_path, folder_path)
+        with runner_install.directory(backup_folder_path):
+            shutil.copytree(backup_folder_path, folder_path, symlinks=True)
 
     def _backup_settings_folder(self):
-        folder_path = Path(SETTINGS_FOLDER_PATH)
-        backup_folder_path = Path(SETTINGS_BACKUP_FOLDER_PATH)
-
-        if not folder_path.is_dir():
+        folder = Path(SETTINGS_FOLDER_PATH)
+        backup = Path(SETTINGS_BACKUP_FOLDER_PATH)
+        if not folder.is_dir():
             return
 
-        if backup_folder_path.exists():
-            shutil.rmtree(backup_folder_path)
+        with runner_install.library_lock(folder):
+            previous = backup.with_name(f"{backup.name}.previous-{uuid.uuid4().hex}")
+            staging = backup.with_name(f"{backup.name}.tmp-{uuid.uuid4().hex}")
+            if backup.is_symlink() or (backup.exists() and not backup.is_dir()):
+                raise RuntimeError(f"Expected a backup directory: {backup}")
+            # Never follow user links, remove an existing backup or change
+            # the active launcher when the plugin is uninstalled.
+            shutil.copytree(folder, staging, symlinks=True)
+            if backup.exists():
+                backup.rename(previous)
+            try:
+                staging.rename(backup)
+            except OSError:
+                if previous.exists() and not backup.exists():
+                    previous.rename(backup)
+                raise
 
-        shutil.copytree(folder_path, backup_folder_path)
+    def _install_runner(self):
+        self._restore_settings_folder_backup()
+        folder = Path(SETTINGS_FOLDER_PATH)
+        with runner_install.library_lock(folder) as info:
+            runner_install.install(folder.parent, runner_install.packaged_files(PLUGIN_DIR),
+                                   (info.st_dev, info.st_ino))
 
     async def prepare(self):
-        self._restore_settings_folder_backup()
-
-        folder_path = Path(SETTINGS_FOLDER_PATH)
-        folder_path.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(self._install_runner)
         await self.backup_existing_original_launch_options()
 
-        try:
-            with open(FULL_SH_COMMAND_PATH, "w") as file:
-                file.write("#!/bin/bash\n")
-                file.write(f"if command -v python &> /dev/null && [ -f \"{PY_LAUNCHER_PATH}\" ]; then\n")
-                file.write(f"    exec python \"{PY_LAUNCHER_PATH}\" \"$@\"\n")
-                file.write("else\n")
-                file.write("    exec \"$@\"\n")
-                file.write("fi\n")
+    def _identity(self, expected=None, *, need_path=False, check_loaded=True):
+        home = Path(SETTINGS_PATH).parent.parent
+        user, root = storage.linux_account(home, need_path=need_path)
+        if ((expected is not None and (not storage.valid_account(expected) or user != expected))
+                or (check_loaded and getattr(self, "_account", user) != user)):
+            raise RuntimeError("The active account changed. Refresh before editing.")
+        return user, root
 
-            current_stat = os.stat(FULL_SH_COMMAND_PATH)
-            os.chmod(FULL_SH_COMMAND_PATH, current_stat.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        except (OSError, IOError) as e:
-            raise RuntimeError(f"Failed to create or configure launcher script: {e}")
+    def _steam_config(self, name, expected=None):
+        user, root = self._identity(expected, need_path=True)
+        for part in ("userdata", str(user), "config"):
+            root = root / part
+            storage.checked_path(root, directory=True)
+        path = root / name
+        if not storage.checked_path(path):
+            raise FileNotFoundError(f"{name} not found at: {path}")
+        return path
 
     async def get_steam_path(self) -> Path:
-        steam_paths = [
-            Path.home() / ".steam" / "steam",
-            Path.home() / ".local" / "share" / "Steam",
-            Path("/usr/share/steam"),
-            Path.home() / ".steam" / "root",
-            Path.home() / "snap" / "steam" / "common" / ".steam" / "steam",
-            Path("/var/lib/flatpak/app/com.valvesoftware.Steam/home/.steam/steam"),
-            Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / "home" / ".steam" / "steam",
-        ]
-
-        for path in steam_paths:
-            if path.exists():
-                return path
-
-        raise FileNotFoundError("Steam installation not found")
+        return self._identity(need_path=True)[1]
 
     async def get_localconfig_vdf_path(self) -> Path:
-        userdata_path = (await self.get_steam_path()) / "userdata"
+        return self._steam_config("localconfig.vdf")
 
-        if not userdata_path.exists():
-            raise FileNotFoundError(f"Steam userdata directory not found at: {userdata_path}")
-
-        try:
-            # Find user directories (numeric directories)
-            user_dirs = [d for d in userdata_path.iterdir() if d.is_dir() and d.name.isdigit()]
-        except PermissionError as e:
-            raise PermissionError(f"Permission denied accessing userdata directory: {userdata_path}") from e
-
-        if not user_dirs:
-            raise FileNotFoundError("No Steam user directories found")
-
-        # Use the most recently modified user directory
-        user_dir = max(user_dirs, key=lambda x: x.stat().st_mtime)
-        localconfig_path = user_dir / "config" / "localconfig.vdf"
-
-        if not localconfig_path.exists():
-            raise FileNotFoundError(f"localconfig.vdf not found at: {localconfig_path}")
-
-        return localconfig_path
-
-    async def get_shortcuts_vdf_paths(self):
-        userdata_path = (await self.get_steam_path()) / "userdata"
-
-        if not userdata_path.exists():
-            raise FileNotFoundError(
-                f"Steam userdata directory not found at: {userdata_path}"
-            )
-
-        try:
-            user_dirs = [
-                d for d in userdata_path.iterdir()
-                if d.is_dir() and d.name.isdigit()
-            ]
-        except PermissionError as e:
-            raise PermissionError(
-                f"Permission denied accessing userdata directory: {userdata_path}"
-            ) from e
-
-        user_dirs.sort(key=lambda x: x.stat().st_mtime, reverse=True)
-        return [
-            user_dir / "config" / "shortcuts.vdf"
-            for user_dir in user_dirs
-            if (user_dir / "config" / "shortcuts.vdf").exists()
-        ]
+    async def get_shortcuts_vdf_paths(self, expected_account=None):
+        return [self._steam_config("shortcuts.vdf", expected_account)]
 
     def _to_uint32(self, value):
         return int(value) & 0xFFFFFFFF
@@ -228,15 +194,11 @@ class Plugin:
 
         return None
 
-    async def get_shortcut_launch_options(self, appid):
+    async def get_shortcut_launch_options(self, appid, expected_account=None):
         try:
-            shortcuts_vdf_paths = await self.get_shortcuts_vdf_paths()
-            return await asyncio.to_thread(
-                self._get_shortcut_launch_options,
-                appid,
-                shortcuts_vdf_paths,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
+            paths = await self.get_shortcuts_vdf_paths(expected_account)
+            return await asyncio.to_thread(self._get_shortcut_launch_options, appid, paths)
+        except (OSError, IOError, TypeError) as e:
             log(f"Failed to get shortcut launch options for {appid}: {e}")
             return None
 
@@ -274,59 +236,138 @@ class Plugin:
         self._sync_json_directory(path.parent)
         log(f"Unreadable {path} copied to {backup_path}")
 
-    def _write_json(self, file_path, data):
+    def _atomic_write(self, path, data, *, legacy=False, verify=None):
+        meta = storage.checked_path(path)
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        stream = temporary.open('xb') if isinstance(data, bytes) else temporary.open('x', encoding='utf-8')
         try:
-            with JSON_FILE_LOCK:
-                # Replace a symlink's target, preserving the link itself.
-                path = Path(file_path).resolve()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    mode = stat.S_IMODE(path.stat().st_mode)
-                except FileNotFoundError:
-                    mode = None
+            with stream:
+                if meta is not None or not legacy:
+                    os.fchmod(stream.fileno(), stat.S_IMODE(meta.st_mode) if meta else 0o600)
+                if isinstance(data, bytes):
+                    stream.write(data)
+                else:
+                    json.dump(data, stream, indent=4, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if legacy:
+                self._read_legacy(path)
+            if verify:
+                verify()
+            os.replace(temporary, path)
+            self._sync_json_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
 
-                temporary_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-                # 'x' respects the creation umask, unlike a fixed chmod(0644).
-                temporary_file = temporary_path.open('x', encoding='utf-8')
-                try:
-                    with temporary_file as f:
-                        if mode is not None:
-                            os.fchmod(f.fileno(), mode)
-                        json.dump(data, f, indent=4)
-                        f.flush()
-                        os.fsync(f.fileno())
-                    # A failed preservation must also block direct saves, even
-                    # if the caller ignored an earlier read failure.
-                    self._read_json(path)
-                    os.replace(temporary_path, path)
-                    self._sync_json_directory(path.parent)
-                finally:
-                    with contextlib.suppress(OSError):
-                        temporary_path.unlink()
-        except (OSError, IOError, TypeError) as e:
-            log(f"Failed to write JSON to {file_path}: {e}")
-            raise
+    def _read_legacy(self, path):
+        # Keep recovery for old, completely unscoped installations only.
+        if (storage.checked_path(path.parent / "stores", directory=True)
+                or storage.checked_path(path.parent / storage.PENDING)):
+            raise ValueError(storage.ACCOUNT_ERROR)
+        contents = storage.read_bytes(path)
+        if contents is None:
+            return None
+        try:
+            data = storage.decode_settings(contents)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._preserve_corrupt_json(path, contents, stat.S_IMODE(path.stat().st_mode))
+            return None
+        storage.validate_settings(data)
+        return data
 
-    def _read_json(self, file_path):
-        with JSON_FILE_LOCK:
-            path = Path(file_path).resolve()
-            try:
-                with path.open('rb') as f:
-                    contents = f.read()
-                    mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
-            except FileNotFoundError:
-                return None
+    def _ensure_directory(self, root, path):
+        for part in path.relative_to(root).parts:
+            root = root / part
+            if not storage.checked_path(root, directory=True):
+                root.mkdir(mode=0o700)
+                self._sync_json_directory(root.parent)
 
-            try:
-                return json.loads(contents.decode('utf-8'))
-            except ValueError:
-                # Copy the bytes we read, never rename a possibly newer file.
-                # Keep the original in place until a successful atomic save.
-                self._preserve_corrupt_json(path, contents, mode)
-                return None
+    def _project(self, root, pending):
+        user = pending["accountId"]
+        folder = storage.account_path(root, user)
+        self._ensure_directory(root, folder)
+        storage.checked_path(folder / "settings.json")
+        # A first migration commits ownership of the old history together
+        # with the profiles. If interrupted, another account can finish it.
+        if storage.unversioned_root(root):
+            self._history_root(root, user, False, action="claim")
+        self._atomic_write(folder / "settings.json", pending["account"])
+        self._atomic_write(root / "settings.json", pending["global"])
+        (root / storage.PENDING).unlink()
+        self._sync_json_directory(root)
+
+    def _recover(self, root):
+        pending = storage.pending_settings(root)
+        if pending:
+            self._project(root, pending)
+
+    def _check_snapshot(self, settings):
+        if hasattr(self, "_revision") and self._revision != settings:
+            raise RuntimeError("The launch options library changed. Refresh before editing.")
+
+    def _write_json(self, file_path, data, expected_account=None):
+        path = Path(file_path)
+        root = path.parent
+        with JSON_FILE_LOCK, runner_install.library_lock(root) as lock:
+            user, _ = self._identity(expected_account)
+            storage.validate_settings(data)
+            if user is None:
+                if hasattr(self, "_revision"):
+                    self._check_snapshot(self._read_legacy(path))
+                self._account = user
+                self._atomic_write(path, data, legacy=True, verify=self._identity)
+                if hasattr(self, "_revision"):
+                    self._revision = deepcopy(data)
+                return
+
+            self._recover(root)
+            previous, scoped = storage.read_library(root, user)
+            self._check_snapshot(previous)
+            self._commit(root, lock, user, previous, scoped, data)
+
+    def _commit(self, root, lock, user, previous, scoped, data, *, require_projection=False):
+        if "profiles" not in data or "launchOptions" not in data:
+            raise ValueError("Invalid launch options library.")
+        # Retain unknown global keys omitted by older frontend adapters.
+        catalog = {**(previous or {}), **data, "_dloVersion": 2}
+        account = {"profiles": catalog.pop("profiles")}
+        storage.validate_settings(catalog, catalog=True)
+        pending = {"store": "steam", "accountId": user, "global": catalog, "account": account}
+        self._history_root(root, user, scoped, action="preflight")
+        if not scoped and storage.checked_path(root / "run"):
+            runner_install.install(root.parent, runner_install.packaged_files(PLUGIN_DIR),
+                                   (lock.st_dev, lock.st_ino))
+        self._ensure_directory(root, storage.account_path(root, user))
+        if not scoped and previous is not None:
+            rollback = root / "settings.legacy.json"
+            existing = storage.read_bytes(rollback)
+            old = storage.read_bytes(root / "settings.json")
+            if existing is None:
+                self._atomic_write(rollback, old)
+            elif existing != old:
+                raise RuntimeError("An existing rollback copy conflicts with the launch options library.")
+        if storage.read_library(root, user) != (previous, scoped):
+            raise RuntimeError("The launch options library changed. Refresh before editing.")
+        # Verify after staging and syncing, immediately before publication.
+        # Replay of an already committed save always uses its recorded owner.
+        self._atomic_write(root / storage.PENDING, pending, verify=lambda: self._identity(user))
+        # Publishing the journal commits both files. Ordinary saves can
+        # defer projection. A history mutation needs the actual directory.
+        self._revision = deepcopy({**catalog, **account})
+        del self._revision["_dloVersion"]
+        self._account = user
+        try:
+            self._project(root, pending)
+        except OSError as error:
+            if require_projection:
+                raise
+            log(f"Settings saved. Projection will retry on the next write: {error}")
 
     async def has_shell_script(self):
-        return os.path.exists(FULL_SH_COMMAND_PATH)
+        return await asyncio.to_thread(
+            runner_install.ready, Path(SETTINGS_FOLDER_PATH).parent,
+            runner_install.packaged_files(PLUGIN_DIR),
+        )
 
     async def get_debug_log(self):
         path = Path(DEBUG_LOG_PATH)
@@ -338,20 +379,65 @@ class Plugin:
             return None
 
     async def get_info(self):
-        return info
+        try:
+            user, _ = await asyncio.to_thread(self._identity, check_loaded=False)
+        except (OSError, ValueError):
+            user = None
+        return {**info, "ACTIVE_USER": user}
 
-    async def set_settings(self, data):
-        return await asyncio.to_thread(self._write_json, SETTINGS_PATH, data)
+    async def set_settings(self, data, expected_account=None):
+        return await asyncio.to_thread(self._write_json, SETTINGS_PATH, data, expected_account)
 
-    async def get_settings(self):
-        return await asyncio.to_thread(self._read_json, SETTINGS_PATH)
+    def _load_settings(self, expected_account=None):
+        path = Path(SETTINGS_PATH)
+        with JSON_FILE_LOCK:
+            user, _ = self._identity(expected_account, check_loaded=False)
+            if not storage.checked_path(path.parent, directory=True):
+                result = None
+            elif user is None:
+                result = self._read_legacy(path)
+            else:
+                with runner_install.library_lock(path.parent):
+                    result, _ = storage.read_library(path.parent, user)
+            self._account = user
+            self._revision = deepcopy(result)
+            return result
 
-    def _get_backup_folder_path(self, appid):
+    async def get_settings(self, expected_account=None):
+        return await asyncio.to_thread(self._load_settings, expected_account)
+
+    def _history_root(self, root, user, scoped, *, action):
+        legacy = root / "backups"
+        if user is None:
+            storage.checked_path(legacy, directory=True)
+            return legacy
+        folder = storage.account_path(root, user)
+        target = folder / "backups"
+        exists = storage.checked_path(target, directory=True)
+        if scoped or not storage.checked_path(legacy, directory=True):
+            return target
+        if exists and any(target.iterdir()):
+            if any(legacy.iterdir()):
+                raise RuntimeError("Both legacy and account backup folders contain data. "
+                                   "Check the folders before saving.")
+            return target
+        if action == "list":
+            # An empty destination will be replaced by the legacy tree.
+            return legacy
+        if action == "claim":
+            self._ensure_directory(root, folder)
+            legacy.rename(target)
+            self._sync_json_directory(folder)
+            self._sync_json_directory(root)
+        return target
+
+    def _get_backup_folder_path(self, root, appid):
         appid = str(appid)
-        if not appid.isdigit():
+        if not appid.isascii() or not appid.isdigit():
             raise ValueError(f"Invalid Steam app id: {appid}")
-
-        return Path(BACKUPS_PATH) / appid
+        folder = root / appid
+        storage.checked_path(folder, directory=True)
+        return folder
 
     def _is_dlo_launch_options_command(self, command):
         return (
@@ -360,144 +446,163 @@ class Plugin:
             or FULL_SH_COMMAND_PATH in command
         )
 
-    def _should_backup_original_launch_options(self, appid, command):
-        if not isinstance(command, str) or not command.strip():
-            return False
+    def _write_backup(self, path, command, *, verify=None):
+        # Publish only a complete file. A timestamp collision or concurrent
+        # restoration must never overwrite an existing backup.
+        temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
+        stream = temporary.open("xb")
+        try:
+            with stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(command.encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            if verify:
+                verify()
+            os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
-        if self._is_dlo_launch_options_command(command):
-            return False
-
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
-            return True
-
-        return True
-
-    def _backup_original_launch_options(self, appid, command):
-        if not self._should_backup_original_launch_options(appid, command):
+    def _backup_original_launch_options(self, root, appid, command, user):
+        if not command.strip():
             return
-
-        backup_folder_path = self._get_backup_folder_path(appid)
-        backup_folder_path.mkdir(parents=True, exist_ok=True)
-
+        folder = self._get_backup_folder_path(root, appid)
+        self._ensure_directory(Path(SETTINGS_PATH).parent, folder)
         timestamp = datetime.now().astimezone().isoformat(timespec='microseconds')
-        backup_path = backup_folder_path / f"{timestamp}.txt"
-        backup_path.write_text(command, encoding='utf-8')
+        self._write_backup(folder / f"{timestamp}.txt", command, verify=lambda: self._identity(user))
 
-    def _backup_original_launch_options_with_existing(self, appid, command):
-        self._backup_existing_original_launch_options()
-        self._backup_original_launch_options(appid, command)
-
-    def _get_original_launch_options_backups(self, appid):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
+    def _get_original_launch_options_backups(self, root, appid):
+        folder = self._get_backup_folder_path(root, appid)
+        # glob() and exists() can hide permission errors. Only a missing
+        # directory is equivalent to an empty history.
+        try:
+            entries = list(folder.iterdir())
+        except FileNotFoundError:
             return []
-
         backups = []
-        for backup_path in backup_folder_path.glob("*.txt"):
-            try:
-                timestamp = datetime.fromisoformat(backup_path.stem)
-                backups.append({
-                    "id": backup_path.name,
-                    "date": timestamp.isoformat(),
-                    "command": backup_path.read_text(encoding='utf-8'),
-                })
-            except (OSError, IOError, ValueError):
+        for path in entries:
+            if path.suffix != ".txt":
                 continue
-
+            try:
+                timestamp = datetime.fromisoformat(path.stem)
+            except ValueError:
+                continue
+            contents = storage.read_bytes(path)
+            if contents is None:
+                raise OSError("Backup changed while reading.")
+            backups.append({
+                "id": path.name,
+                "date": timestamp.isoformat(),
+                "command": contents.decode("utf-8"),
+            })
         backups.sort(key=lambda backup: backup["date"], reverse=True)
         return backups
 
-    async def backup_original_launch_options(self, appid, command):
+    def _delete_original_launch_options_backups(self, root, appid, rows, backup_id):
+        folder = self._get_backup_folder_path(root, appid)
+        # Keep the original bytes and filenames available if an unlink
+        # fails partway through.
+        removed = []
         try:
-            await asyncio.to_thread(
-                self._backup_original_launch_options_with_existing,
-                appid,
-                command,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to backup original launch options for {appid}: {e}")
+            for row in rows:
+                if backup_id is None or row["id"] == backup_id:
+                    self._identity()
+                    (folder / row["id"]).unlink()
+                    removed.append(row)
+        except (OSError, RuntimeError, ValueError) as error:
+            failed = 0
+            for row in removed:
+                try:
+                    self._write_backup(folder / row["id"], row["command"])
+                except OSError:
+                    failed += 1
+            if failed:
+                raise RuntimeError(
+                    f"Deletion was incomplete. Could not restore {failed} backup(s). "
+                    "Reload to check the remaining backups."
+                ) from error
+            raise
 
-    async def get_original_launch_options_backups(self, appid):
+    def _history_operation(self, action, expected=None, appid=None, value=None):
+        path = Path(SETTINGS_PATH)
+        root = path.parent
+        if action != "seed" and (not str(appid).isascii() or not str(appid).isdigit()):
+            raise ValueError(f"Invalid Steam app id: {appid}")
         try:
-            return await asyncio.to_thread(
-                self._get_original_launch_options_backups,
-                appid,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to get original launch options backups for {appid}: {e}")
-            return []
+            if action == "list" and not storage.checked_path(root, directory=True):
+                self._identity(expected)
+                return []
+            with JSON_FILE_LOCK, runner_install.library_lock(root) as lock:
+                user, _ = self._identity(expected)
+                if user is None:
+                    if action == "seed":
+                        return
+                    settings, scoped = self._read_legacy(path), False
+                else:
+                    if action in ("save", "delete"):
+                        self._recover(root)
+                    settings, scoped = storage.read_library(root, user)
+                if action == "seed":
+                    # Preparing Decky must not claim or project legacy data.
+                    if scoped and not storage.pending_settings(root):
+                        history = self._history_root(root, user, True, action="claim")
+                        self._seed_history(history, settings, user)
+                    return
+                # Older clients may open a history dialog before loading
+                # settings. Bind subsequent deletion to that same account.
+                self._account = user
+                if action == "list":
+                    pending = storage.pending_settings(root)
+                    if pending and pending["accountId"] == user and storage.unversioned_root(root):
+                        scoped = False
+                    history = self._history_root(root, user, scoped, action="list")
+                else:
+                    self._check_snapshot(settings)
+                    if user and not scoped and settings is not None:
+                        self._commit(root, lock, user, settings, False, settings, require_projection=True)
+                        scoped = True
+                    self._identity(user)
+                    history = self._history_root(root, user, scoped, action="claim")
+                rows = self._get_original_launch_options_backups(history, appid)
+                if action == "list":
+                    return rows
+                if action == "delete":
+                    return self._delete_original_launch_options_backups(history, appid, rows, value)
+                self._seed_history(history, settings, user)
+                self._backup_original_launch_options(history, appid, value, user)
+        except UnicodeDecodeError as error:
+            raise RuntimeError("Cannot access ~/.dlo: Invalid UTF-8 in backup.") from error
+        except OSError as error:
+            raise RuntimeError(f"Cannot access ~/.dlo: {error.strerror or error}") from error
 
-    def _delete_original_launch_options_backup(self, appid, backup_id):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        backup_path = backup_folder_path / str(backup_id)
-        if (
-            backup_path.parent != backup_folder_path
-            or backup_path.suffix != ".txt"
-            or not backup_path.exists()
-        ):
+    async def backup_original_launch_options(self, appid, command, expected_account=None):
+        await asyncio.to_thread(self._history_operation, "save", expected_account, appid, command)
+
+    async def get_original_launch_options_backups(self, appid, expected_account=None):
+        return await asyncio.to_thread(self._history_operation, "list", expected_account, appid)
+
+    async def delete_original_launch_options_backup(self, appid, backup_id, expected_account=None):
+        if not isinstance(backup_id, str) or Path(backup_id).name != backup_id:
+            raise ValueError("Invalid backup ID.")
+        await asyncio.to_thread(self._history_operation, "delete", expected_account, appid, backup_id)
+
+    async def delete_original_launch_options_backups(self, appid, expected_account=None):
+        await asyncio.to_thread(self._history_operation, "delete", expected_account, appid)
+
+    def _seed_history(self, history, settings, user):
+        if storage.checked_path(history, directory=True):
             return
-
-        backup_path.unlink()
-
-    async def delete_original_launch_options_backup(self, appid, backup_id):
-        try:
-            await asyncio.to_thread(
-                self._delete_original_launch_options_backup,
-                appid,
-                backup_id,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to delete original launch options backup for {appid}: {e}")
-
-    def _delete_original_launch_options_backups(self, appid):
-        backup_folder_path = self._get_backup_folder_path(appid)
-        if not backup_folder_path.exists():
-            return
-
-        for backup_path in backup_folder_path.glob("*.txt"):
-            try:
-                backup_path.unlink()
-            except (OSError, IOError):
+        for appid, profile in (settings or {}).get("profiles", {}).items():
+            if not appid.isascii() or not appid.isdigit():
                 continue
-
-    async def delete_original_launch_options_backups(self, appid):
-        try:
-            await asyncio.to_thread(
-                self._delete_original_launch_options_backups,
-                appid,
-            )
-        except (OSError, IOError, TypeError, ValueError) as e:
-            log(f"Failed to delete original launch options backups for {appid}: {e}")
-
-    def _backup_existing_original_launch_options(self):
-        backups_path = Path(BACKUPS_PATH)
-        if backups_path.exists():
-            return
-
-        backups_path.mkdir(parents=True, exist_ok=True)
-        settings = self._read_json(SETTINGS_PATH)
-        profiles = settings.get("profiles") if isinstance(settings, dict) else None
-        if not isinstance(profiles, dict):
-            return
-
-        for appid, profile in profiles.items():
-            if not str(appid).isdigit():
-                continue
-
-            if not isinstance(profile, dict):
-                continue
-
-            original_launch_options = profile.get("originalLaunchOptions")
-            if not original_launch_options:
-                continue
-
-            self._backup_original_launch_options(appid, original_launch_options)
+            command = profile.get("originalLaunchOptions")
+            if isinstance(command, str) and not self._is_dlo_launch_options_command(command):
+                self._backup_original_launch_options(history, appid, command, user)
 
     async def backup_existing_original_launch_options(self):
         try:
-            await asyncio.to_thread(self._backup_existing_original_launch_options)
-        except (OSError, IOError, TypeError, ValueError) as e:
+            await asyncio.to_thread(self._history_operation, "seed")
+        except (RuntimeError, TypeError, ValueError) as e:
             log(f"Failed to backup existing original launch options: {e}")
 
     async def cleanup(self):
@@ -511,25 +616,8 @@ class Plugin:
         await self.cleanup()
 
     async def _uninstall(self):
-        try:
-            folder_path = Path(SETTINGS_FOLDER_PATH)
-            folder_path.mkdir(parents=True, exist_ok=True)
-
-            with open(FULL_SH_COMMAND_PATH, "w") as file:
-                file.write("#!/bin/bash\n")
-                file.write("exec \"$@\"\n")
-
-            current_stat = os.stat(FULL_SH_COMMAND_PATH)
-            os.chmod(FULL_SH_COMMAND_PATH, current_stat.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        except (OSError, IOError, PermissionError) as e:
-            log(f"Failed to update launcher script during uninstall: {e}")
-            raise
-
-        try:
-            self._backup_settings_folder()
-        except (OSError, IOError, PermissionError) as e:
-            log(f"Failed to backup settings during uninstall: {e}")
-            raise
+        # The desktop and games can keep using both launchers without Decky.
+        await asyncio.to_thread(self._backup_settings_folder)
 
     async def _migration(self):
         pass

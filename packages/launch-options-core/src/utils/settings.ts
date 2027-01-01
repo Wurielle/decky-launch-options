@@ -1,9 +1,11 @@
 import type { WritableDraft } from "immer"
+import { isEqual } from "es-toolkit"
 import { v4 as uuid } from "uuid"
 import {
   defaultEnvironmentVariableMerges,
   environmentVariableMergeFactory,
   type LaunchOption,
+  type Profile,
   profileFactory,
   type Settings,
   type StoredSettings,
@@ -156,6 +158,44 @@ export function normalizeSettings(
   }
 }
 
+// A shared catalog can be present before this account has migrated any
+// profiles. Accept equivalent catalogs regardless of JSON property order.
+export function mergeAccountSettings(
+  current: StoredSettings,
+  legacy: StoredSettings,
+) {
+  const { profiles, ...catalog } = normalizeSettings(current)
+  const { profiles: imported, ...previous } = normalizeSettings(legacy)
+  const conflict = (
+    existing: Record<string, unknown>,
+    incoming: Record<string, unknown>,
+  ) =>
+    Object.entries(incoming).some(
+      ([key, value]) =>
+        Object.prototype.hasOwnProperty.call(existing, key) &&
+        !isEqual(existing[key], value),
+    )
+  const extras = ({
+    profiles,
+    launchOptions,
+    environmentVariableMerges,
+    envVariableMerges,
+    ...rest
+  }: StoredSettings) => rest
+  if (
+    !isEqual(catalog, previous) ||
+    conflict(profiles, imported) ||
+    conflict(extras(current), extras(legacy))
+  )
+    return
+  return {
+    ...legacy,
+    ...current,
+    ...catalog,
+    profiles: { ...imported, ...profiles },
+  }
+}
+
 // A row represents either a single toggle or the entire dropdown. Resolve
 // against the full library, including values displayed on another tab.
 export function launchOptionTargets(options: LaunchOption[], id: string) {
@@ -182,10 +222,14 @@ export function clearProfileState(
   }
 }
 
+export function canBeFallback(item: LaunchOption) {
+  return !!item.valueId && !item.requireExplicitSelection
+}
+
 export function normalizeFallbackValues(draft: WritableDraft<Settings>) {
   const groups = new Map<string, LaunchOption[]>()
   draft.launchOptions.forEach((item) => {
-    if (!item.valueId) {
+    if (!canBeFallback(item)) {
       item.fallbackValue = false
       return
     }
@@ -250,9 +294,11 @@ export function getSelectedValueIdLaunchOptionId(
   const siblings = settings.launchOptions.filter(
     (item) => item.valueId === valueId,
   )
-  if (siblings.length === 0) return null
+  return selectedChoice(siblings, ownValue(settings.profiles, appid))
+}
 
-  const appProfile = ownValue(settings.profiles, appid)
+function selectedChoice(siblings: LaunchOption[], appProfile?: Profile) {
+  if (siblings.length === 0) return null
 
   // Explicit user choice wins.
   const explicitlyEnabled = siblings.find(
@@ -270,9 +316,11 @@ export function getSelectedValueIdLaunchOptionId(
   const globallyEnabled = siblings.find((item) => item.enableGlobally)
   if (globallyEnabled) return globallyEnabled.id
 
-  // Last resort: the fallbackValue option, or the first sibling.
-  const fallback = siblings.find((item) => item.fallbackValue)
-  return fallback?.id || siblings[0].id
+  // Preset imports must stay inert until explicitly selected; ordinary controls
+  // retain their existing fallback/first-sibling behavior.
+  const implicit = siblings.filter(canBeFallback)
+  const fallback = implicit.find((item) => item.fallbackValue)
+  return fallback?.id || implicit[0]?.id || null
 }
 
 export function getLaunchOptionState(
@@ -295,8 +343,32 @@ export function getLaunchOptionState(
     )
   }
 
-  const appProfile = ownValue(settings.profiles, appid)
-  return (
-    ownValue(appProfile?.state, launchOptionId) ?? !!launchOption.enableGlobally
-  )
+  return toggleState(launchOption, ownValue(settings.profiles, appid))
+}
+
+function toggleState(option: LaunchOption, profile?: Profile) {
+  return ownValue(profile?.state, option.id) ?? !!option.enableGlobally
+}
+
+// Resolve a whole catalog without scanning it again for each ID and choice.
+export function getEnabledLaunchOptionIds(
+  options: LaunchOption[],
+  profile?: Profile,
+) {
+  const enabled = new Set<string>()
+  const choices = new Map<string, LaunchOption[]>()
+  for (const option of options) {
+    if (option.valueId) {
+      const siblings = choices.get(option.valueId) ?? []
+      siblings.push(option)
+      choices.set(option.valueId, siblings)
+    } else if (toggleState(option, profile)) {
+      enabled.add(option.id)
+    }
+  }
+  for (const siblings of choices.values()) {
+    const selected = selectedChoice(siblings, profile)
+    if (selected !== null) enabled.add(selected)
+  }
+  return enabled
 }

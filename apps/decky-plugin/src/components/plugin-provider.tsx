@@ -1,5 +1,13 @@
 import { toaster } from "@decky/api"
-import { ConfirmModal, DialogButton, showModal } from "@decky/ui"
+import {
+  ConfirmModal,
+  DialogBody,
+  DialogHeader,
+  DialogFooter,
+  DialogButton,
+  ModalRoot,
+  showModal,
+} from "@decky/ui"
 import { useStore } from "@tanstack/react-store"
 import {
   createContext,
@@ -9,42 +17,24 @@ import {
   useMemo,
   useState,
 } from "react"
-import { platformAdapter, storeAdapter } from "../adapters/decky"
 import type {
   Notification,
   PlatformAdapter,
   StoreAdapter,
 } from "launch-options-core/adapters"
 import type { connectConfirmation } from "launch-options-core/machines/confirmation"
-import {
-  launchOptionsSyncService,
-  preferencesStore,
-  settingsService,
-} from "../stores"
+import type { PluginServices } from "../stores"
 
-interface PluginServices {
-  settings: typeof settingsService
-  preferences: typeof preferencesStore
-  sync: typeof launchOptionsSyncService
+const PluginContext = createContext<{
+  platform: PlatformAdapter & Pick<PluginServices["platform"], "observeInfo">
   store: StoreAdapter
-  platform: PlatformAdapter & Pick<typeof platformAdapter, "observeInfo">
+  settings: PluginServices["settings"]
+  preferences: PluginServices["preferences"]
+  sync: PluginServices["sync"]
+  services: PluginServices
+  loading: boolean
   onNotify: (notification: Notification) => void
-}
-
-const services: PluginServices = {
-  settings: settingsService,
-  preferences: preferencesStore,
-  sync: launchOptionsSyncService,
-  store: storeAdapter,
-  platform: platformAdapter,
-  onNotify({ title, body, tone }) {
-    toaster.toast({ title, body, duration: 5000, critical: tone === "error" })
-  },
-}
-
-const PluginContext = createContext<
-  (PluginServices & { loading: boolean }) | null
->(null)
+} | null>(null)
 
 export function usePlugin() {
   const plugin = useContext(PluginContext)
@@ -52,29 +42,51 @@ export function usePlugin() {
   return plugin
 }
 
-export function PluginProvider({ children }: PropsWithChildren) {
+export function PluginProvider({
+  children,
+  services,
+}: PropsWithChildren<{ services: PluginServices }>) {
+  const { settings: settingsService, lifecycle } = services
+  const { isActive } = settingsService
+  const onNotify = useMemo(
+    () =>
+      ({ title, body, tone }: Notification) => {
+        if (lifecycle.active && isActive())
+          toaster.toast({
+            title,
+            body,
+            duration: 5000,
+            critical: tone === "error",
+          })
+      },
+    [lifecycle, isActive],
+  )
   const readOnly = useStore(settingsService.readOnly)
   const loading = useStore(
     settingsService.store,
     () => !settingsService.persisted(),
   )
-  const value = useMemo(() => ({ ...services, loading }), [loading])
+  const value = useMemo(
+    () => ({ ...services, services, onNotify, loading }),
+    [services, onNotify, loading],
+  )
   const [failed, setFailed] = useState(false)
   useEffect(() => {
-    if (failed) return
+    if (failed || !lifecycle.active || !isActive()) return
     // Refresh on each new root, including after an out-of-band restore.
     // Retry here so startup and API calls still fail promptly without a UI.
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     function load(attempt: number) {
+      if (!active || !lifecycle.active || !isActive()) return
       void settingsService.load().catch((error) => {
-        if (!active) return
+        if (!active || !lifecycle.active || !isActive()) return
         if (attempt < 3) {
           timer = setTimeout(() => load(attempt + 1), 500 * 2 ** attempt)
           return
         }
         setFailed(true)
-        services.onNotify({
+        onNotify({
           tone: "error",
           title: "Failed to load settings",
           body: error instanceof Error ? error.message : String(error),
@@ -86,7 +98,8 @@ export function PluginProvider({ children }: PropsWithChildren) {
       active = false
       clearTimeout(timer)
     }
-  }, [failed])
+  }, [failed, lifecycle, settingsService, isActive, onNotify])
+  if (!lifecycle.active || !isActive()) return null
   return (
     <PluginContext.Provider value={value}>
       {readOnly && (
@@ -98,8 +111,10 @@ export function PluginProvider({ children }: PropsWithChildren) {
           {!loading && (
             <DialogButton
               onClick={() =>
+                lifecycle.active &&
+                isActive() &&
                 void settingsService.load().catch((error) =>
-                  services.onNotify({
+                  onNotify({
                     tone: "error",
                     title: "Failed to refresh settings",
                     body:
@@ -114,7 +129,11 @@ export function PluginProvider({ children }: PropsWithChildren) {
         </>
       )}
       {failed && loading ? (
-        <DialogButton onClick={() => setFailed(false)}>
+        <DialogButton
+          onClick={() => {
+            if (lifecycle.active && isActive()) setFailed(false)
+          }}
+        >
           Retry loading settings
         </DialogButton>
       ) : (
@@ -129,6 +148,7 @@ interface ConfirmationDialog {
   description: string
   okText?: string
   cancelText?: string
+  cancelFirst?: boolean
 }
 
 export function useConfirmation(
@@ -148,15 +168,34 @@ export function useConfirmation(
       if (close) modal.Close()
       action()
     }
+    const onCancel = () => finish(cancel, true)
+    const onOK = () => finish(confirm, true)
+    const cancelText = dialog.cancelText ?? "Cancel"
+    const okText = dialog.okText ?? "Confirm"
+    // ConfirmModal has no initial focus prop. For destructive resets put
+    // Cancel first in the controller order and focus it on mount.
     const modal = showModal(
-      <ConfirmModal
-        strTitle={dialog.title}
-        strDescription={dialog.description}
-        strOKButtonText={dialog.okText ?? "Confirm"}
-        strCancelButtonText={dialog.cancelText ?? "Cancel"}
-        onOK={() => finish(confirm, true)}
-        onCancel={() => finish(cancel, true)}
-      />,
+      dialog.cancelFirst ? (
+        <ModalRoot onCancel={onCancel} onEscKeypress={onCancel}>
+          <DialogHeader>{dialog.title}</DialogHeader>
+          <DialogBody>{dialog.description}</DialogBody>
+          <DialogFooter style={{ display: "flex", gap: 12 }}>
+            <DialogButton ref={(button) => button?.focus()} onClick={onCancel}>
+              {cancelText}
+            </DialogButton>
+            <DialogButton onClick={onOK}>{okText}</DialogButton>
+          </DialogFooter>
+        </ModalRoot>
+      ) : (
+        <ConfirmModal
+          strTitle={dialog.title}
+          strDescription={dialog.description}
+          strOKButtonText={okText}
+          strCancelButtonText={cancelText}
+          onOK={onOK}
+          onCancel={onCancel}
+        />
+      ),
       undefined,
       { strTitle: dialog.title, fnOnClose: () => finish(cancel, false) },
     )

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  activeViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
   connectLaunchOptionEditor,
@@ -11,6 +12,52 @@ import {
 import { launchOptionFactory } from "../src/shared.ts"
 import { appId, setup } from "./core-fixture.mjs"
 import { settle, startMachine } from "./machine-fixture.mjs"
+
+test("Home tab is a host preference used only when opening app details", async (t) => {
+  const fixture = setup(t)
+  const { preferences, settings, platform, events } = fixture
+  const open = () =>
+    startMachine(t, appLaunchOptionsMachine, connectAppLaunchOptions, {
+      ...fixture,
+      appId,
+    }).api
+  assert.equal(preferences.state.defaultTab, "local")
+  for (const defaultTab of ["global", "__active", null, 1]) {
+    platform.preferences.load = () => ({
+      defaultTab,
+      launchOptionSort: "local-alphabetical",
+    })
+    preferences.reload()
+    assert.equal(preferences.state.defaultTab, "local")
+  }
+  assert.equal(platform.preferences.saved, undefined)
+  await settings.load()
+  const first = open()
+  await settle()
+  assert.equal(first().activeTab, "local")
+  first().selectTab("__advanced")
+  await settle()
+  preferences.setState((draft) => {
+    draft.defaultTab = "active"
+  })
+  assert.equal(platform.preferences.saved.defaultTab, "active")
+  assert.equal(
+    platform.preferences.saved.launchOptionSort,
+    "local-alphabetical",
+  )
+  platform.preferences.load = () => platform.preferences.saved
+  preferences.reload()
+  await settle()
+  assert.equal(first().activeTab, "__advanced")
+  const next = open()
+  await settle()
+  assert.equal(next().tabCounts[activeViewId], 0)
+  assert.equal(next().activeTab, activeViewId)
+  next().selectTab("global")
+  await settle()
+  assert.equal(next().activeTab, "global")
+  assert.deepEqual(events, [])
+})
 
 test("deleting the last value clears the editor, sidebar selection and group tab together", async (t) => {
   const { settings, store, sync, platform, preferences } = setup(t)

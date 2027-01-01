@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { compileFunction } from "node:vm"
 import ts from "typescript"
+import * as machines from "launch-options-core/machines"
 import * as editor from "launch-options-core/machines/launch-option-editor"
 import {
   appLaunchOptionsMachine,
@@ -29,12 +30,12 @@ function component(path, modules) {
   return exports
 }
 
-function renderList(api, onEdit) {
+function renderList(api, onEdit, props) {
   const elements = {}
   const jsx = (type, props) => (elements[type] = props)
   const modules = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    "@decky/ui": { Dropdown: "dropdown" },
+    "@decky/ui": { Dropdown: "dropdown", Field: "field", Toggle: "toggle" },
     "../../../components/launch-option-focus": {},
     "../../../components/launch-option-action-button": {
       LaunchOptionActionButton: "menu",
@@ -49,9 +50,203 @@ function renderList(api, onEdit) {
     items: api.localItems,
     onFocusTarget() {},
     onEdit,
+    ...props,
   })
   return elements
 }
+
+async function openPage(t, fixture, id = appId) {
+  let machine
+  const jsx = (type, props) => ({ type, props })
+  const { AppLaunchOptionsPage } = component(
+    "teams/launch-options/views/[_appid]/index",
+    {
+      "react/jsx-runtime": { jsx, jsxs: jsx },
+      react: { useState: (initial) => [initial], useEffect() {} },
+      "@decky/ui": { useParams: () => ({ appid: id }) },
+      "@zag-js/react": {
+        useMachine(definition, props) {
+          machine ??= startMachine(t, definition, connect, props)
+          return machine.actor.service
+        },
+      },
+      "launch-options-core/machines": machines,
+      "../../../../components/plugin-provider": {
+        usePlugin: () => fixture,
+        useConfirmation() {},
+      },
+      "../../../../components/launch-option-focus": {},
+      "../../components/add-launch-option-row": { AddLaunchOptionRow: "add" },
+      "../../components/launch-option-list": { LaunchOptionList: "list" },
+    },
+  )
+  function render() {
+    const root = AppLaunchOptionsPage()
+    return root.type(root.props)
+  }
+  render()
+  await settle()
+  return {
+    ...machine,
+    page: () => render().props.children.props.children.props,
+  }
+}
+
+test("Decky opens Local with a live Active tab on its left and omits empty scopes", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "parent", name: "Video", group: "Graphics", on: "--video" },
+    { id: "fps", name: "Video FPS", group: "Graphics", off: "--no-fps" },
+    { id: "debug", name: "Debug", enableGlobally: true, on: "--debug" },
+  ]
+  await fixture.settings.load()
+  const { api, page } = await openPage(t, fixture)
+  const { tabs, activeTab, onShowTab, autoFocusContents } = page()
+  assert.equal(activeTab, "local")
+  assert.equal(autoFocusContents, true)
+  assert.deepEqual(
+    tabs.map((tab) => tab.title),
+    ["Advanced", "Active", "Local", "Global", "Graphics"],
+  )
+  const active = tabs[1]
+  assert.equal(active.renderTabAddon().props.children, 2)
+  onShowTab(active.id)
+  await settle()
+  assert.deepEqual(fixture.events, [])
+  function sections() {
+    const current = page()
+    assert.equal(current.activeTab, active.id)
+    const { content } = current.tabs[1]
+    const children = content.type(content.props).props.children
+    assert.equal(children[1].type, "add")
+    assert.equal(children[1].props.actions, undefined)
+    return children
+      .flat()
+      .filter((item) => item?.type === "div")
+      .map((item) => item.props.children)
+  }
+  const [global, local] = sections()
+  assert.equal(global[0].props.children.props.children, "Global")
+  assert.equal(local[0].props.children.props.children, "Local")
+  const { field } = renderList(api(), undefined, local[2].props)
+  assert.equal(field.indentLevel, 0)
+  assert.equal(field.label.children[0], "Video FPS")
+  assert.equal(field.label.children[1].children, "Graphics")
+  api().toggleOption("debug", false)
+  api().toggleOption("fps", true)
+  api().setOriginalLaunchOptions("--old")
+  await settle()
+  assert.equal(page().tabs[1].renderTabAddon().props.children, 1)
+  assert.equal(sections().length, 1)
+  const original = sections()[0][1].props
+  assert.equal(original.label, "Original launch options")
+  original.children.props.onChange({ target: { value: "  " } })
+  await settle()
+  assert.equal(page().tabs[1].renderTabAddon().props.children, 0)
+  assert.deepEqual(sections(), [])
+  onShowTab("local")
+  await settle()
+  assert.equal(page().activeTab, "local")
+})
+
+test("Decky opens the saved home tab and keeps manual tab changes local to the page", async (t) => {
+  const fixture = setup(t)
+  const { preferences, platform, settings, events } = fixture
+  platform.preferences.load = () => ({ defaultTab: "active" })
+  preferences.reload()
+  await settings.load()
+  const { page } = await openPage(t, fixture)
+  const active = page().tabs.find((tab) => tab.title === "Active")
+  assert.equal(page().activeTab, active.id)
+  page().onShowTab("local")
+  await settle()
+  assert.equal(page().activeTab, "local")
+  assert.equal(preferences.state.defaultTab, "active")
+  assert.equal(platform.preferences.saved, undefined)
+  assert.deepEqual(events, [])
+})
+
+test("Decky uses the route's app name for backup deletion and tolerates missing Steam metadata", async (t) => {
+  const fixture = setup(t)
+  await fixture.settings.load()
+  const notes = []
+  fixture.onNotify = (note) => notes.push(note)
+  fixture.store.subscribeApp = (id, notify) => {
+    notify({
+      ...fixture.store.snapshot(),
+      appId: id,
+      profileKey: fixture.store.toProfileKey(id),
+    })
+    return () => {}
+  }
+  globalThis.window = {
+    appStore: {
+      GetAppOverviewByAppID(id) {
+        if (id === 400) return { display_name: "Portal" }
+        throw new Error("Steam is loading")
+      },
+    },
+  }
+  t.after(() => delete globalThis.window)
+  for (const [id, name] of [
+    ["400", "Portal"],
+    ["620", "this app"],
+  ]) {
+    const { api, actor } = await openPage(t, fixture, id)
+    api().requestDeleteAllBackups()
+    await settle()
+    api().confirm()
+    await settle()
+    assert.deepEqual(notes.pop(), {
+      tone: "success",
+      title: "Deleted original launch options backups",
+      body: `All original launch options backups for ${name} have been deleted.`,
+    })
+    actor.stop()
+  }
+})
+
+test("Decky highlights the active Off command while a blank selection stays uncolored", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "blank", name: "A", valueId: "mode", valueName: "Default", on: "  " },
+    {
+      id: "choice",
+      name: "A",
+      valueId: "mode",
+      on: " --fast ",
+      off: "--never",
+    },
+    { id: "off", name: "Z", off: " --off ", on: " " },
+  ]
+  await fixture.settings.load()
+  const { api } = startMachine(t, appLaunchOptionsMachine, connect, {
+    ...fixture,
+    appId,
+  })
+  await settle()
+  api().setOriginalLaunchOptions("  ")
+  await settle()
+  const [toggle, picker] = api().localItems
+  assert.equal(toggle.isActive, true)
+  assert.equal(toggle.isChecked, false)
+  assert.equal(picker.isActive, false)
+  assert.equal(api().tabCounts.local, 1)
+  const render = (row) => renderList({ ...api(), localItems: [row] })
+  const { field, toggle: control } = render(toggle)
+  assert.equal(control.value, false)
+  const off = field.description.children.children.find((part) => part?.style)
+  assert.ok(off.style.color)
+  assert.equal(off.children.join(""), "OFF: --off")
+  assert.equal(render(picker).field.description.children, "Default")
+  api().selectValueId("mode", "choice")
+  await settle()
+  const selected = api().localItems.find((row) => row.selectedId === "choice")
+  const on = render(selected).field.description.children
+  assert.equal(on.children.join(""), "ON: --fast")
+  assert.equal(on.style.color, off.style.color)
+  assert.equal(api().tabCounts.local, 2)
+})
 
 test("an empty picker keeps a working menu and accepts its first visible choice", async (t) => {
   const fixture = setup(t)

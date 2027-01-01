@@ -1,0 +1,99 @@
+name: Desktop
+
+on:
+  workflow_call:
+  pull_request:
+    paths: &desktop-paths
+      - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop-release.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/tag-release.yml"
+      - ".github/workflows/windows-validation.yml"
+      - "packages/launch-options-core/**"
+      - "main.py"
+      - "run.py"
+      - "shared.py"
+      - "runner_install.py"
+      - "defaults/dlo-run.sh"
+      - "defaults/dlor-run.sh"
+      - "defaults/dlo-run.cmd"
+      - "defaults/dlor-run.cmd"
+      - "defaults/dlor-run.py"
+      - "tests/test_windows_runner.py"
+      - "tests/test_windows_dlor.py"
+      - "tests/desktop-release.test.mjs"
+      - "apps/desktop/**"
+      - "nx.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+  push:
+    branches: [dev, main]
+    paths: *desktop-paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --test apps/desktop/release/test-artifacts.mjs tests/desktop-release.test.mjs
+      - name: Run desktop UI tests
+        run: pnpm exec nx test desktop --output-style=static
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            file patchelf xdg-utils libfuse2t64
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      # Tauri runs the desktop build script (tsc --noEmit && vite build) before Cargo.
+      - name: Build unsigned x64 installers
+        id: installers
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: node apps/desktop/release/artifacts.mjs unsigned
+      - name: Run native tests
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Reject unsigned, corrupt or version-mismatched updates
+        run: >-
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          --lib verifies_and_installs_only_the_signed_fixture -- --ignored
+
+      - name: Upload unsigned installers and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.installers.outputs.archive }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: apps/desktop/dist-unsigned/
+          if-no-files-found: error
+          compression-level: 0

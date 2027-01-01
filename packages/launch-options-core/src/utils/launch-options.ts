@@ -1,4 +1,5 @@
-import type { LaunchOption } from "../shared.ts"
+import { getEnabledLaunchOptionIds, ownValue } from "./settings.ts"
+import type { LaunchOption, Profile } from "../shared.ts"
 import type { LaunchOptionSort } from "../adapters/index.ts"
 
 export type LaunchOptionScope = "local" | "global"
@@ -32,28 +33,67 @@ function compareLaunchOptionsAlphabetically(
   return a.id.localeCompare(b.id)
 }
 
-function isLaunchOptionActive(
+// Switches may contribute a command in either position. A dropdown only
+// contributes the selected choice's On command, never an unselected Off.
+export function effectiveLaunchOptionCommand(
   item: LaunchOption,
-  appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
-): boolean {
-  const isActive = getAppLaunchOptionState(appid, item.id)
-  // The launcher ignores Off commands for unselected dropdown values.
-  return isActive ? !!item.on : !item.valueId && !!item.off
+  checked: boolean,
+) {
+  return (checked ? item.on : item.valueId ? "" : item.off).trim()
 }
+
+export function isLaunchOptionActive(item: LaunchOption, checked: boolean) {
+  return !!effectiveLaunchOptionCommand(item, checked)
+}
+
+// Resolve against a snapshot, including drafts and apps with no profile.
+// Filtering the catalog preserves definition order for equal priorities.
+export function resolveLaunchOptions(
+  options: LaunchOption[],
+  profile?: Profile,
+) {
+  const checkedIds = getEnabledLaunchOptionIds(options, profile)
+  const activeOptions = options.filter((item) => {
+    const checked = checkedIds.has(item.id)
+    // An untouched preset switch must not contribute even its Off command.
+    if (
+      item.requireExplicitSelection &&
+      !checked &&
+      ownValue(profile?.state, item.id) === undefined
+    )
+      return false
+    return isLaunchOptionActive(item, checked)
+  })
+  return { checkedIds, activeOptions }
+}
+
+// One global default puts all siblings in the global section, even across tabs.
+export function globalValueIds(options: LaunchOption[]) {
+  return new Set(
+    options
+      .filter((item) => item.enableGlobally && item.valueId)
+      .map((item) => item.valueId),
+  )
+}
+
+export function isGlobalLaunchOption(
+  item: LaunchOption,
+  globalIds: Set<string>,
+) {
+  return item.valueId ? globalIds.has(item.valueId) : item.enableGlobally
+}
+
+type Active = (item: LaunchOption) => boolean
 
 function sortLaunchOptions(
   options: LaunchOption[],
   sortMode: LaunchOptionSort,
-  appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  isActive: Active,
   sortActive: boolean = sortMode.endsWith("-active"),
 ): LaunchOption[] {
   return [...options].sort((a, b) => {
     if (sortActive) {
-      const active =
-        Number(isLaunchOptionActive(b, appid, getAppLaunchOptionState)) -
-        Number(isLaunchOptionActive(a, appid, getAppLaunchOptionState))
+      const active = Number(isActive(b)) - Number(isActive(a))
       if (active !== 0) return active
     }
 
@@ -64,8 +104,7 @@ function sortLaunchOptions(
 function sortHierarchicalLaunchOptions(
   items: HierarchicalLaunchOption[],
   sortMode: LaunchOptionSort,
-  appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  isActive: Active,
 ): HierarchicalLaunchOption[] {
   if (!sortMode.endsWith("-active")) return items
 
@@ -77,11 +116,7 @@ function sortHierarchicalLaunchOptions(
     const node: HierarchicalLaunchOptionNode = {
       item,
       children: [],
-      isActive: isLaunchOptionActive(
-        item.launchOption,
-        appid,
-        getAppLaunchOptionState,
-      ),
+      isActive: isActive(item.launchOption),
       originalIndex: index,
     }
 
@@ -146,96 +181,63 @@ export function toHierarchicalLaunchOptions(
   options: LaunchOption[],
   useHierarchy: boolean,
   sortMode: LaunchOptionSort,
-  appid: string,
-  getAppLaunchOptionState: (appid: string, launchOptionId: string) => boolean,
+  ...state:
+    | [isActive: Active]
+    | [appid: string, checked: (appid: string, id: string) => boolean]
 ): HierarchicalLaunchOption[] {
+  const isActive: Active =
+    state.length === 1
+      ? state[0]
+      : (item) => isLaunchOptionActive(item, state[1](state[0], item.id))
   if (!useHierarchy) {
-    return sortLaunchOptions(
-      options,
-      sortMode,
-      appid,
-      getAppLaunchOptionState,
-    ).map((item) => ({
+    return sortLaunchOptions(options, sortMode, isActive).map((item) => ({
       launchOption: item,
       displayName: item.name,
       indentLevel: 0,
     }))
   }
-
-  const alphabetical = sortLaunchOptions(
-    options,
-    sortMode,
-    appid,
-    getAppLaunchOptionState,
-    false,
-  )
+  const alphabetical = sortLaunchOptions(options, sortMode, isActive, false)
   return sortHierarchicalLaunchOptions(
     buildHierarchy(alphabetical),
     sortMode,
-    appid,
-    getAppLaunchOptionState,
+    isActive,
   )
 }
 
 function buildHierarchy(options: LaunchOption[]): HierarchicalLaunchOption[] {
   const result: HierarchicalLaunchOption[] = []
 
-  // Track which options have been processed as children
-  const processed = new Set<string>()
-
-  function findChildren(
-    parent: LaunchOption,
-    parentIndent: number,
-    parentPrefix: string,
-  ): HierarchicalLaunchOption[] {
-    const children: HierarchicalLaunchOption[] = []
-
-    for (const option of options) {
-      if (processed.has(option.id) || option.id === parent.id) continue
-
-      // Check if this option starts with the parent's name (plus a space)
-      if (option.name.startsWith(parentPrefix + " ")) {
-        processed.add(option.id)
-        const displayName = option.name
-          .substring(parentPrefix.length + 1)
-          .trim()
-
-        children.push({
-          launchOption: option,
-          displayName,
-          indentLevel: parentIndent + 1,
-        })
-
-        // Recursively find children of this child
-        const grandchildren = findChildren(
-          option,
-          parentIndent + 1,
-          option.name,
-        )
-        children.push(...grandchildren)
-      }
-    }
-
-    return children
+  // Index candidates once in alphabetical order. A name can match several
+  // ancestors, and the first depth-first visit still owns each descendant.
+  const children = new Map<string, LaunchOption[]>()
+  for (const { name } of options) children.set(name, [])
+  for (const option of options) {
+    const { name } = option
+    for (let i = name.indexOf(" "); i >= 0; i = name.indexOf(" ", i + 1))
+      children.get(name.slice(0, i))?.push(option)
   }
 
-  // First pass: identify root-level items and build hierarchy
-  for (const option of options) {
-    if (processed.has(option.id)) continue
-
-    // Add the root item
+  const processed = new Set<string>()
+  function visit(option: LaunchOption, depth: number, prefix?: string) {
+    if (processed.has(option.id)) return
+    processed.add(option.id)
     result.push({
       launchOption: option,
-      displayName: option.name,
-      indentLevel: 0,
+      displayName:
+        prefix === undefined
+          ? option.name
+          : option.name.slice(prefix.length + 1).trim(),
+      indentLevel: depth,
     })
-    processed.add(option.id)
-
-    // Find and add all children recursively
-    const children = findChildren(option, 0, option.name)
-    result.push(...children)
+    const matches = children.get(option.name)
+    if (!matches) return
+    children.delete(option.name)
+    for (const child of matches) {
+      visit(child, depth + 1, option.name)
+    }
   }
 
+  for (const option of options) visit(option, 0)
   return result
 }
 
@@ -253,7 +255,8 @@ export function countActiveLaunchOptions(
   let count = 0
 
   for (const item of filtered) {
-    if (!isLaunchOptionActive(item, appid, getAppLaunchOptionState)) continue
+    if (!isLaunchOptionActive(item, getAppLaunchOptionState(appid, item.id)))
+      continue
 
     if (item.valueId) {
       if (countedValueIds.has(item.valueId)) continue

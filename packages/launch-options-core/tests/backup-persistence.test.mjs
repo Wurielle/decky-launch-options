@@ -233,11 +233,11 @@ for (const replace of [false, true]) {
 
 for (const reload of [false, true]) {
   test(
-    `confirmed Delete All waits for earlier Apply history (reload=${reload})`,
+    `confirmed Delete All waits for an earlier backup (reload=${reload})`,
     { timeout: 2000 },
     async (t) => {
       const fixture = setup(t)
-      const { settings, platform, store, sync } = fixture
+      const { settings, platform } = fixture
       const gate = Promise.withResolvers()
       const save = platform.saveBackup.bind(platform)
       platform.saveBackup = async (...args) => {
@@ -245,8 +245,7 @@ for (const reload of [false, true]) {
         await gate.promise
         await save(...args)
       }
-      await sync.applyManagedCommand(store.snapshot())
-      assert.equal(store.command, "launcher")
+      const saving = settings.saveBackup(profileKey, "earlier")
       let owner = settings
       if (reload) {
         settings.dispose()
@@ -259,7 +258,8 @@ for (const reload of [false, true]) {
         ...fixture,
         settings: owner,
         appId,
-        onNotify: (n) => notices.push(n.tone),
+        appName: reload ? undefined : "Night Flight",
+        onNotify: (n) => notices.push(n),
       })
       await settle()
       api().requestDeleteAllBackups()
@@ -275,9 +275,17 @@ for (const reload of [false, true]) {
         ["unrelated"],
       )
       gate.resolve()
-      await later
+      await Promise.all([saving, later])
       await settle()
-      assert.deepEqual(notices, ["success"])
+      assert.deepEqual(notices, [
+        {
+          tone: "success",
+          title: "Deleted original launch options backups",
+          body: reload
+            ? "All original launch options backups for this app have been deleted."
+            : "All original launch options backups for Night Flight have been deleted.",
+        },
+      ])
       assert.deepEqual(
         platform.backups.map((b) => b.command),
         ["unrelated", "later"],
@@ -296,7 +304,10 @@ test("an expired wait for earlier history never sends a delayed purge", async (t
     await gate.promise
     await save(...args)
   }
-  await old.saveBackup(profileKey, "earlier", { dispatchOnly: true })
+  const saving = assert.rejects(
+    old.saveBackup(profileKey, "earlier"),
+    /Saving backup timed out/,
+  )
   const { next, api } = await reload()
   let clears = 0
   const clear = platform.deleteAllBackups.bind(platform)
@@ -312,7 +323,7 @@ test("an expired wait for earlier history never sends a delayed purge", async (t
   await settle()
   assert.deepEqual(api().backups, [])
   t.mock.timers.tick(5000)
-  await Promise.all([failed, later])
+  await Promise.all([failed, later, saving])
   gate.resolve()
   await settle()
   assert.equal(clears, 0)

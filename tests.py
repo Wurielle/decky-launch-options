@@ -20,6 +20,7 @@ from run import (
     get_shell_command_log_details,
     is_non_steam_appid,
     parse_launch_option,
+    preview_command,
 )
 
 def test_case(name, raw_command, expected=None):
@@ -399,6 +400,28 @@ if __name__ == "__main__":
     original_argv = sys.argv
     sys.argv = ["run.py", "/path/to/game"]
 
+    # Preview is symbolic. It must not probe typed paths, execute setup,
+    # read launch context or change the launcher's environment.
+    wine = 'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}${DLOR_OPTISCALER_PROXY:-dxgi}=n,b"'
+    recipe = '~/.dlor/run dlor-optiscaler install 4140422d027c98711faff5ebb82868ca72dcb149 -- %command%'
+    draft = make_settings([
+        make_opt("recipe", f'{wine} && SteamDeck=0 {recipe}'),
+        make_opt("proxy", 'OptiScaler_V-Sync_X="two words" %command% -name "a b"'),
+        make_opt("alternate", 'steamdeck=1'),
+    ], original_launch_options="~/.dlo/run ~/missing %command% -old")
+    with patch("run.os.path.expanduser", side_effect=AssertionError), \
+            patch("run.os.path.realpath", side_effect=AssertionError), \
+            patch("run.os.path.isfile", side_effect=AssertionError), \
+            patch("run.shutil.which", side_effect=AssertionError), \
+            patch("run.wrap_pre_commands", side_effect=AssertionError), \
+            patch("run.get_settings", side_effect=AssertionError), \
+            patch("run.write_logs", side_effect=AssertionError), \
+            patch("run.os.environ", None), patch("sys.argv", None):
+        assert preview_command(draft, 123) == (
+            f"{wine} && SteamDeck=0 OptiScaler_V-Sync_X='two words' steamdeck=1 "
+            f"~/missing {recipe} -old -name 'a b'"
+        )
+
     with patch("run.shutil.which", return_value="/usr/bin/fake"):
 
         # Test A: Higher priority prefix comes first (leftmost)
@@ -703,6 +726,9 @@ if __name__ == "__main__":
         print(f"Expected: {expected_args_h5}")
         print(f"\n{'PASS' if match_h5 else 'FAIL'}")
         assert match_h5
+        assert preview_command(settings_h5, int(non_steam_appid)) == (
+            "%command% --commandArg -novid +cl_showfps 3 -- --fullscreen"
+        )
 
         # Test H6: First -- from each suffix group shares one boundary
         print(f"\n{'='*60}")
@@ -795,6 +821,10 @@ if __name__ == "__main__":
             ],
         }
         assert shell_log_details_h8 == expected_shell_log_details_h8
+        assert preview_command(settings_h8, 123) == (
+            "prepare-high && verify-high --check && prepare-low --alpha "
+            "&& mangohud gamescope -- %command% -- --fullscreen"
+        )
         assert get_shell_command_log_details(["/path/to/game"]) is None
 
         # Test H9: Raw quoting and expansions survive shell-chain construction
@@ -818,6 +848,7 @@ if __name__ == "__main__":
         print(f"Expected: {expected_args_h9}")
         print(f"\n{'PASS' if match_h9 else 'FAIL'}")
         assert match_h9
+        assert preview_command(settings_h9, 123) == issue_command
 
         # Test H10: Override command replaces the base command only when enabled and set
         print(f"\n{'='*60}")
@@ -858,6 +889,9 @@ if __name__ == "__main__":
         print(f"Empty:    {empty_args}")
         print(f"\n{'PASS' if match_h8 else 'FAIL'}")
         assert match_h8
+        assert preview_command(enabled_override, 123) == "mangohud '/alternate path/game' --custom --fullscreen"
+        assert preview_command(disabled_override, 123) == "%command%"
+        assert preview_command(empty_override, 123) == "%command%"
 
         # Test I: Default merge rules apply when older settings omit environmentVariableMerges
         print(f"\n{'='*60}")
@@ -897,6 +931,7 @@ if __name__ == "__main__":
         final_args_k, _ = get_final_args_details(settings_k, "123", skipped_k)
         assert final_args_k == ["mangohud", "/path/to/game"]
         assert skipped_k == [["missing-wrapper", "--flag"]]
+        assert preview_command(settings_k, 123) == "missing-wrapper --flag mangohud %command%"
 
     # Old settings retain custom rules until saved with the canonical property.
     legacy_rule = {"id": "custom", "name": "CUSTOM_CONFIG", "delimiter": "::"}

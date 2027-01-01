@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
+import { createLaunchOptionsCore } from "launch-options-core"
+import * as dloCommand from "launch-options-core/dlo-command"
 import { beforeEach, test } from "node:test"
 import ts from "typescript"
 import { createLaunchOptionsSyncService } from "launch-options-core/launch-options-sync-service"
@@ -41,6 +43,8 @@ beforeEach(() => {
 // Execute the real entry point and Steam helpers in a fresh bundle context on
 // every reload, sharing only the same browser window and live Steam field.
 function mount({
+  account,
+  loadSettings,
   service,
   shortcut = true,
   settingsReady = Promise.resolve(settings),
@@ -63,6 +67,9 @@ function mount({
       ? { strShortcutExe: "/bin/game", strShortcutLaunchOptions: current }
       : { strLaunchOptions: current }
   const platformAdapter = {
+    account,
+    awaitingLogin:
+      account === undefined && window.dloRestorationAccount !== undefined,
     observeInfo(notify) {
       let active = true
       infoReady.then((value) => {
@@ -114,10 +121,13 @@ function mount({
     },
   })
   const utilityExports = {}
-  vm.runInContext(
-    `(function(exports){${utilitySource}\n})`,
-    context,
-  )(utilityExports)
+  vm.runInContext(`(function(exports, require){${utilitySource}\n})`, context)(
+    utilityExports,
+    (name) => {
+      assert.equal(name, "launch-options-core/dlo-command")
+      return dloCommand
+    },
+  )
   const storeAdapter = new utilityExports.SteamDeckyStoreAdapter({
     isLauncherReady: () =>
       typeof shellReady === "function" ? shellReady() : shellReady,
@@ -153,7 +163,7 @@ function mount({
     storeAdapter,
     settingsService,
     preferences,
-    () => utilityExports.launchOptionsLifecycle.active,
+    () => storeAdapter.lifecycle.active,
   )
   if (runForProfile) sync.runForProfile = runForProfile
   const modules = {
@@ -186,17 +196,42 @@ function mount({
     },
     "./patches/context-menu": { default: () => ({ unpatch() {} }) },
     "./patches/library-app": { libraryAppPatch: () => [] },
-    "./adapters/decky": {
-      ...utilityExports,
-      platformAdapter,
-      storeAdapter,
-    },
+    "./adapters/decky": utilityExports,
     "./app-launch-options-api": { registerAppLaunchOptionsApi: () => () => {} },
     "./stores": {
-      launchOptionsSyncService: sync,
-      settingsService,
-      preferencesStore: preferences,
+      createPluginServices: () => ({
+        sync,
+        settings: settingsService,
+        preferences,
+        platform: platformAdapter,
+        store: storeAdapter,
+        lifecycle: storeAdapter.lifecycle,
+      }),
     },
+  }
+  if (loadSettings) {
+    // Exercise the real service factory with a new pair of adapters per call.
+    const stores = compile(new URL("../src/stores.ts", import.meta.url))
+    const dependencies = {
+      "launch-options-core": { createLaunchOptionsCore },
+      "./adapters/decky": {
+        createDeckyAdapters: () => ({
+          platformAdapter: {
+            ...platformAdapter,
+            loadSettings,
+            preferences: { load: () => ({}) },
+          },
+          storeAdapter: new utilityExports.SteamDeckyStoreAdapter({
+            isLauncherReady: async () => true,
+          }),
+        }),
+      },
+    }
+    modules["./stores"] = {}
+    vm.runInContext(`(function(exports,require){${stores}\n})`, context)(
+      modules["./stores"],
+      (name) => dependencies[name],
+    )
   }
   const exports = {}
   vm.runInContext(`(function(exports,require){${entrySource}\n})`, context)(
@@ -205,12 +240,51 @@ function mount({
   )
   return {
     ...exports.default(),
+    reload: exports.default,
     sync,
     storeAdapter,
     platformAdapter,
     settingsService,
   }
 }
+
+test("the same plugin factory reloads settings and late dismount cannot retire the new instance", async () => {
+  const routes = []
+  let reads = 0
+  const first = mount({
+    routes,
+    loadSettings: async () => ({ launchOptions: [{ id: String(++reads) }] }),
+  })
+  const old = first.content[1].services
+  await flush()
+  assert.equal(old.settings.persisted().launchOptions[0].id, "1")
+  first.onDismount()
+  const second = first.reload()
+  const fresh = second.content[1].services
+  await flush()
+  assert.equal(reads, 2)
+  assert.equal(fresh.settings.persisted().launchOptions[0].id, "2")
+  assert.equal(routes[0]()[1].services, old)
+  assert.equal(routes[3]()[1].services, fresh)
+  assert.equal(old.settings.isActive(), false)
+  assert.equal(old.lifecycle.active, false)
+  for (const key of [
+    "settings",
+    "sync",
+    "preferences",
+    "store",
+    "platform",
+    "lifecycle",
+  ])
+    assert.notEqual(old[key], fresh[key])
+  const handoff = window.dloLaunchOptionsRestored
+  first.onDismount()
+  assert.equal(window.dloLaunchOptionsRestored, handoff)
+  assert.equal(window.hasDeckyLaunchOptions, true)
+  assert.equal(fresh.settings.isActive(), true)
+  assert.equal(fresh.lifecycle.active, true)
+  second.onDismount()
+})
 
 test("plugin roots share the provider and recipe listeners follow the plugin lifetime", async () => {
   const routes = []
@@ -244,6 +318,76 @@ function manualHandoff() {
   })
   current = ""
 }
+
+for (const account of [42, 43]) {
+  test(`late sign-in to account ${account} only resumes its own manual handoff`, async () => {
+    manualHandoff()
+    window.dloRestorationAccount = 42
+    const gate = Promise.withResolvers()
+    const plugin = mount({ settingsReady: gate.promise })
+    plugin.platformAdapter.account = account
+    plugin.platformAdapter.awaitingLogin = false
+    gate.resolve(settings)
+    await flush()
+    assert.equal(current, account === 42 ? info.COMMAND : "")
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
+}
+
+for (const account of [42, 43]) {
+  test(`a successful panel retry after unsigned startup only resumes account ${account}'s own handoff`, async () => {
+    manualHandoff()
+    window.dloRestorationAccount = 42
+    let signedIn = false
+    const service = createSettingsService({
+      loadSettings: async () => {
+        if (!signedIn)
+          throw new Error("Library changed. Reload before editing.")
+        return structuredClone(settings)
+      },
+    })
+    const plugin = mount({ service })
+    await flush()
+    assert.equal(service.persisted(), undefined)
+    assert.deepEqual(writes, [])
+    signedIn = true
+    plugin.platformAdapter.account = account
+    plugin.platformAdapter.awaitingLogin = false
+    await service.load()
+    await flush()
+    assert.equal(current, account === 42 ? info.COMMAND : "")
+    await service.load()
+    await flush()
+    assert.equal(writes.length, account === 42 ? 1 : 0)
+    plugin.onDismount()
+    await restoredWithinTurn()
+  })
+}
+
+test("dismount while still unsigned preserves the previous account's handoff", async () => {
+  manualHandoff()
+  window.dloRestorationAccount = 42
+  const plugin = mount({ settingsReady: Promise.reject(new Error("Unsigned")) })
+  await flush()
+  plugin.onDismount()
+  await restoredWithinTurn()
+  assert.deepEqual(writes, [])
+  const next = mount({ account: 42 })
+  await flush()
+  assert.equal(current, info.COMMAND)
+  next.onDismount()
+  await restoredWithinTurn()
+})
+
+test("a reload into another account ignores the previous manual restoration", async () => {
+  manualHandoff()
+  window.dloRestorationAccount = 42
+  mount({ account: 43 })
+  await flush()
+  assert.deepEqual(writes, [])
+  assert.equal(current, "")
+})
 
 test("dismount still waits for a Steam write that has already started", async () => {
   manualHandoff()
@@ -752,17 +896,22 @@ for (const timedOut of [false, true]) {
       const modules = {
         "launch-options-core": core,
         "./adapters/decky": {
-          launchOptionsLifecycle: { active: true },
-          storeAdapter: { autoManageScopes: [], capabilities: {} },
-          platformAdapter: {
-            preferences: { load: () => ({}) },
-            loadSettings: async () => structuredClone(file),
-            async saveSettings(data) {
-              calls.push(id)
-              if (id === "old") await gate.promise
-              file = structuredClone(data)
+          createDeckyAdapters: () => ({
+            storeAdapter: {
+              lifecycle: { active: true },
+              autoManageScopes: [],
+              capabilities: {},
             },
-          },
+            platformAdapter: {
+              preferences: { load: () => ({}) },
+              loadSettings: async () => structuredClone(file),
+              async saveSettings(data) {
+                calls.push(id)
+                if (id === "old") await gate.promise
+                file = structuredClone(data)
+              },
+            },
+          }),
         },
         "./queries/preset-persistence": { createPresetPersistence: () => ({}) },
       }
@@ -771,8 +920,9 @@ for (const timedOut of [false, true]) {
         window,
         console,
       })(exports, (name) => modules[name])
-      t.after(() => exports.settingsService.dispose())
-      return exports.settingsService
+      const { settings } = exports.createPluginServices()
+      t.after(() => settings.dispose())
+      return settings
     }
 
     const old = await bundle("old")
@@ -851,8 +1001,6 @@ function visitLibraryPage(plugin, appid) {
   const modules = {
     react: { useEffect: (effect) => (cleanup = effect()) },
     "@decky/ui": { useParams: () => ({ appid }) },
-    "../adapters/decky": { platformAdapter: plugin.platformAdapter },
-    "../stores": { launchOptionsSyncService: plugin.sync },
   }
   const page = {}
   const source = compile(
@@ -861,7 +1009,7 @@ function visitLibraryPage(plugin, appid) {
   vm.runInNewContext(`(function(exports, require){${source}\n})`, {
     console,
   })(page, (name) => modules[name])
-  page.ApplyLaunchOptions({})
+  page.ApplyLaunchOptions({ services: plugin.content[1].services })
   return cleanup
 }
 

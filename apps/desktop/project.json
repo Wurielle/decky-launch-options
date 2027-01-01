@@ -1,0 +1,18 @@
+{
+  "name": "desktop",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/desktop/src",
+  "projectType": "application",
+  "targets": {
+    "build": {
+      "outputs": ["{projectRoot}/dist"]
+    },
+    "tauri-dev": {
+      "command": "pnpm --filter desktop tauri dev",
+      "continuous": true
+    },
+    "tauri-build": {
+      "command": "pnpm --filter desktop tauri build"
+    }
+  }
+}

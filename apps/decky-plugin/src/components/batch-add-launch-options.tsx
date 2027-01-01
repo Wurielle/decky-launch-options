@@ -1,9 +1,15 @@
+import type { PluginServices } from "../stores"
 import { useMachine } from "@zag-js/react"
 import {
   connectRecipeImport,
   recipeImportMachine,
 } from "launch-options-core/machines"
-import type { LaunchOption, Recipe } from "launch-options-core/shared"
+import type { RecipeInput } from "launch-options-core/machines/recipe-import"
+import {
+  supportsRecipeEnvironment,
+  type LaunchOption,
+  type Recipe,
+} from "launch-options-core/shared"
 import { useRef } from "react"
 import {
   DialogBody,
@@ -16,17 +22,16 @@ import {
   showModal,
 } from "@decky/ui"
 import { FaGlobe } from "react-icons/fa"
+import { deckyRecipePlatform } from "../utils/recipe-environment"
 import { PluginProvider, usePlugin, useConfirmation } from "./plugin-provider"
 import { ModalScrollContent } from "./modal-scroll-content"
 
 export function BatchAddLaunchOptions({
-  data,
-  environmentVariableMerges: mergeData,
+  initialRecipe,
   onSubmit,
   onCancel,
 }: {
-  data: Partial<LaunchOption>[]
-  environmentVariableMerges?: Recipe["environmentVariableMerges"]
+  initialRecipe: RecipeInput
   onSubmit: () => void
   onCancel: () => void
 }) {
@@ -35,10 +40,7 @@ export function BatchAddLaunchOptions({
     useMachine(recipeImportMachine, {
       settings,
       onNotify,
-      initialRecipe: {
-        launchOptions: data,
-        environmentVariableMerges: mergeData,
-      },
+      initialRecipe,
       onSubmit,
       onCancel,
     }),
@@ -61,7 +63,7 @@ export function BatchAddLaunchOptions({
   return (
     <ModalRoot onCancel={api.cancel} bAllowFullSize>
       <Focusable flow-children="column">
-        <DialogHeader>Decky Launch Options</DialogHeader>
+        <DialogHeader>Launch Options</DialogHeader>
         <p style={{ margin: "0 0 12px", fontSize: 16 }}>
           An application would like to add the following {importItems}. Please
           review them carefully before accepting. {api.defaultWarning}
@@ -286,7 +288,7 @@ export function BatchAddLaunchOptions({
               disabled={!api.canSubmit}
               onClick={api.submit}
             >
-              Add to Decky Launch Options
+              Add to Launch Options
             </DialogButtonPrimary>
             <DialogButton
               style={{ flex: 1 }}
@@ -346,25 +348,28 @@ function CommandCode({ value }: { value: string }) {
 
 export function batchCreateLaunchOptions(
   launchOptions: Partial<LaunchOption>[],
+  services: PluginServices,
 ) {
-  showImportDialog({ data: launchOptions })
+  showImportDialog(launchOptions, services)
 }
 
-export function importRecipe(recipe: Recipe) {
-  showImportDialog({
-    data: recipe.launchOptions ?? [],
-    environmentVariableMerges: recipe.environmentVariableMerges,
-  })
+export function importRecipe(recipe: Recipe, services: PluginServices) {
+  showImportDialog(recipe, services)
 }
 
-function showImportDialog(data: {
-  data: Partial<LaunchOption>[]
-  environmentVariableMerges?: Recipe["environmentVariableMerges"]
-}) {
+function showImportDialog(
+  initialRecipe: RecipeInput,
+  services: PluginServices,
+) {
+  if (
+    !Array.isArray(initialRecipe) &&
+    !supportsRecipeEnvironment(initialRecipe, "decky", deckyRecipePlatform)
+  )
+    return
   const modalResult = showModal(
-    <PluginProvider>
+    <PluginProvider services={services}>
       <BatchAddLaunchOptions
-        {...data}
+        initialRecipe={initialRecipe}
         onSubmit={() => modalResult.Close()}
         onCancel={() => modalResult.Close()}
       />

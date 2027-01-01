@@ -19,23 +19,42 @@ export function compileView(path) {
 }
 
 const loadPage = compileView("views/[_appid]/index.tsx")
+const loadWarning = compileView("components/inactive-auto-manage-warning.tsx")
+const loadFocus = compileView("../../components/launch-option-focus.tsx")
 
 // The journey owns both live machines. Render only the requested tab and
 // leave Decky controls as props so clicks and edits use the page callbacks.
-export function appPage(appid, { p, h }, showModal) {
+export function appPage(
+  appid,
+  { p, h, api },
+  showModal,
+  useConfirmation = () => {},
+) {
   let tabs
   const jsx = (type, props) => {
     if (type === "tabs") tabs = props.tabs
     return { type, ...props }
   }
+  const focus = {
+    control: "value",
+    setControl(control) {
+      this.control = control
+    },
+  }
   const modules = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    react: { useState: (initial) => [initial], useEffect() {} },
+    react: {
+      useState: (initial) => [initial],
+      useEffect() {},
+      createContext: () => ({}),
+      useContext: () => focus,
+    },
     "@decky/ui": {
       useParams: () => ({ appid }),
       showModal,
       DialogButton: "dialogButton",
-      NavEntryPositionPreferences: {},
+      Focusable: "focusable",
+      NavEntryPositionPreferences: { PREFERRED_CHILD: "preferred" },
       Tabs: "tabs",
       ButtonItem: "button",
       ToggleField: "toggle",
@@ -46,13 +65,19 @@ export function appPage(appid, { p, h }, showModal) {
     },
     "../../../../components/plugin-provider": {
       usePlugin: () => ({}),
-      useConfirmation() {},
+      useConfirmation,
     },
     "@zag-js/react": {
-      useMachine: (_, { appId }) => ({ [portal]: p, [hollow]: h })[appId],
+      useMachine: (_, { appId }) => api ?? { [portal]: p, [hollow]: h }[appId],
     },
     "launch-options-core/machines": { connectAppLaunchOptions: (api) => api() },
   }
+  const controls = {}
+  loadFocus(controls, (id) => modules[id])
+  modules["../../../components/launch-option-focus"] = controls
+  const warning = {}
+  loadWarning(warning, (id) => modules[id])
+  modules["../../components/inactive-auto-manage-warning"] = warning
   const exports = {}
   loadPage(exports, (id) => modules[id] ?? {})
   return (title = "Advanced") => {

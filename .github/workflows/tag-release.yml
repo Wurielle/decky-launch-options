@@ -41,18 +41,29 @@ jobs:
         with:
           dry_run: true
 
-      - uses: wurielle/package-version-action@v2
+      - name: Set the compatibility plugin version
+        if: github.ref_name == 'v1.9.x' && steps.semantic-release.outputs.new_release_version != ''
+        uses: wurielle/package-version-action@v2
         with:
           version: ${{ steps.semantic-release.outputs.new_release_version }}
           targets: |
             ./package.json
+
+      - name: Sync the plugin and desktop versions
+        if: github.ref_name != 'v1.9.x' && steps.semantic-release.outputs.new_release_version != ''
+        env:
+          VERSION: ${{ steps.semantic-release.outputs.new_release_version }}
+        run: node apps/desktop/release/version.mjs sync "$VERSION"
 
       - name: Commit version changes
         if: steps.semantic-release.outputs.new_release_version != ''
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add .
+          git add -- package.json
+          if [[ "$GITHUB_REF_NAME" != "v1.9.x" ]]; then
+            git add -- apps/desktop/package.json apps/desktop/src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json}
+          fi
           if git diff --cached --quiet; then
             echo "No package version changes to commit."
           else

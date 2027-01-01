@@ -1,7 +1,17 @@
+import { DialogButton } from "@decky/ui"
+import {
+  LaunchOptionControl,
+  LaunchOptionControls,
+} from "../../../components/launch-option-focus"
+
 export function InactiveAutoManageWarning({
   scopeLabel,
+  onApply,
+  disabled,
 }: {
   scopeLabel: string
+  onApply?: () => void
+  disabled: boolean
 }) {
   return (
     <div
@@ -25,6 +35,19 @@ export function InactiveAutoManageWarning({
         {scopeLabel} is off and the DLO command is not present in the app's
         launch options.
       </div>
+      {onApply && (
+        <LaunchOptionControls>
+          <LaunchOptionControl control="value" style={{ flex: 1 }}>
+            <DialogButton
+              style={{ width: "100%" }}
+              disabled={disabled}
+              onClick={onApply}
+            >
+              Apply DLO command
+            </DialogButton>
+          </LaunchOptionControl>
+        </LaunchOptionControls>
+      )}
     </div>
   )
 }
