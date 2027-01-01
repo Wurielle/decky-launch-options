@@ -237,10 +237,26 @@ export function classifyCommand(
   }
 
   let uncertain = false
+  // Prefix assignments run substitutions before the command, even for
+  // data-only commands such as echo. Check them before stripping wrappers.
+  function inspectCommand(words: string[]) {
+    if (
+      words.some((word, index) => {
+        if (!/^[A-Za-z_]\w*=/.test(word) || !word.includes("$(")) return false
+        if (/^[^=]+='[^']*'$/.test(word)) return false
+        // Unquoted substitutions can span tokens in the outer clause.
+        return hasLauncherSubstitution(
+          word.includes(")") ? word : words.slice(index).join(" "),
+        )
+      })
+    )
+      uncertain = true
+    return inlineCommand(words)
+  }
   const managed = shellClauses(appLaunchOptions).some((words) => {
     const game = words.indexOf("%command%")
     const beforeGame = game < 0 ? words : words.slice(0, game)
-    let prefix = inlineCommand(beforeGame)
+    let prefix = inspectCommand(beforeGame)
     if (!isDataCommand(prefix)) rememberAssignments(beforeGame)
     // Each forwarding shell consumes its script and $0. Follow only an
     // executable "$@" with unchanged arguments, never a printed argument.
@@ -257,7 +273,7 @@ export function classifyCommand(
       let changedArgs = false
       let dataOnly = true
       for (const parts of shellClauses(shell.script)) {
-        const command = inlineCommand(parts)
+        const command = inspectCommand(parts)
         if (isDataCommand(command)) continue
         rememberAssignments(parts)
         dataOnly = false
@@ -306,7 +322,7 @@ export function classifyCommand(
         if (shell.args.some(mentionsLauncher)) uncertain = true
         return false
       }
-      prefix = inlineCommand(shell.args)
+      prefix = inspectCommand(shell.args)
     }
     return false
   })
