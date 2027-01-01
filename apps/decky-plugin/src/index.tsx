@@ -73,6 +73,10 @@ export default definePlugin(() => {
     restorationAccount === platformAdapter.account
       ? window.dloLaunchOptionsRestored
       : undefined
+  const awaitingRestoration =
+    platformAdapter.awaitingLogin &&
+    restorationAccount !== undefined &&
+    previousRestoration !== undefined
   const ownsRestoration = () =>
     !platformAdapter.awaitingLogin &&
     restorationAccount === platformAdapter.account
@@ -94,6 +98,26 @@ export default definePlugin(() => {
   const deadline = new Promise<void>((resolve) => {
     releaseTimer = setTimeout(resolve, 5000)
   })
+  async function loadAfterLogin(error: unknown) {
+    // All initial identity reads can finish before login. Reuse the first
+    // successful panel/API retry without polling or accepting a draft.
+    if (
+      !awaitingRestoration ||
+      !launchOptionsLifecycle.active ||
+      settingsService.persisted()
+    )
+      throw error
+    let unsubscribe: () => void
+    const loaded = new Promise<void>((resolve) => {
+      unsubscribe = settingsService.store.subscribe(() => {
+        if (settingsService.persisted()) resolve()
+      })
+    })
+    await Promise.race([loaded, stopped]).finally(() => unsubscribe())
+    return launchOptionsLifecycle.active && ownsRestoration()
+      ? settingsService.persisted()
+      : undefined
+  }
   async function loadForRecovery() {
     // The deadline releases callers while recovery continues for closed games.
     // Never use a provisional read to authorize a Steam write.
@@ -103,8 +127,8 @@ export default definePlugin(() => {
         await Promise.race([settingsService.whenWriteSettled(), stopped])
         if (!launchOptionsLifecycle.active) return
       }
-      const settings = await settingsService.load()
-      if (!settingsService.isWritePending?.()) return settings
+      const settings = await settingsService.load().catch(loadAfterLogin)
+      if (!settings || !settingsService.isWritePending?.()) return settings
     }
     return undefined
   }
@@ -243,12 +267,16 @@ export default definePlugin(() => {
       const info = platformAdapter.cachedInfo
       // Decky does not await onDismount. The next instance waits for these
       // callbacks so an old restoration cannot overwrite startup recovery.
-      window.dloRestorationAccount = platformAdapter.account
+      // An instance that never signed in cannot consume or reassign a handoff.
+      const unsigned = awaitingRestoration && platformAdapter.awaitingLogin
+      window.dloRestorationAccount = unsigned
+        ? restorationAccount
+        : platformAdapter.account
       window.dloLaunchOptionsRestored = Promise.all([
         previousRestoration,
         Promise.allSettled(launchOptionsLifecycle.writes),
       ]).then(async ([pending]) => {
-        const restored = ownsRestoration() ? { ...pending } : {}
+        const restored = unsigned || ownsRestoration() ? { ...pending } : {}
         for (const appid of retiredHandoffs) delete restored[appid]
         // A missing-launcher recovery has already restored Steam. Preserve
         // its provenance through reload if an edit has since reached disk.
