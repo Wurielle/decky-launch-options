@@ -190,6 +190,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   }
 
   let state = snapshot
+  let confirmed = settings
   let unverified: { next: Settings; serialized: string } | undefined
   async function persist(
     command: "save_runner_settings" | "save_runner_catalog",
@@ -198,6 +199,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
   ) {
     try {
       await invoke(command, { change })
+      confirmed = next
       unverified = undefined
     } catch (error) {
       // Publication of the journal can precede a durability error. Let
@@ -220,6 +222,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
     unverified = undefined
     if (replaceEqualDeep(submitted, actual) !== submitted) return
     state = live
+    confirmed = attempt.next
     if (pending) localStorage.setItem(migrated, "true")
     return attempt.next
   }
@@ -272,8 +275,16 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
       throw new Error("Original launch options cannot invoke the DLO runner.")
     if (windowsCommand && status(steamCommand(next, id, true)) !== "unmanaged")
       throw new Error("Launch options cannot invoke the DLO runner.")
-    const saved = settings.profiles[id]?.originalLaunchOptions
-    const originals = [...new Set([saved, expectedValue, original])].filter(
+    // Both native hosts must finish these backups before publishing next.
+    // Keep the first-save migration set, then protect only a displaced Original.
+    const saved = confirmed.profiles[id]?.originalLaunchOptions
+    const candidates =
+      state === snapshot
+        ? [saved, expectedValue, original]
+        : saved !== original
+          ? [saved]
+          : []
+    const originals = [...new Set(candidates)].filter(
       (value): value is string =>
         !!value?.trim() && status(value) === "unmanaged",
     )
@@ -292,7 +303,7 @@ export function runnerLibrary(snapshot: RunnerSnapshot, account: number) {
         !windowsCommand &&
         classifyCommand(steamCommand(next, id), recipeLauncher) !== "unmanaged",
       ...(shortcutId && { shortcutId }),
-      originals: state === snapshot ? originals : [],
+      originals,
     })
     return recordSave(serialized, managed)
   }

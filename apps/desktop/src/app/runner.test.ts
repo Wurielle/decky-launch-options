@@ -223,6 +223,72 @@ test("a competing catalog remains outside the retry snapshot after a failed save
   expect(shared.snapshot()).toBe(live)
 })
 
+test("a failed backup preserves the last verified Original on disk and the replacement draft for retry", async () => {
+  const live = {
+    home: "/home/test",
+    activeUser: 42,
+    ready: true,
+    settings: JSON.stringify({
+      ...catalog,
+      profiles: { 7: { originalLaunchOptions: "-A" } },
+    }),
+  }
+  const events = { updated: vi.fn(), synced: vi.fn(), notify: vi.fn() }
+  const history: string[] = []
+  let blocked = false
+  const backup = (value: string) => {
+    if (blocked && value === "-B") throw new Error("Backup failed")
+    history.push(value)
+  }
+  mockIPC(async (name, payload) => {
+    if (name === "read_runner") return { ...live }
+    if (name === "runner_history") {
+      const { operation } = payload as { operation: { command: string } }
+      if (operation.command) backup(operation.command)
+      return []
+    }
+    expect(name).toBe("save_runner_settings")
+    const { change } = payload as {
+      change: {
+        expectedSettings: string
+        settings: string
+        originals: string[]
+      }
+    }
+    expect(change.expectedSettings).toBe(live.settings)
+    change.originals.forEach(backup)
+    live.settings = change.settings
+    return
+  })
+  const open = () => openCore(42, 7, command, true, events, { ...live })
+  session = await open()
+  // Consume the initial migration backups before editing Original.
+  session.settings.actions.setAppLaunchOptionState("7", "test", true)
+  await session.flush()
+  session.editOriginal!("-B")
+  await session.flush()
+  expect(history).not.toContain("-B")
+  blocked = true
+  session.editOriginal!("-C")
+  await expect(session.flush()).rejects.toThrow("Backup failed")
+  const reopened = await open()
+  try {
+    expect(reopened.settings.actions.getAppOriginalLaunchOptions("7")).toBe(
+      "-B",
+    )
+  } finally {
+    reopened.dispose()
+  }
+  expect(session.rejectedOriginal).toBe("-C")
+  blocked = false
+  session.retryOriginal()
+  await session.flush()
+  expect(history.filter((value) => value === "-B")).toHaveLength(1)
+  expect(JSON.parse(live.settings).profiles[7].originalLaunchOptions).toBe("-C")
+  expect(session.rejectedOriginal).toBeUndefined()
+  expect(events.updated).not.toHaveBeenCalled()
+})
+
 test("Linux saves the shared profile before applying only the exact runner, without writing on view", async () => {
   const { core, save, apply, edit, file, runner, snapshot } =
     await setup("-old")

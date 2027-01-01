@@ -552,7 +552,8 @@ export async function openCore(
         await core.settings.flush()
         if (disposed || job !== revision) return
         const original = data.profiles[id]?.originalLaunchOptions ?? ""
-        if (lastOriginal && original !== lastOriginal)
+        // Runner saves already backed up the displaced value before publication.
+        if (!shared && lastOriginal && original !== lastOriginal)
           await core.settings.saveBackup(id, lastOriginal)
         lastOriginal = original
         if (disposed || job !== revision) return
