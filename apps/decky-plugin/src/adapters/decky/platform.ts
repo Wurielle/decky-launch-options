@@ -151,6 +151,12 @@ export class DeckyPlatformAdapter implements PlatformAdapter {
   private resolvedInfo?: Info
   private readonly infoListeners = new Set<(info: Info) => void>()
 
+  // The account-scoped backend merges submitted settings over the catalog.
+  // Legacy backends replace the file instead.
+  get retainsSettingsMetadata() {
+    return !!this.cachedInfo?.ACTIVE_USER
+  }
+
   // Dismount can only use already-resolved metadata. Decky may have stopped
   // the backend before any outstanding requests return.
   get cachedInfo() {

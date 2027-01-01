@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "launch-options"
-version = "1.20.0"
+version = "1.20.1"
 dependencies = [
  "dunce",
  "gdkx11",

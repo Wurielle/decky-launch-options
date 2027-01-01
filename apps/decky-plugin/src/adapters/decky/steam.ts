@@ -143,6 +143,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
     isEligible: () => boolean,
     expectedScopeId: string,
     onIssued?: () => void,
+    verifyBeforeWrite?: () => Promise<boolean>,
   ) {
     const profileKey = this.toProfileKey(appId)
     if (!isSteamProfileKey(profileKey)) return false
@@ -162,6 +163,12 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
         return command
       },
       onIssued,
+      verifyBeforeWrite &&
+        ((current, shortcut) =>
+          current === expected &&
+          scopeId(shortcut) === expectedScopeId &&
+          isEligible() &&
+          verifyBeforeWrite()),
     )
     if (confirmed) this.lifecycle.retiredHandoffs.add(profileKey)
     if (attempted && command !== expected) this.refreshObservers(profileKey)
@@ -320,12 +327,14 @@ function updateAppLaunchOptions(
   appid: number,
   update: (current: string, isNonSteamApp: boolean) => string | undefined,
   onIssued?: () => void,
+  verify?: (current: string, shortcut: boolean) => false | Promise<boolean>,
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     let registration: { unregister(): void } | undefined
     let finished = false
     let expected: string | undefined
     let expectedShortcut: boolean | undefined
+    let checking: { current: string; shortcut: boolean } | undefined
     let endWrite: (() => void) | undefined
     const finish = (confirmed = false) => {
       finished = true
@@ -339,7 +348,7 @@ function updateAppLaunchOptions(
     try {
       registration = SteamClient.Apps.RegisterForAppDetails(
         appid,
-        (details: AppDetails) => {
+        async (details: AppDetails) => {
           if (finished) return
           try {
             if (!launchOptionsLifecycle.isCurrent()) return finish()
@@ -354,7 +363,25 @@ function updateAppLaunchOptions(
                 finish(true)
               return
             }
+            // Legacy upgrade only. A delayed registration can outlive the
+            // confirmed account or profile. Keep listening while we check
+            // them again, and veto any intervening edit, even if undone.
+            if (checking) {
+              if (
+                current !== checking.current ||
+                isNonSteamApp !== checking.shortcut
+              )
+                finish()
+              return
+            }
             if (typeof current === "string") {
+              if (verify) {
+                checking = { current, shortcut: isNonSteamApp }
+                const valid = await verify(current, isNonSteamApp)
+                if (finished) return
+                if (!valid || !launchOptionsLifecycle.isCurrent())
+                  return finish()
+              }
               const next = update(current, isNonSteamApp)
               if (next === current) return finish(true)
               if (next !== undefined) {

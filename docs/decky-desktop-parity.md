@@ -67,6 +67,26 @@ or `The environment variable merge` in its place.
   Reject stale writes. Disable automatic management before **Revert**
   (restore the saved original) or command **Reset** (clear an exact managed
   command when the original is empty).
+- On a live Decky upgrade from 1.18 or 1.19, wait for the old unload before
+  startup recovery or Apply. Reject a failed or stalled handoff after 15 seconds
+  and release subsequent requests. The old window-local record contains only
+  Original and the previous launcher command. Assume one user only when already
+  signed in at takeover, without an observed account change. Never carry this
+  assumption through sign-in, a new window or another reload.
+  Restore supported manual installations silently, even when opted out.
+  Keep opt-outs unchanged and apply the bare launcher only under ordinary
+  automatic management rules. Preserve exact literal flags, including quoted
+  values, and simple `mangohud`, `gamemoderun` and `gamescope --` prefixes.
+  Reject shell chains and malformed records. Require a ready launcher,
+  matching Steam UI and fresh backend identity, a confirmed matching profile,
+  stable app type and a live field equal to the saved Original. For shortcuts,
+  the account’s VDF must contain that Original or the exact previous launcher
+  command if Steam has not flushed the edit. Keep watching for edits while
+  rechecking these conditions before the setter. Steam and the backend cannot
+  be checked atomically. An edit during the final checks can go undetected if
+  Steam withholds both live updates. Never replace an unverified custom command
+  automatically. A fresh explicit **Apply** still installs the standard
+  launcher with its normal safeguards.
 - **Original launch options backups** supports Show, Restore, Copy to
   clipboard, Delete and Delete all. Reserve the empty state for genuinely
   empty history. Show **Failed to load backups** with details and **Reload**
