@@ -98,6 +98,8 @@ export interface Notification {
 export interface PlatformAdapter {
   loadSettings(): Promise<StoredSettings | null>
   saveSettings(settings: Settings): Promise<void>
+  /** Saves retain top-level keys omitted by the normalized payload. */
+  readonly retainsSettingsMetadata?: boolean
   subscribeExternalChanges?(onChange: () => void): () => void
 
   listBackups(profileKey: string): Promise<OriginalLaunchOptionsBackup[]>

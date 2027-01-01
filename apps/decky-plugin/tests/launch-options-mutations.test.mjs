@@ -219,6 +219,85 @@ test("Decky passes the Steam account to settings, backups and shortcut RPCs", as
   ])
 })
 
+for (const fault of [false, true]) {
+  test(`scoped Decky edits retain the full catalog snapshot (sync failure = ${fault})`, async (t) => {
+    const { platformAdapter: platform } = await bindAccount(42)
+    const settings = createSettingsService(platform)
+    t.after(() => settings.dispose())
+    fixture.release()
+    const legacy = {
+      envVariableMerges: [{ name: "FLAGS", delimiter: "" }],
+      extra: { nested: [null, "preserve", 2] },
+    }
+    fixture.settings = {
+      ...structuredClone(legacy),
+      profiles: {},
+      launchOptions: [],
+    }
+    const save = platform.saveSettings
+    platform.saveSettings = async (data) => {
+      const previous = fixture.settings
+      await save(data)
+      // main.py publishes the merged catalog before syncing the directory.
+      fixture.settings = { ...previous, ...fixture.settings }
+      if (fault && fixture.saves === 1) throw Error("directory sync")
+    }
+    const loaded = await settings.load()
+    const id = loaded.environmentVariableMerges[0].id
+    assert.ok(id)
+    assert.equal(fixture.saves, 0)
+    settings.actions.setAppOriginalLaunchOptions("7", "first")
+    if (fault) {
+      await assert.rejects(settings.flush(), (error) => {
+        assert.match(error.message, /durability could not be confirmed/)
+        assert.equal(settings.committedSettings(error), settings.persisted())
+        return true
+      })
+    } else await settings.flush()
+    settings.actions.setAppOverrideCommand("7", "second")
+    await settings.flush()
+    assert.equal(fixture.saves, 2)
+    assert.equal(fixture.settings.profiles[7].originalLaunchOptions, "first")
+    assert.equal(fixture.settings.profiles[7].overrideCommand, "second")
+    assert.equal(fixture.settings.environmentVariableMerges[0].id, id)
+    for (const [key, value] of Object.entries(legacy)) {
+      assert.deepEqual(fixture.settings[key], value)
+      assert.equal(Object.hasOwn(settings.persisted(), key), false)
+      for (const [method, data] of fixture.calls)
+        if (method === "set_settings")
+          assert.equal(Object.hasOwn(data, key), false)
+    }
+    fixture.settings.extra.nested.push("outside")
+    settings.actions.setAppOverrideCommand("7", "stale")
+    await assert.rejects(settings.flush(), /changed externally/)
+    assert.equal(fixture.saves, 2)
+    assert.equal(fixture.settings.profiles[7].overrideCommand, "second")
+    assert.deepEqual(fixture.writes, [])
+  })
+}
+
+test("legacy Decky backends still replace settings without an account argument", async () => {
+  const { settings } = fixture.services
+  fixture.calls = []
+  fixture.release()
+  const rule = { id: "flags", name: "FLAGS", delimiter: "" }
+  fixture.settings = { envVariableMerges: [rule], extra: "legacy" }
+  await settings.load()
+  settings.actions.setAppOriginalLaunchOptions("7", "first")
+  await settings.flush()
+  settings.actions.setAppOverrideCommand("7", "second")
+  await settings.flush()
+  assert.equal(fixture.saves, 2)
+  assert.deepEqual(fixture.settings.environmentVariableMerges, [rule])
+  assert.equal(Object.hasOwn(fixture.settings, "envVariableMerges"), false)
+  assert.equal(Object.hasOwn(fixture.settings, "extra"), false)
+  assert.deepEqual(fixture.settings, settings.persisted())
+  for (const [method, ...args] of fixture.calls) {
+    if (method === "get_settings") assert.equal(args.length, 0)
+    if (method === "set_settings") assert.equal(args.length, 1)
+  }
+})
+
 test("a backend identity mismatch blocks every account operation before dispatch", async () => {
   const { platformAdapter: platform, storeAdapter: store } = await bindAccount(
     42,
