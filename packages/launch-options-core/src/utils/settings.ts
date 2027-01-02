@@ -174,6 +174,10 @@ export function mergeAccountSettings(
 ) {
   const { profiles, ...catalog } = normalizeSettings(current)
   const { profiles: imported, ...previous } = normalizeSettings(legacy)
+  // Older desktop copies have no visibility decision. Inherit only a missing
+  // field, keeping explicit lists (including []) subject to conflict checks.
+  if (previous.hiddenLaunchOptions === undefined && catalog.hiddenLaunchOptions)
+    previous.hiddenLaunchOptions = catalog.hiddenLaunchOptions
   const conflict = (
     existing: Record<string, unknown>,
     incoming: Record<string, unknown>,
@@ -318,6 +322,16 @@ export function getSelectedValueIdLaunchOptionId(
   valueId: string,
 ): string | null {
   if (settings.hiddenLaunchOptions?.includes("value:" + valueId)) return null
+  return underlyingDropdownChoice(settings, appid, valueId)
+}
+
+// Import reconciliation needs the choice that Unhide would restore, even
+// though the dropdown currently contributes no selection or command.
+export function underlyingDropdownChoice(
+  settings: Settings,
+  appid: string,
+  valueId: string,
+): string | null {
   const siblings = settings.launchOptions.filter(
     (item) => item.valueId === valueId,
   )

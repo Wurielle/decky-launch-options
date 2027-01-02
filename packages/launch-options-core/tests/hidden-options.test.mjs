@@ -9,6 +9,10 @@ import {
   hiddenViewId,
 } from "launch-options-core/machines"
 import { launchOptionFactory } from "launch-options-core/shared"
+import {
+  getSelectedValueIdLaunchOptionId,
+  mergeAccountSettings,
+} from "launch-options-core/utils"
 
 const ids = (rows) => rows.map(({ launchOption }) => launchOption.id)
 const options = [
@@ -25,6 +29,47 @@ const options = [
   { id: "fps", name: "Video Quality FPS", on: "-fps" },
   { id: "peer", name: "Video2", off: "-peer" },
 ]
+
+test("legacy profiles inherit shared visibility only when their catalog omits it", () => {
+  const legacy = {
+    launchOptions: options,
+    profiles: { old: { state: { high: true } } },
+  }
+  for (const hiddenLaunchOptions of [[], ["option:mode", "value:mode"]]) {
+    const shared = {
+      launchOptions: options,
+      hiddenLaunchOptions,
+      profiles: { current: { state: { peer: false } } },
+      extra: "kept",
+    }
+    const merged = mergeAccountSettings(shared, legacy)
+    assert.deepEqual(merged.hiddenLaunchOptions, hiddenLaunchOptions)
+    assert.deepEqual(merged.profiles, {
+      ...legacy.profiles,
+      ...shared.profiles,
+    })
+    assert.equal(merged.extra, "kept")
+    for (const conflict of [
+      { hiddenLaunchOptions: ["option:peer"] },
+      { launchOptions: options.slice(1) },
+      { environmentVariableMerges: [] },
+      { profiles: { current: { state: { peer: true } } } },
+      { extra: "conflict" },
+    ]) {
+      assert.equal(
+        mergeAccountSettings(shared, { ...legacy, ...conflict }),
+        undefined,
+      )
+    }
+  }
+  assert.equal(
+    mergeAccountSettings(legacy, {
+      ...legacy,
+      hiddenLaunchOptions: ["option:peer"],
+    }),
+    undefined,
+  )
+})
 
 async function open(t, useHierarchy, data) {
   const fixture = setup(t)
@@ -153,6 +198,39 @@ test("reimport preserves hidden keys, including newly added values and changing 
   )
   assert.equal(settings.actions.getAppLaunchOptionState("other", "low"), true)
   assert.equal(settings.actions.getAppLaunchOptionState("fresh", "added"), true)
+})
+
+test("moving an Off switch into a hidden dropdown preserves its old implicit choice", async (t) => {
+  const { api, settings, platform } = await open(t, true, {
+    launchOptions: [
+      { id: "x", name: "Switch", off: "-off" },
+      { id: "b", name: "Mode", valueId: "d", on: "-original" },
+    ],
+    profiles: { [profileKey]: { state: { x: false } } },
+    hiddenLaunchOptions: ["value:d"],
+  })
+  settings.actions.batchCreateLaunchOptions([
+    launchOptionFactory({
+      id: "x",
+      name: "Mode",
+      valueId: "d",
+      on: "-incoming",
+    }),
+  ])
+  await settings.flush()
+  assert.deepEqual(platform.data.profiles[profileKey].state, { b: true })
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(platform.data, profileKey, "d"),
+    null,
+  )
+  assert.deepEqual(settings.actions.getAppActiveLaunchOptions(profileKey), [])
+  api().unhideOption(api().hiddenItems[0].launchOption)
+  await settle()
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(platform.data, profileKey, "d"),
+    "b",
+  )
+  assert.deepEqual(platform.data.hiddenLaunchOptions, [])
 })
 
 test("a stale hierarchy or external catalog replacement cannot authorize a hide", async (t) => {
