@@ -57,7 +57,10 @@ executing them. Paths below are relative to the Windows profile.
 - The [shared catalog, account profiles and backups](decky-desktop-parity.md#account-storage),
   logs and recipe caches are separate from these installer-managed files.
 
-Startup can upgrade a recognized launcher without migrating the library.
+Startup can upgrade a recognized launcher without migrating the library
+or editing Steam. When a Steam game needs the launcher, [automatic
+Apply](decky-desktop-parity.md#desktop-automatic-apply) on a details visit,
+**Reload**, **Run** or a launch option edit can save a profile and backups.
 The first compatible settings save for an older Steam account copies its
 profiles into `.dlo/stores/steam/<account-id>/settings.json` and uses the
 shared catalog in `.dlo/settings.json`. Keep the old

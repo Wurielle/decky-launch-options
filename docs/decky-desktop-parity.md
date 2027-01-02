@@ -42,6 +42,27 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   `Do you want to remove 2 launch options?` with the actual name or count
   and correct singular or plural.
 
+On **Active** and **Hidden**, show the group in smaller, muted text above
+the option name. Ungrouped options have no extra line.
+
+#### Hidden launch options
+
+- **Hide** in a row's action menu hides the whole control. Show **Hide with children**
+  for parents. Use the full source hierarchy even when the view is flat or filtered.
+  Save immediately, leaving profiles and hierarchy preferences intact.
+- Keep **Hidden** last after all other tabs. Show one row per hidden control,
+  with **Unhide** for just that row. When a hidden control has hidden descendants,
+  place **Unhide with children** before **Unhide** so **Unhide** stays at the
+  right edge of every row. **Unhide with children** restores the whole tree in
+  one edit, even through visible intermediate rows or with hierarchy off.
+  Show `No hidden launch options.` when empty.
+  A failed change uses **Failed to save launch options** and restores the previous list.
+  A stale menu reports `Launch options changed. Review them and try again.`
+- In the shared catalog, `hiddenLaunchOptions` holds `option:<id>` for switches and
+  `value:<valueId>` for dropdowns. Imports update definitions without changing these
+  keys. Skip hidden choices in preset review and application, selection APIs,
+  activity counts, previews and launcher composition, including Off commands.
+
 #### Editor feedback
 
 Use the saved name or the confirmed removal count in each success toast.
@@ -60,6 +81,15 @@ or `The environment variable merge` in its place.
 
 ### Advanced and recovery
 
+- When the user turns off the per-app **Disable** switch in **Advanced**,
+  apply the missing launcher once after the preference saves if automatic
+  management is on for that scope. Require a verified, writable, unmanaged
+  target. Recheck the account, scope, field and opt-out before writing.
+  While automatic Apply is pending, disable one-time **Apply** and leave
+  the switch usable so the user can opt out again. Desktop handles the
+  change through its normal edit path. Windows shortcuts
+  keep direct arguments. An empty Steam field must preserve a saved Original
+  on re-enable, retry and later visits.
 - Offer one-time **Apply** for a verified, writable, unmanaged app or
   shortcut even with automatic management on. Leave the preference unchanged.
   When the **Inactive** warning appears, offer **Apply DLO command** there
@@ -67,6 +97,18 @@ or `The environment variable merge` in its place.
   Reject stale writes. Disable automatic management before **Revert**
   (restore the saved original) or command **Reset** (clear an exact managed
   command when the original is empty).
+- Base **Inactive** on a verified, writable, unmanaged command. With automatic
+  management on, show `The DLO command is missing from this app's launch options.`
+  for launcher-based apps eligible for Apply, even with no saved profile.
+  Wait for pending automatic writes to settle. Windows shortcuts apply
+  arguments directly and skip this automatic-on warning. With management
+  off for the scope or this app, keep
+  `{scope label} is off and the DLO command is not present in the app's launch options.`
+  using the host's switch label. Hide the warning for managed, ambiguous,
+  loading and read-only fields. A confirmed Apply removes it. If a writable
+  Windows game's required live read fails, show
+  `Could not reload launch options. {reason}` and **Reload**. Never offer
+  Apply based on a cached value.
 - On a live Decky upgrade from 1.18 or 1.19, wait for the old unload before
   startup recovery or Apply. Reject a failed or stalled handoff after 15 seconds
   and release subsequent requests. The old window-local record contains only
@@ -214,8 +256,48 @@ Desktop browser previews keep store data in the current tab across reloads.
   Keep the platform tab orders. The
   audited plugin puts Advanced and Presets before Local, Global and groups.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
-- **Desktop tools.** Keep Active, group search, cross-group launch option
-  search and the **Current launch command** preview. When expanded, use
+- **Desktop scrolling.** Scroll the document in both library views and on
+  every app details tab. Keep the sidebar visible and **Settings** pinned.
+  Keep **All apps** or the current store heading, count, **Refresh library**,
+  search, sort and view controls together at the top. Opening an app starts
+  at the top. **Back to apps** restores the library position and focus.
+  Refreshing a loaded library preserves both.
+
+  Keep the artwork and dot pattern fixed to the viewport. Give the sticky
+  header 8px of padding on all sides and a transparent background at the
+  top of the page. Fade the 24px backdrop blur, theme tint and dots in
+  together over 300ms when scrolling down and out when returning to the
+  top. Skip the transition when reduced motion is enabled.
+
+  Keep the app name and **Back to apps** visible while scrolling details.
+  Pin **Search launch options and presets** with **Add launch option**, or
+  **Search presets** with **Refresh presets** and **Preset actions**.
+  Switching tabs or editing a search shows the first result. Keep the last
+  result and keyboard focus clear of **Current launch command**. Anchor it
+  below the options or beside them in wide windows. Long command output,
+  dialogs and navigation that exceeds the window height scroll independently.
+  Reveal the existing error banner when a launch or details action fails.
+- **Desktop search.** Keep group search separate. On Active, Local, Global
+  and named groups, **Search launch options and presets** matches option
+  names and display names across groups, the **Original launch options**
+  label and preset names for this app. Show matching options first, then
+  **Game presets** before **Global presets** within each saved store.
+  **Search presets** on Presets matches only preset names. Both fields
+  ignore surrounding whitespace and case. Ctrl+F or Meta+F focuses the
+  field outside dialogs. Clearing restores the current tab. Switching tabs
+  or apps clears the query. **Use** opens the same preset review from
+  either field. Import and apply remain separate actions.
+
+  | Trigger | Message | Action |
+  | --- | --- | --- |
+  | Waiting for preset results without a preset match | `Loading presets` (spinner label) | Keep matching launch options available. |
+  | Neither an option nor a preset matches on details | `No matching launch options or presets.` | Change or clear the search. |
+  | Presets exist but the Presets filter excludes all of them | `No matching presets.` | Change or clear the search. |
+  | Presets has no definitions for this app | `No presets found for this app.` | Retry with **Refresh presets**. |
+  | **Search recipes** in Recipe store excludes all recipes | `No matching recipes.` | Change or clear the recipe search. |
+
+- **Desktop tools.** Keep Active and the **Current launch command** preview.
+  When expanded, use
   [Python composition](../run.py) if automatic management is on for this
   app or its field already contains the managed launcher. Otherwise show
   the current manual field. Windows shortcuts always preview the direct
@@ -251,22 +333,38 @@ Desktop browser previews keep store data in the current tab across reloads.
   and before developer options. On runner hosts, desktop places **Copy DLO
   command** first in Settings, above **Home tab**. Keep Decky’s
   existing placement.
-- **Desktop window and startup.** After **Theme**, offer **Show tray icon**,
-  **Close to tray** and **Start at login**. These are local desktop settings,
-  independent of the library, Steam account and Decky preferences. Default
-  all three on in a supported installation and preserve opt-outs. Keep the
-  close preference when the icon is off or unavailable, but disable its
-  control and quit on close. Start an ordinary first launch minimized in the
-  taskbar or dock without taking focus. At login, start silently in the tray
-  with a usable icon and minimized otherwise. Preserve normal bounds and
-  maximization for restore. Keep one instance per session across installed
-  and development builds. A repeated login launch leaves that window alone.
-  A second ordinary launch or **Open Launch Options** in the tray restores
+- **Desktop window and startup.** Immediately after **Theme**, show
+  **Start minimized**, **Close to tray** and **Start at login**, in that
+  order. Default all three on in supported installations. Save each
+  independently in desktop preferences, outside the library, Steam account
+  and Decky preferences. If `startMinimized` is missing, default it to
+  `true` even if the old `showTrayIcon` was `false`. Preserve the saved
+  close and login choices.
+
+  Always create the tray icon when supported. Save **Start minimized**
+  immediately and apply it only on the next fresh start.
+  For manual, installer and login launches with **Start minimized** on,
+  keep the window hidden with no taskbar or dock entry and no focus. With
+  it off, open the window normally. Restore the saved bounds and maximized
+  state whenever the window opens.
+
+  If the tray is unavailable, show
+  `The system tray is unavailable. Closing the window will quit Launch Options.`
+  under **Start minimized**. Keep the switch editable. When enabled,
+  start minimized in the taskbar or dock without taking focus.
+  Disable **Close to tray** without changing its saved value and quit on
+  close. With a usable tray, closing hides the window if **Close to tray**
+  is on and quits otherwise.
+
+  Keep one instance per session across installed and development builds.
+  A repeated login launch leaves the existing window alone. A second
+  ordinary launch, tray activation or **Open Launch Options** restores
   the same window and requests focus, subject to compositor policy.
-  **Quit** exits even with **Close to tray** on. Flush pending
-  edits before either close or quit and keep the window accessible on
-  failure. Development runs disable login registration. Browser preview
-  simulates these preferences in the current tab without OS changes.
+  **Quit** exits even with **Close to tray** on. Flush pending edits before
+  either close or quit and keep the window accessible on failure.
+  **Start at login** controls login registration only. Development runs
+  disable registration. Browser preview simulates these preferences in
+  the current tab without OS changes.
   If Windows disables the registered startup entry, keep **Start at login**
   off and unavailable. Show `To start at login, turn on Launch Options in Windows Startup Apps.`
   Use the same message if Windows disables it while saving.
@@ -289,11 +387,42 @@ Desktop browser previews keep store data in the current tab across reloads.
   disabled. Keep the same account settings, backups and recovery as for
   [Windows games](#windows-x64).
 - **Integration and timing.** Decky may automatically apply on a Steam app
-  page or context menu. Desktop applies on eligible edits or explicit
-  **Apply**. Opening a desktop page must never write launch options.
+  page or context menu. Desktop uses the [actions below](#desktop-automatic-apply).
   Keep developer tools in the Decky panel and desktop Settings. The
   **README.md** action and **Debug launch options** sample import remain
   Decky-only by decision.
+
+### Desktop automatic Apply
+
+Check for a missing launcher when the user opens an app's details, chooses
+**Reload** in details, presses **Run** in the grid, list or details, or
+changes the app's launch options. Apply only to a verified, writable,
+unmanaged target. Require automatic management for the current account
+and scope and respect per-app opt-outs. No prior profile is required.
+This covers Steam games on Linux and Windows x64 and opted-in Linux
+shortcuts. Windows shortcuts keep direct arguments. Opening or running
+one never installs the DLO launcher.
+
+Use the same safeguards as **Advanced → Apply**. Verify the current Steam
+field, preserve Original and save required backups before writing. Recheck
+the account, target, settings and prior field so stale work cannot replace
+newer edits. Leave managed commands, including supported wrappers, and
+ambiguous commands alone. Wait for automatic work to settle before showing
+**Inactive**. A successful automatic Apply needs no toast.
+
+**Run** waits for pending edits and any required Apply before handing off to
+Steam. A failed save or required Apply stops that launch. Skipping automatic
+Apply alone does not block an otherwise valid launch. If automatic Apply
+fails in details, report
+`Failed to apply DLO command. {reason}` and offer **Apply DLO command**
+under **Inactive** if the field is still verified and unmanaged. A failed
+Apply from the grid or list reports
+`Could not run {name}. Failed to apply DLO command. {reason}`.
+
+Installation, desktop startup, window focus, library scans and refreshes,
+search, previews and opening Settings, the catalog or other pages never
+trigger a Steam write. Launching a game outside the desktop app does not
+trigger desktop automatic Apply.
 
 ### Accepted wording
 
@@ -369,8 +498,11 @@ through Steam's command. Keep logs and recipe caches outside account folders.
 Upgrade all writers and the shared launcher together before adopting
 version 2. Older clients expect profiles in the catalog or still write
 the previous account files. Startup, launcher setup, library reads and
-history lists do not migrate legacy settings. A first edit can upgrade a
-recognized installed launcher even when editing only the catalog.
+history lists do not migrate legacy settings. Preparing a missing launcher
+for [desktop automatic Apply](#desktop-automatic-apply) is a managed write.
+Its verified profile or backup save can trigger migration before the Steam
+field changes. A first edit can upgrade a recognized installed launcher
+even when editing only the catalog.
 
 - **Linux.** The first verified settings or catalog save, backup save or
   backup deletion claims the old profiles and entire history for one
@@ -406,12 +538,14 @@ cannot restore moved history, host preferences or Steam launch fields.
 ### Windows x64
 
 The native desktop app installs the [bundled runtime](windows-python.md)
-at packaged startup and checks it on a managed game edit or **Apply**.
-Development startup skips installation. Neither installation nor reading
-a page converts existing direct commands. Preserve the saved Original
-when converting a previously composed command. Never capture the launcher
-as Original or wrap it again. Keep one-time **Apply** independent of the
-automatic management preference.
+at packaged startup. Development startup skips installation. Runtime setup
+and ordinary reads leave Steam fields alone. Check the runtime on managed
+game edits, [automatic Apply](#desktop-automatic-apply) and explicit **Apply**.
+An eligible game can switch to the launcher on the first details visit
+or **Run**, even with an empty field and no profile. Preserve the saved
+Original when converting a previously composed command. Never capture the
+launcher as Original or wrap it again. Keep one-time **Apply** independent
+of the automatic management preference.
 
 Use the [native launcher](../apps/desktop/src-tauri/src/runner_windows.rs)
 as the source of the Steam field. It quotes the system `cmd.exe` and the

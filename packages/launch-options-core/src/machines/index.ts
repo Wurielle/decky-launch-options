@@ -1,5 +1,6 @@
 export {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connect as connectAppLaunchOptions,
 } from "./app-launch-options.ts"

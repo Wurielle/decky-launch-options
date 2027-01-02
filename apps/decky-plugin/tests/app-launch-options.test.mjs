@@ -198,7 +198,11 @@ test("live scope and profile updates publish changes and release subscriptions",
   assert.equal(store.subscriptions, 1)
   assert.equal(api().showApply, true)
   assert.equal(api().canManuallyChange, false)
-  assert.equal(api().showInactiveAutoManageWarning, false)
+  assert.equal(api().showInactiveAutoManageWarning, true)
+  assert.equal(
+    api().inactiveMessage,
+    "The DLO command is missing from this app's launch options.",
+  )
   let updates = 0
   actor.subscribe(() => updates++)
   preferences.setState((state) => {
@@ -208,6 +212,10 @@ test("live scope and profile updates publish changes and release subscriptions",
   assert.ok(updates)
   assert.equal(api().showInactiveAutoManageWarning, true)
   assert.equal(api().scopeLabel, "Games")
+  assert.equal(
+    api().inactiveMessage,
+    "Games is off and the DLO command is not present in the app's launch options.",
+  )
   store.emit({ status: "loading" })
   await settle()
   assert.equal(api().state, "ready")

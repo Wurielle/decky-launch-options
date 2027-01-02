@@ -12,6 +12,24 @@ type Row = AppApi["localItems"][number]
 
 const activeColor = "oklch(80.9% 0.105 251.813)"
 
+export function optionLabel(name: string, group?: string) {
+  if (!group) return name
+  return (
+    <span
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        overflowWrap: "anywhere",
+      }}
+    >
+      <span style={{ fontSize: 12, fontWeight: "normal", opacity: 0.7 }}>
+        {group}
+      </span>
+      {name}
+    </span>
+  )
+}
+
 function commandDescription({
   launchOption,
   isChecked,
@@ -74,18 +92,12 @@ export function LaunchOptionList({
         key={focusId}
         indentLevel={row.indentLevel}
         label={
-          showGroup ? (
-            <>
-              {row.indentLevel ? row.displayName : launchOption.name}
-              {launchOption.group && (
-                <span style={{ marginLeft: 8, fontSize: 12, opacity: 0.7 }}>
-                  {launchOption.group}
-                </span>
-              )}
-            </>
-          ) : (
-            row.displayName
-          )
+          showGroup
+            ? optionLabel(
+                row.indentLevel ? row.displayName : launchOption.name,
+                launchOption.group,
+              )
+            : row.displayName
         }
         description={
           api.showCommands ? (
@@ -140,6 +152,12 @@ export function LaunchOptionList({
                 if (api.canEditOption(actionTargetId)) onEdit(actionTargetId)
               }}
               onDuplicate={() => api.duplicateOption(actionTargetId)}
+              onHide={() => api.hideOption(launchOption)}
+              onHideWithChildren={
+                row.hasChildren
+                  ? () => api.hideOption(launchOption, true)
+                  : undefined
+              }
               onDelete={() => api.requestDeleteOption(actionTargetId)}
             />
           </LaunchOptionControl>

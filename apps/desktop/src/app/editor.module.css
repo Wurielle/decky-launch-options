@@ -1,49 +1,51 @@
 .details {
   --start: calc(var(--page-x) + var(--panel-width) + var(--panel-gap));
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   padding-block: var(--page-y);
   padding-inline: var(--start) var(--page-x);
   container: details / inline-size;
 }
 
-.page {
-  --clearance: 0px;
-  scroll-padding-block: var(--page-y) calc(var(--page-y) + var(--clearance));
-  mask: linear-gradient(black 0 0) center / 100% calc(100% - 2 * var(--page-y))
-    no-repeat;
+/* Share the page's full scroll range with both sticky panels. */
+.panel,
+.page,
+.command {
+  grid-area: 1 / 1;
+  min-width: 0;
 }
 
-/* Keep the insets scrollable while preventing clicks on masked controls. */
-.page::before,
-.page::after {
-  content: "";
-  display: block;
+.panel {
+  container: navigation / size;
   position: sticky;
-  z-index: 1;
-  height: var(--page-y);
+  top: calc(var(--page-top) + var(--page-y));
+  align-self: start;
+  height: calc(var(--page-height) - 2 * var(--page-y));
+  margin-inline-start: calc(-1 * (var(--panel-width) + var(--panel-gap)));
 }
 
-.page::before {
-  top: 0;
-}
-
-.page::after {
-  bottom: 0;
+/* If even one group won't fit, scroll the navigation below Back as a unit. */
+@container navigation (min-height: 400px) {
+  .groups {
+    flex: 1;
+    min-height: 44px;
+    overflow-y: auto;
+  }
 }
 
 .page[data-command] {
-  --clearance: calc(var(--command-height, 0px) + 24px);
+  --focus-bottom: calc(var(--command-height, 0px) + 24px);
 }
 
 .command {
-  position: absolute;
+  position: sticky;
+  align-self: end;
   bottom: var(--page-y);
-  inset-inline-start: var(--start);
-  width: min(100cqi - var(--page-gutter, 0px), 720px);
+  width: min(100%, 720px);
   z-index: 1;
   display: flex;
   flex-direction: column;
-  max-height: calc(100% - 2 * var(--page-y));
+  max-height: max(130px, calc(var(--page-height) - 2 * var(--page-y) - 160px));
 }
 
 .commandText {
@@ -57,13 +59,15 @@
 /* Fit the full options column, the section gap and at least 320px of command. */
 @container details (min-width: 1064px) {
   .page[data-command] {
-    --clearance: 0px;
+    --focus-bottom: 0px;
   }
 
   .command {
-    top: var(--page-y);
+    align-self: start;
+    top: calc(var(--page-top) + var(--page-y));
     bottom: auto;
-    inset-inline-start: calc(var(--start) + 744px);
+    margin-inline-start: 744px;
+    max-height: calc(var(--page-height) - 2 * var(--page-y));
     width: min(100cqi - 744px, 560px);
   }
 

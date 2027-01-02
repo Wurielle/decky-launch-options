@@ -431,7 +431,7 @@ test("the per-app launch options page wires Presets and the Advanced selection r
     ),
     "launch-options-core/machines": import.meta
       .resolve("launch-options-core/machines"),
-    "../../components/launch-option-list": stub(["LaunchOptionList"]),
+    "../../components/launch-option-list": stub(["LaunchOptionList", "optionLabel"]),
   }
   for (const [module, names] of Object.entries({
     "../../../../components/action-menu-button": ["ActionMenuButton"],

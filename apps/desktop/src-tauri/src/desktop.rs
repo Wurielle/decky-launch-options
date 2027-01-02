@@ -16,25 +16,27 @@ const SAVE: &str = "Unable to save preferences.";
 const TRAY_ERROR: &str =
     "The system tray is unavailable. Closing the window will quit Launch Options.";
 const CHANGED: &str = "desktop-preferences-changed";
+const TRAY_RETRIES: u8 = 5;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Options {
-    show_tray_icon: bool,
+    // Legacy showTrayIcon values do not determine startup behavior.
+    #[serde(default = "default_on")]
+    start_minimized: bool,
     close_to_tray: bool,
-    #[serde(default = "automatic_updates")]
+    #[serde(default = "default_on")]
     automatic_updates: bool,
 }
 
-// Existing installations have no saved update preference.
-fn automatic_updates() -> bool {
+fn default_on() -> bool {
     true
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            show_tray_icon: true,
+            start_minimized: true,
             close_to_tray: true,
             automatic_updates: true,
         }
@@ -45,7 +47,7 @@ impl Default for Options {
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     generation: u64,
-    show_tray_icon: bool,
+    start_minimized: bool,
     close_to_tray: bool,
     tray_available: bool,
     tray_error: Option<&'static str>,
@@ -59,7 +61,7 @@ pub struct Preferences {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Key {
-    ShowTrayIcon,
+    StartMinimized,
     CloseToTray,
     StartAtLogin,
     AutomaticUpdates,
@@ -146,14 +148,14 @@ impl Desktop {
             .and_then(login::Login::active);
         Preferences {
             generation: self.generation,
-            show_tray_icon: options.show_tray_icon,
+            start_minimized: options.start_minimized,
             close_to_tray: options.close_to_tray,
             updates: self
                 .updates
                 .as_ref()
                 .map(|updates| updates.status(options.automatic_updates)),
             tray_available,
-            tray_error: (options.show_tray_icon && !tray_available).then_some(TRAY_ERROR),
+            tray_error: (!tray_available).then_some(TRAY_ERROR),
             start_at_login: login.unwrap_or(false),
             login_available: login.is_ok(),
             login_error: login.err().or_else(|| {
@@ -175,20 +177,8 @@ pub fn get_desktop_preferences(
     state: State<'_>,
 ) -> Result<Preferences, &'static str> {
     let mut desktop = state.lock().map_err(|_| LOAD)?;
-    let settings = Settings::load(&app)?;
-    if settings.options.show_tray_icon != desktop.settings.options.show_tray_icon {
-        desktop.tray = settings
-            .options
-            .show_tray_icon
-            .then(|| tray::Tray::create(&app))
-            .flatten();
-    }
-    desktop.settings = settings;
-    let prefs = desktop.preferences();
-    desktop.last_available = prefs.tray_available;
-    drop(desktop);
-    reveal_if_stranded(&app, prefs.tray_available);
-    Ok(prefs)
+    desktop.settings = Settings::load(&app)?;
+    Ok(refresh_preferences(&app, desktop))
 }
 
 #[tauri::command]
@@ -214,20 +204,12 @@ pub fn set_desktop_preference(
             next.close_to_tray = value;
             desktop.settings.set(next)?;
         }
-        Key::ShowTrayIcon => {
-            next.show_tray_icon = value;
+        Key::StartMinimized => {
+            next.start_minimized = value;
             desktop.settings.set(next)?;
-            if value && desktop.tray.is_none() {
-                desktop.tray = tray::Tray::create(&app);
-            } else if !value {
-                desktop.tray = None;
-            }
         }
     }
-    let prefs = desktop.preferences();
-    desktop.last_available = prefs.tray_available;
-    drop(desktop);
-    reveal_if_stranded(&app, prefs.tray_available);
+    let prefs = refresh_preferences(&app, desktop);
     let _ = app.emit(CHANGED, &prefs);
     Ok(prefs)
 }
@@ -340,14 +322,23 @@ pub fn open(app: &AppHandle, token: Option<String>) {
     });
 }
 
-fn reveal_if_stranded(app: &AppHandle, available: bool) {
-    if !available
-        && app
-            .get_webview_window("main")
-            .is_some_and(|w| !w.is_visible().unwrap_or(false))
-    {
+fn refresh_preferences(
+    app: &AppHandle,
+    mut desktop: std::sync::MutexGuard<'_, Desktop>,
+) -> Preferences {
+    let prefs = desktop.preferences();
+    desktop.last_available = prefs.tray_available;
+    let reveal = stranded(desktop.window, prefs.tray_available);
+    drop(desktop);
+    if reveal {
         show(app);
     }
+    prefs
+}
+
+fn stranded(window: WindowState, available: bool) -> bool {
+    // A minimized fallback remains accessible from the taskbar.
+    !available && window == WindowState::Hidden
 }
 
 fn quit(app: &AppHandle) {
@@ -386,7 +377,7 @@ pub fn cancel_window_close(app: AppHandle, state: State<'_>) {
 }
 
 fn should_hide(options: Options, available: bool, quitting: bool) -> bool {
-    !quitting && options.show_tray_icon && options.close_to_tray && available
+    !quitting && options.close_to_tray && available
 }
 
 #[tauri::command]
@@ -421,22 +412,36 @@ pub fn finish_window_close(window: WebviewWindow, state: State<'_>) -> Result<()
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
 pub fn autostart() -> bool {
     std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--autostart")
 }
 
-fn start_in_tray(login: bool, tray_available: bool) -> bool {
-    login && tray_available
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InitialWindow {
+    Normal,
+    Hidden,
+    Minimized,
+}
+
+fn initial_window(start_minimized: bool, tray_available: bool) -> InitialWindow {
+    if !start_minimized {
+        InitialWindow::Normal
+    } else if tray_available {
+        InitialWindow::Hidden
+    } else {
+        InitialWindow::Minimized
+    }
 }
 
 // Called after the single-instance lock, before constructing the main window.
-pub fn setup(app: &tauri::App) -> bool {
+pub fn setup(app: &tauri::App) -> InitialWindow {
     let settings = Settings::load(app.handle()).unwrap_or(Settings {
         path: None,
         options: Options {
-            show_tray_icon: false,
+            start_minimized: false,
             close_to_tray: false,
             automatic_updates: false,
         },
@@ -448,13 +453,9 @@ pub fn setup(app: &tauri::App) -> bool {
         .and_then(|entry| entry.initialize().err());
     #[cfg(windows)]
     tray::menus(app.handle());
-    let tray = settings
-        .options
-        .show_tray_icon
-        .then(|| tray::Tray::create(app.handle()))
-        .flatten();
+    let tray = tray::Tray::create(app.handle());
     let available = tray.as_ref().is_some_and(tray::Tray::available);
-    let quiet = start_in_tray(autostart(), available);
+    let initial = initial_window(settings.options.start_minimized, available);
     let updates = updates::Updates::new(app);
     app.manage(Mutex::new(Desktop {
         generation: 0,
@@ -464,36 +465,63 @@ pub fn setup(app: &tauri::App) -> bool {
         startup_error,
         tray,
         last_available: available,
-        window: if quiet {
+        window: if initial == InitialWindow::Hidden {
             WindowState::Hidden
         } else {
             WindowState::Open
         },
     }));
-    quiet
+    initial
+}
+
+fn take_tray_retry(remaining: &mut u8, has_tray: bool, window: WindowState) -> bool {
+    // An existing service follows panel availability itself, even without a host.
+    if has_tray {
+        *remaining = 0;
+    }
+    if *remaining == 0 || window == WindowState::Quitting {
+        return false;
+    }
+    *remaining -= 1;
+    true
 }
 
 pub fn watch(app: &AppHandle) {
     updates::watch(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut retries = TRAY_RETRIES;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            let state = app.state::<Mutex<Desktop>>();
+            if cfg!(any(windows, target_os = "linux"))
+                && retries > 0
+                && state.try_lock().is_ok_and(|desktop| {
+                    take_tray_retry(&mut retries, desktop.tray.is_some(), desktop.window)
+                })
+            {
+                // Linux D-Bus setup may time out. Keep the fallback window
+                // responsive and the desktop lock free while creating the tray.
+                let handle = app.clone();
+                if let Ok(Some(tray)) =
+                    tauri::async_runtime::spawn_blocking(move || tray::Tray::create(&handle)).await
+                    && let Ok(mut desktop) = state.lock()
+                {
+                    desktop.tray = Some(tray);
+                }
+            }
             let handle = app.clone();
             if app
                 .run_on_main_thread(move || {
                     let state = handle.state::<Mutex<Desktop>>();
-                    let Ok(mut desktop) = state.lock() else {
+                    let Ok(desktop) = state.lock() else {
                         return;
                     };
                     let available = desktop.available();
                     if available == desktop.last_available {
                         return;
                     }
-                    desktop.last_available = available;
-                    let prefs = desktop.preferences();
-                    drop(desktop);
-                    reveal_if_stranded(&handle, available);
+                    let prefs = refresh_preferences(&handle, desktop);
                     let _ = handle.emit(CHANGED, prefs);
                 })
                 .is_err()

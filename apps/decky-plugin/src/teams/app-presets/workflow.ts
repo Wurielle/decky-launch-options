@@ -148,6 +148,7 @@ function resolveReview(
     selected: [],
     missing: preset.launchOptions,
     protectedOptions: [],
+    hidden: [],
   }
   let validationError = ""
   try {
@@ -175,9 +176,9 @@ function resolveReview(
         (item) => item.id === reference.launchOptionId,
       ) ?? previewOptions.find((item) => item.id === reference.launchOptionId),
     missing: resolution.missing.includes(reference),
-    skipped: resolution.protectedOptions.some(
-      (item) => item.reference === reference,
-    ),
+    skipped:
+      resolution.hidden.includes(reference) ||
+      resolution.protectedOptions.some((item) => item.reference === reference),
   }))
   return {
     resolution,

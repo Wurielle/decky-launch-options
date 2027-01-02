@@ -76,6 +76,7 @@ export class SteamDeckyStoreAdapter implements StoreAdapter {
   readonly label = "Steam"
   readonly capabilities = {
     autoManage: true,
+    applyOnEnable: true,
     manualApply: true,
     revert: true,
     reset: true,

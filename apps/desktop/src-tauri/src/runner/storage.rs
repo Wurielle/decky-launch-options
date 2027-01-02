@@ -105,7 +105,20 @@ fn decode(raw: &str) -> Result<Value, String> {
     Ok(value)
 }
 
+pub(super) fn has_hidden_options(value: &Value) -> bool {
+    value["hiddenLaunchOptions"]
+        .as_array()
+        .is_some_and(|keys| !keys.is_empty())
+}
+
 fn catalog(value: &Value) -> bool {
+    if let Some(keys) = value.get("hiddenLaunchOptions")
+        && !keys
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string))
+    {
+        return false;
+    }
     [
         "launchOptions",
         "environmentVariableMerges",

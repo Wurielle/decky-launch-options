@@ -264,6 +264,34 @@ fn percent_profile_expands_once_and_mismatch_preserves_recovery() {
 }
 
 #[test]
+fn hidden_controls_are_shared_but_profile_selections_stay_account_local() {
+    let (dir, steam) = fixture();
+    let library = Library(dir.path().into());
+    let mut catalog = CatalogChange {
+        active_user: 42,
+        expected_settings: None,
+        settings: SETTINGS.into(),
+    };
+    steam.save_runner_catalog(&library, &catalog).unwrap();
+    catalog.expected_settings = Some(SETTINGS.into());
+    let mut next: Value = serde_json::from_str(SETTINGS).unwrap();
+    next["hiddenLaunchOptions"] = json!(["option:mode", "value:mode"]);
+    catalog.settings = next.to_string();
+    steam.save_runner_catalog(&library, &catalog).unwrap();
+    assert!(steam.save_runner_catalog(&library, &catalog).is_err());
+    let other = snapshot(&library, 43);
+    let inherited: Value = serde_json::from_str(other["settings"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        inherited["hiddenLaunchOptions"],
+        next["hiddenLaunchOptions"]
+    );
+    assert_eq!(inherited["profiles"], json!({}));
+    let account = dir.path().join(".dlo/stores/steam/42/settings.json");
+    let stored: Value = serde_json::from_slice(&fs::read(account).unwrap()).unwrap();
+    assert_eq!(stored, json!({"profiles": next["profiles"]}));
+}
+
+#[test]
 fn catalog_and_history_use_only_the_validated_account_and_reject_stale_writes() {
     let (dir, steam) = fixture();
     let library = Library(dir.path().into());
