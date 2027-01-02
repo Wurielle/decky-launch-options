@@ -960,10 +960,14 @@ From the repository root in PowerShell or a Linux shell, run
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm exec nx run desktop:tauri-dev
+pnpm dev:desktop
 ```
 
-The native app starts Vite on port 1420.
+`pnpm dev` is a shortcut for `pnpm dev:desktop`. With pnpm on your PATH,
+`npm run dev` and `npm run dev:desktop` start the same native app from the
+current checkout. Keep the command running while you develop. Vite serves
+the frontend on port 1420 with hot module replacement, and Tauri rebuilds
+and restarts the app when Rust files change.
 
 On Linux, the development app registers a hidden, per-user launcher so GNOME
 can identify its windows as **Launch Options** and display the app icon.
