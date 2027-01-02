@@ -213,7 +213,7 @@ export function Management({
           : "Environment variable merges"}
       </Heading>
       {state.notice && (
-        <ErrorBanner message={state.notice}>
+        <ErrorBanner message={state.notice.message}>
           <Button variant="outline" onClick={state.reload}>
             Reload
           </Button>

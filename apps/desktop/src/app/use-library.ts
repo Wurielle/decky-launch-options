@@ -30,7 +30,8 @@ export function useLibrary() {
   const [operation, setOperation] = useState<"refresh" | "read" | "idle">(
     "refresh",
   )
-  const [notice, setNotice] = useState<string>()
+  // Repeated failures need distinct notices even when the text is identical.
+  const [notice, setNotice] = useState<{ message: string }>()
   const [libraryError, setLibraryError] = useState<string>()
   const [opened, setSession] = useState<{
     id: number
@@ -75,11 +76,12 @@ export function useLibrary() {
       await previous?.flush()
     } catch (error) {
       if (!reload) {
-        setNotice(
-          (manager
-            ? "Could not save changes. "
-            : "Could not update launch options. ") + String(error),
-        )
+        setNotice({
+          message:
+            (manager
+              ? "Could not save changes. "
+              : "Could not update launch options. ") + String(error),
+        })
         return false
       }
     }
@@ -120,7 +122,9 @@ export function useLibrary() {
       synced: () => setNotice(undefined),
       notify: (message: Notification) => {
         if (message.tone === "error" && message.title !== "Copy failed")
-          setNotice([message.title, message.body].filter(Boolean).join(". "))
+          setNotice({
+            message: [message.title, message.body].filter(Boolean).join(". "),
+          })
         else notify(message)
       },
     }
@@ -160,7 +164,9 @@ export function useLibrary() {
       setSession({ id, core })
     } catch (error) {
       if (id === request.current)
-        setNotice("Could not reload launch options. " + String(error))
+        setNotice({
+          message: "Could not reload launch options. " + String(error),
+        })
     } finally {
       if (id === request.current) setOperation("idle")
     }

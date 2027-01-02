@@ -137,7 +137,7 @@ export function Editor(props: EditorProps) {
           Back to apps
         </Button>
         <StateMessage flex="1" role="alert">
-          {notice}
+          {notice?.message}
         </StateMessage>
         <Button onClick={reload}>Reload</Button>
       </HStack>
@@ -145,10 +145,10 @@ export function Editor(props: EditorProps) {
   return <Details {...props} session={session} />
 }
 
-function useRevealError(message?: string) {
+function useRevealError(error: string | LibraryState["notice"]) {
   useLayoutEffect(() => {
-    if (message) document.documentElement.scrollTop = 0
-  }, [message])
+    if (error) document.documentElement.scrollTop = 0
+  }, [error])
 }
 
 function Details(props: EditorProps & { session: DesktopCore }) {
@@ -324,11 +324,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         )
       })
       .filter(Boolean)
-  const error = state.notice || runError
+  const error = state.notice?.message || runError
   useLayoutEffect(() => {
     document.documentElement.scrollTop = 0
   }, [activeTab, query])
-  useRevealError(error)
+  useRevealError(state.notice)
+  useRevealError(runError)
   useRevealError(folderError)
   const notices = (
     <>

@@ -2524,7 +2524,7 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   )
 })
 
-test("keeps the details position on successful edits and reveals a new save error only once", async () => {
+test("keeps the details position on successful edits and reveals each failed save", async () => {
   const api = start()
   await openEditor()
   const root = document.documentElement
@@ -2538,10 +2538,16 @@ test("keeps the details position on successful edits and reveals a new save erro
   await screen.findByText(/Permission denied/, {}, { timeout: 2500 })
   expect(root.scrollTop).toBe(0)
 
+  root.scrollTop = 320
+  api.save_launch_options.mockRejectedValueOnce("Permission denied")
+  change("-failed-again")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(root.scrollTop).toBe(0))
+
   root.scrollTop = 280
   change("-retry")
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
-  expect(api.save_launch_options).toHaveBeenCalledTimes(3)
+  expect(api.save_launch_options).toHaveBeenCalledTimes(4)
   expect(root.scrollTop).toBe(280)
 })
 
