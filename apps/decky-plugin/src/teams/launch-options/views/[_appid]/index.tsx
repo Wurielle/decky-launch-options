@@ -245,7 +245,9 @@ function HiddenTab({ api }: { api: AppApi }) {
           childrenLayout="inline"
           childrenContainerWidth="max"
         >
-          <Focusable style={{ display: "flex", gap: 8 }}>
+          <Focusable
+            style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
+          >
             <DialogButton
               style={{ minWidth: "initial", width: "auto" }}
               disabled={applyDisabled(api)}

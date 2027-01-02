@@ -170,9 +170,9 @@ test("Decky hides a tree and the last tab restores one row or the whole tree", a
   const buttons = (index) => {
     const { content } = hidden()
     const rows = content.type(content.props).props.children
-    return rows[index].props.children.props.children
-      .filter(Boolean)
-      .map((button) => button.props)
+    const controls = rows[index].props.children.props
+    assert.equal(controls.style.justifyContent, "flex-end")
+    return controls.children.filter(Boolean).map((button) => button.props)
   }
   assert.deepEqual(
     buttons(0).map((b) => b.children),
