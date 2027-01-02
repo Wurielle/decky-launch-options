@@ -248,13 +248,6 @@ function HiddenTab({ api }: { api: AppApi }) {
           <Focusable
             style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
           >
-            <DialogButton
-              style={{ minWidth: "initial", width: "auto" }}
-              disabled={applyDisabled(api)}
-              onClick={() => api.unhideOption(item)}
-            >
-              Unhide
-            </DialogButton>
             {hasHiddenChildren && (
               <DialogButton
                 style={{ minWidth: "initial", width: "auto" }}
@@ -264,6 +257,13 @@ function HiddenTab({ api }: { api: AppApi }) {
                 Unhide with children
               </DialogButton>
             )}
+            <DialogButton
+              style={{ minWidth: "initial", width: "auto" }}
+              disabled={applyDisabled(api)}
+              onClick={() => api.unhideOption(item)}
+            >
+              Unhide
+            </DialogButton>
           </Focusable>
         </Field>
       ))}

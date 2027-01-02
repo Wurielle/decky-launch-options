@@ -176,16 +176,17 @@ test("Decky hides a tree and the last tab restores one row or the whole tree", a
   }
   assert.deepEqual(
     buttons(0).map((b) => b.children),
-    ["Unhide", "Unhide with children"],
+    ["Unhide with children", "Unhide"],
   )
   assert.equal(buttons(1).length, 1)
-  buttons(0)[0].onClick()
+  assert.equal(buttons(1)[0].children, "Unhide")
+  buttons(0)[1].onClick()
   await settle()
   assert.equal(api().localItems[0].launchOption.id, "a")
   assert.equal(api().hiddenItems[0].launchOption.id, "b")
   api().hideOption(api().localItems[0].launchOption)
   await settle()
-  buttons(0)[1].onClick()
+  buttons(0)[0].onClick()
   await settle()
   assert.equal(api().hiddenItems.length, 0)
   assert.equal(api().localItems.length, 2)

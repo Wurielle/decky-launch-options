@@ -49,8 +49,9 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   Save immediately, leaving profiles and hierarchy preferences intact.
 - Keep **Hidden** last after all other tabs. Show one row per hidden control,
   with **Unhide** for just that row. When a hidden control has hidden descendants,
-  also show **Unhide with children**. Restore that control and all its descendants
-  in one edit, even through visible intermediate rows or with hierarchy off.
+  place **Unhide with children** before **Unhide** so **Unhide** stays at the
+  right edge of every row. **Unhide with children** restores the whole tree in
+  one edit, even through visible intermediate rows or with hierarchy off.
   Show `No hidden launch options.` when empty.
   A failed change uses **Failed to save launch options** and restores the previous list.
   A stale menu reports `Launch options changed. Review them and try again.`

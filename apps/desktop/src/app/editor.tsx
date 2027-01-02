@@ -412,14 +412,6 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                           </Box>
                         )}
                       </Text>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={disabled}
-                        onClick={() => api.unhideOption(item)}
-                      >
-                        Unhide
-                      </Button>
                       {hasHiddenChildren && (
                         <Button
                           size="sm"
@@ -430,6 +422,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                           Unhide with children
                         </Button>
                       )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => api.unhideOption(item)}
+                      >
+                        Unhide
+                      </Button>
                     </HStack>
                   ),
                 )}

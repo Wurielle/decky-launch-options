@@ -3294,7 +3294,11 @@ test("Hidden is last and restores one option without exposing its children in se
   await selectGroup("Hidden")
   const rows = await screen.findAllByText("Unhide")
   expect(rows).toHaveLength(3)
-  expect(screen.getAllByText("Unhide with children")).toHaveLength(2)
+  const subtreeButtons = screen.getAllByText("Unhide with children")
+  expect(subtreeButtons).toHaveLength(2)
+  expect(subtreeButtons.map((b) => b.nextElementSibling)).toEqual(
+    rows.slice(0, 2),
+  )
   expect(screen.queryByLabelText("Search launch options")).toBeNull()
   fireEvent.click(rows[0])
   await waitFor(() => expect(screen.getAllByText("Unhide")).toHaveLength(2))
