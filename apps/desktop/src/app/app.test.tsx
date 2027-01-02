@@ -2265,7 +2265,6 @@ test("opens only the clicked picker from named and cross-group rows", async () =
   expect(searchPicker.getAttribute("aria-expanded")).toBe("true")
   expect(searchPicker.textContent).toBe("Low")
   fireEvent.click(searchPicker)
-  // Chakra keeps the closed listbox mounted until its exit transition ends.
   await waitFor(() =>
     expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
   )
