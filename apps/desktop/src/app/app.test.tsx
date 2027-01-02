@@ -1194,13 +1194,17 @@ test("reports a missing app folder and allows retry even in read-only mode", asy
   api.open_app_folder.mockRejectedValueOnce("Folder missing.")
   await openEditor()
   const folder = button("Open app folder")
+  document.documentElement.scrollTop = 320
   fireEvent.click(folder)
   await screen.findByText(
     /Could not open the folder for Skylight.*Folder missing/,
   )
+  expect(document.documentElement.scrollTop).toBe(0)
+  document.documentElement.scrollTop = 240
   fireEvent.click(folder)
   await waitFor(() => expect(folder.disabled).toBe(false))
   expect(screen.queryByText(/Folder missing/)).toBeNull()
+  expect(document.documentElement.scrollTop).toBe(240)
   expect(api.open_app_folder).toHaveBeenCalledTimes(2)
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
@@ -2492,6 +2496,27 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   await screen.findByText(
     "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
   )
+})
+
+test("keeps the details position on successful edits and reveals a new save error only once", async () => {
+  const api = start()
+  await openEditor()
+  const root = document.documentElement
+  root.scrollTop = 360
+  change("-first")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(root.scrollTop).toBe(360)
+
+  api.save_launch_options.mockRejectedValueOnce("Permission denied")
+  change("-failed")
+  await screen.findByText(/Permission denied/, {}, { timeout: 2500 })
+  expect(root.scrollTop).toBe(0)
+
+  root.scrollTop = 280
+  change("-retry")
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  expect(api.save_launch_options).toHaveBeenCalledTimes(3)
+  expect(root.scrollTop).toBe(280)
 })
 
 test("reloads after a Steam conflict without overwriting an outside edit", async () => {

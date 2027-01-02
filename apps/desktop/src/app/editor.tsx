@@ -144,6 +144,13 @@ export function Editor(props: EditorProps) {
     )
   return <Details {...props} session={session} />
 }
+
+function useRevealError(message?: string) {
+  useLayoutEffect(() => {
+    if (message) document.documentElement.scrollTop = 0
+  }, [message])
+}
+
 function Details(props: EditorProps & { session: DesktopCore }) {
   const { session, state, runError } = props
   const { settings, preferences, store, platform, sync, appId, onNotify } =
@@ -318,10 +325,11 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       })
       .filter(Boolean)
   const error = state.notice || runError
-  // A new tab, filter or failed action should reveal its first row or banner.
   useLayoutEffect(() => {
     document.documentElement.scrollTop = 0
-  }, [activeTab, query, error, folderError])
+  }, [activeTab, query])
+  useRevealError(error)
+  useRevealError(folderError)
   const notices = (
     <>
       {folderError && (

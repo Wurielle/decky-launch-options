@@ -334,10 +334,14 @@ export function AppsPage({
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
     return () => window.clearInterval(timer)
   }, [game, manager, loading, library])
+  // Saving replaces the game snapshot without navigating away from the app.
+  const appId = game?.appId
   useLayoutEffect(() => {
-    document.documentElement.scrollTop =
-      game || manager || loading ? 0 : scroll.current
-    if (game || manager || loading) return
+    if (appId !== undefined || manager || loading) {
+      document.documentElement.scrollTop = 0
+      return
+    }
+    document.documentElement.scrollTop = scroll.current
     if (previous.current && document.activeElement === document.body) {
       const target =
         previous.current === "refresh"
@@ -348,7 +352,7 @@ export function AppsPage({
       target?.focus({ preventScroll: true })
     }
     previous.current = undefined
-  }, [game, manager, loading])
+  }, [appId, manager, loading])
   useLayoutEffect(() => {
     scroll.current = 0
     if (results.current) document.documentElement.scrollTop = 0
