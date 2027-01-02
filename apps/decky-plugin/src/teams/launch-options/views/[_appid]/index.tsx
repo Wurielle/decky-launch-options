@@ -237,7 +237,7 @@ function HiddenTab({ api }: { api: AppApi }) {
     return <div style={{ textAlign: "center" }}>No hidden launch options.</div>
   return (
     <LaunchOptionFocusList style={{ height: "100%" }}>
-      {api.hiddenItems.map(({ launchOption: item }) => (
+      {api.hiddenItems.map(({ launchOption: item, hasHiddenChildren }) => (
         <Field
           key={item.id}
           label={item.name || "Unnamed"}
@@ -245,12 +245,24 @@ function HiddenTab({ api }: { api: AppApi }) {
           childrenLayout="inline"
           childrenContainerWidth="max"
         >
-          <DialogButton
-            disabled={applyDisabled(api)}
-            onClick={() => api.unhideOption(item)}
-          >
-            Unhide
-          </DialogButton>
+          <Focusable style={{ display: "flex", gap: 8 }}>
+            <DialogButton
+              style={{ minWidth: "initial", width: "auto" }}
+              disabled={applyDisabled(api)}
+              onClick={() => api.unhideOption(item)}
+            >
+              Unhide
+            </DialogButton>
+            {hasHiddenChildren && (
+              <DialogButton
+                style={{ minWidth: "initial", width: "auto" }}
+                disabled={applyDisabled(api)}
+                onClick={() => api.unhideOption(item, true)}
+              >
+                Unhide with children
+              </DialogButton>
+            )}
+          </Focusable>
         </Field>
       ))}
     </LaunchOptionFocusList>

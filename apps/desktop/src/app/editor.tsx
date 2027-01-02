@@ -396,31 +396,43 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 {!api.hiddenItems.length && (
                   <StateMessage>No hidden launch options.</StateMessage>
                 )}
-                {api.hiddenItems.map(({ launchOption: item }) => (
-                  <HStack {...card} key={item.id}>
-                    <Text
-                      flex="1"
-                      fontWeight="semibold"
-                      fontSize="sm"
-                      overflowWrap="anywhere"
-                    >
-                      {item.name || "Unnamed"}
-                      {item.group && (
-                        <Box as="span" ms="2" fontSize="xs" color={muted}>
-                          {item.group}
-                        </Box>
+                {api.hiddenItems.map(
+                  ({ launchOption: item, hasHiddenChildren }) => (
+                    <HStack {...card} key={item.id} wrap="wrap">
+                      <Text
+                        flex="1 1 9rem"
+                        fontWeight="semibold"
+                        fontSize="sm"
+                        overflowWrap="anywhere"
+                      >
+                        {item.name || "Unnamed"}
+                        {item.group && (
+                          <Box as="span" ms="2" fontSize="xs" color={muted}>
+                            {item.group}
+                          </Box>
+                        )}
+                      </Text>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => api.unhideOption(item)}
+                      >
+                        Unhide
+                      </Button>
+                      {hasHiddenChildren && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={disabled}
+                          onClick={() => api.unhideOption(item, true)}
+                        >
+                          Unhide with children
+                        </Button>
                       )}
-                    </Text>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled}
-                      onClick={() => api.unhideOption(item)}
-                    >
-                      Unhide
-                    </Button>
-                  </HStack>
-                ))}
+                    </HStack>
+                  ),
+                )}
               </Stack>
             ) : activeTab === "__advanced" ? (
               <Advanced api={api} session={session} disabled={disabled} />

@@ -360,29 +360,40 @@ function optionLists(inputs: Service<Schema>) {
   )
     ? ["global", "local"]
     : ["local", "global"]
+  function* descendants(root: string) {
+    // Dropdowns can connect multiple branches. Visit each control once,
+    // including visible intermediates on the way to hidden descendants.
+    const keys = new Set([root])
+    for (const key of keys) {
+      if (key !== root) yield key
+      children.get(key)?.forEach((child) => keys.add(child))
+    }
+  }
+  function hasHiddenChildren(item: LaunchOption) {
+    for (const child of descendants(launchOptionKey(item)))
+      if (hiddenKeys.has(child)) return true
+    return false
+  }
+  function setHidden(item: LaunchOption, hide: boolean, withChildren: boolean) {
+    const root = launchOptionKey(item)
+    const keys = new Set([root])
+    if (withChildren) for (const child of descendants(root)) keys.add(child)
+    send({ type: "VISIBILITY", keys, hide, catalog, hidden })
+  }
   return {
     groups,
     groupTabId,
     hiddenItems: rows(
       catalog.filter((item) => hiddenKeys.has(launchOptionKey(item))),
       false,
-    ),
-    hideOption: (item: LaunchOption, withChildren = false) => {
-      const keys = new Set([launchOptionKey(item)])
-      // Set iteration visits newly inserted descendants exactly once.
-      if (withChildren)
-        for (const key of keys)
-          children.get(key)?.forEach((child) => keys.add(child))
-      send({ type: "VISIBILITY", keys, hide: true, catalog, hidden })
-    },
-    unhideOption: (item: LaunchOption) =>
-      send({
-        type: "VISIBILITY",
-        keys: new Set([launchOptionKey(item)]),
-        hide: false,
-        catalog,
-        hidden,
-      }),
+    ).map((row) => ({
+      ...row,
+      hasHiddenChildren: hasHiddenChildren(row.launchOption),
+    })),
+    hideOption: (item: LaunchOption, withChildren = false) =>
+      setHidden(item, true, withChildren),
+    unhideOption: (item: LaunchOption, withChildren = false) =>
+      setHidden(item, false, withChildren),
     localItems: ungrouped.local,
     globalItems: ungrouped.global,
     activeItems,

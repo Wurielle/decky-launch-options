@@ -149,7 +149,7 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   assert.equal(page().activeTab, "local")
 })
 
-test("Decky row actions hide a tree and the last tab restores one row", async (t) => {
+test("Decky hides a tree and the last tab restores one row or the whole tree", async (t) => {
   const fixture = setup(t)
   fixture.platform.data.launchOptions = [
     { id: "a", name: "Video", off: "--video" },
@@ -167,15 +167,28 @@ test("Decky row actions hide a tree and the last tab restores one row", async (t
   assert.equal(hidden().title, "Hidden")
   page().onShowTab(hidden().id)
   await settle()
-  const { content } = hidden()
-  const rows = content.type(content.props).props.children
-  assert.equal(rows.length, 2)
-  const button = rows[0].props.children.props
-  assert.equal(button.children, "Unhide")
-  button.onClick()
+  const buttons = (index) => {
+    const { content } = hidden()
+    const rows = content.type(content.props).props.children
+    return rows[index].props.children.props.children
+      .filter(Boolean)
+      .map((button) => button.props)
+  }
+  assert.deepEqual(
+    buttons(0).map((b) => b.children),
+    ["Unhide", "Unhide with children"],
+  )
+  assert.equal(buttons(1).length, 1)
+  buttons(0)[0].onClick()
   await settle()
   assert.equal(api().localItems[0].launchOption.id, "a")
   assert.equal(api().hiddenItems[0].launchOption.id, "b")
+  api().hideOption(api().localItems[0].launchOption)
+  await settle()
+  buttons(0)[1].onClick()
+  await settle()
+  assert.equal(api().hiddenItems.length, 0)
+  assert.equal(api().localItems.length, 2)
 })
 
 test("Decky opens the saved home tab and keeps manual tab changes local to the page", async (t) => {

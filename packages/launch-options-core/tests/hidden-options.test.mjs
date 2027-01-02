@@ -139,6 +139,34 @@ for (const hierarchy of [true, false]) {
       false,
     )
   })
+
+  test(`unhide with children crosses a visible dropdown and preserves unrelated rows (hierarchy ${hierarchy})`, async (t) => {
+    const { api, platform, preferences } = await open(t, hierarchy)
+    const profiles = structuredClone(platform.data.profiles)
+    api().hideOption(options[0], true)
+    await settle()
+    api().hideOption(options[5])
+    await settle()
+    const hidden = (id) =>
+      api().hiddenItems.find((row) => row.launchOption.id === id)
+    const dropdown = api().hiddenItems.find((row) => row.launchOption.valueId)
+    assert.equal(dropdown.hasHiddenChildren, true)
+    assert.equal(hidden("cap").hasHiddenChildren, false)
+    api().unhideOption(dropdown.launchOption)
+    await settle()
+    const root = hidden("mode")
+    assert.equal(root.hasHiddenChildren, true)
+    api().unhideOption(root.launchOption, true)
+    await settle()
+    assert.deepEqual(platform.data.hiddenLaunchOptions, ["option:peer"])
+    assert.deepEqual(ids(api().hiddenItems), ["peer"])
+    assert.deepEqual(platform.data.profiles, profiles)
+    assert.equal(preferences.state.useHierarchy, hierarchy)
+    assert.equal(platform.preferences.saved, undefined)
+    api().hideOption(options[0])
+    await settle()
+    assert.equal(hidden("mode").hasHiddenChildren, false)
+  })
 }
 
 test("reimport preserves hidden keys, including newly added values and changing names", async (t) => {

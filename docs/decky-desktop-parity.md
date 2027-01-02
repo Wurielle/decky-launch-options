@@ -48,7 +48,10 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   for parents. Use the full source hierarchy even when the view is flat or filtered.
   Save immediately, leaving profiles and hierarchy preferences intact.
 - Keep **Hidden** last after all other tabs. Show one row per hidden control,
-  with **Unhide** for just that row. Show `No hidden launch options.` when empty.
+  with **Unhide** for just that row. When a hidden control has hidden descendants,
+  also show **Unhide with children**. Restore that control and all its descendants
+  in one edit, even through visible intermediate rows or with hierarchy off.
+  Show `No hidden launch options.` when empty.
   A failed change uses **Failed to save launch options** and restores the previous list.
   A stale menu reports `Launch options changed. Review them and try again.`
 - In the shared catalog, `hiddenLaunchOptions` holds `option:<id>` for switches and

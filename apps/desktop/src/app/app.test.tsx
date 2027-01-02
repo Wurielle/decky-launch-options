@@ -3294,6 +3294,7 @@ test("Hidden is last and restores one option without exposing its children in se
   await selectGroup("Hidden")
   const rows = await screen.findAllByText("Unhide")
   expect(rows).toHaveLength(3)
+  expect(screen.getAllByText("Unhide with children")).toHaveLength(2)
   expect(screen.queryByLabelText("Search launch options")).toBeNull()
   fireEvent.click(rows[0])
   await waitFor(() => expect(screen.getAllByText("Unhide")).toHaveLength(2))
@@ -3301,6 +3302,16 @@ test("Hidden is last and restores one option without exposing its children in se
   expect(await screen.findByText("Tools")).toBeTruthy()
   expect(screen.queryByText("CPU")).toBeNull()
   expect(screen.queryByText("Temperature")).toBeNull()
+  await selectGroup("Hidden")
+  fireEvent.click(button("Unhide with children"))
+  expect(await screen.findByText("No hidden launch options.")).toBeTruthy()
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(key)!).hiddenLaunchOptions).toEqual(
+      [],
+    ),
+  )
+  await selectGroup("Local")
+  expect(await screen.findByText("Temperature")).toBeTruthy()
 })
 
 async function selectGroup(name: string) {
