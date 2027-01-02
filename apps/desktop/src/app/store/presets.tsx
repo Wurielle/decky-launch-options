@@ -5,13 +5,7 @@ import { createPresetActions } from "launch-options-core/app-presets/actions"
 import type { AppPreset } from "launch-options-core/app-presets/model"
 import type { Notification } from "launch-options-core/adapters"
 import { CircleCheck, RefreshCw } from "lucide-react"
-import {
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useState,
-} from "react"
+import { type ReactNode, useContext, useEffect, useState } from "react"
 import { PageHeader } from "../page-header"
 import { Actions } from "../actions"
 import { SearchField } from "../search-field"
@@ -200,17 +194,19 @@ function PresetDialog({
 }
 
 type PresetView =
-  | { openStores: () => void; reset: () => void; notices: ReactNode }
+  | {
+      query: string
+      setQuery: (value: string) => void
+      openStores: () => void
+      reset: () => void
+      notices: ReactNode
+    }
   | { term: string; hasOptions: boolean }
 
 export function AppPresets(props: Inputs & PresetView) {
   const { session, disabled } = props
-  const [query, setQuery] = useState("")
   const combined = "term" in props
-  useLayoutEffect(() => {
-    if (!combined) document.documentElement.scrollTop = 0
-  }, [combined, query])
-  const term = combined ? props.term : query.trim().toLowerCase()
+  const term = combined ? props.term : props.query.trim().toLowerCase()
   const settings = useStore(session.settings.store)
   const cache = useContext(Persistence)!
   const restoring = useQuery(
@@ -250,8 +246,8 @@ export function AppPresets(props: Inputs & PresetView) {
           <SearchField
             shortcut
             label="Search presets"
-            value={query}
-            update={setQuery}
+            value={props.query}
+            update={props.setQuery}
           />
           <Button
             variant="outline"

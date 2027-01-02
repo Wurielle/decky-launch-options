@@ -307,7 +307,10 @@ Desktop browser previews keep store data in the current tab across reloads.
 
   **Search presets** on Presets matches only preset names. All three details
   searches ignore surrounding whitespace and case. Ctrl+F or Meta+F focuses
-  the main field outside dialogs. Switching tabs or apps clears the query.
+  the main field outside dialogs. Selecting a sidebar tab, including the
+  current tab, clears both the page search and **Search groups** and shows
+  the full contents of that tab. Switching apps also clears both searches.
+  Opening a group's actions leaves both searches intact.
   **Use** opens the same preset review from either preset search. Import
   and apply remain separate actions.
 
