@@ -7,8 +7,8 @@
   "scripts": {
     "check:core": "nx typecheck launch-options-core",
     "build": "nx build decky-plugin --output-style=static",
-    "dev": "pnpm run dev:desktop",
-    "dev:desktop": "pnpm --filter desktop tauri dev",
+    "dev": "npm run dev:desktop --",
+    "dev:desktop": "npm --prefix apps/desktop run tauri -- dev --config tauri.dev.json",
     "dev:browser": "pnpm --filter desktop run dev:browser",
     "format": "pnpm -r run format",
     "format:check": "pnpm -r run format:check",
