@@ -9,6 +9,13 @@ Always use the `orchestration` skill.
 - Dispatched workers complete and verify their own assignments and report back
   without delegating recursively.
 
+## Pull request titles
+
+When a change mainly concerns one app, start the PR title with exactly one
+matching prefix, `[Desktop]` or `[Decky]`, followed by a space. This applies
+even when the change touches shared files. Leave the title unprefixed when
+neither app is the primary focus.
+
 ## Decky and desktop parity
 
 Read [Decky and desktop parity](docs/decky-desktop-parity.md) before changing
