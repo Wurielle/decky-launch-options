@@ -3578,6 +3578,46 @@ test.each(["Local", "Hidden"])(
   },
 )
 
+function expectSectionTitle(element: HTMLElement) {
+  const style = getComputedStyle(element)
+  expect(style.fontSize).toBe("var(--chakra-font-sizes-md)")
+  expect(style.fontWeight).toBe("var(--chakra-font-weights-semibold)")
+}
+
+test.each(["Active", "Graphics"])(
+  "keeps Local and Global headings consistent on %s before, during and after search",
+  async (tab) => {
+    localStorage.setItem(
+      "dlo.desktop.steam.1234",
+      JSON.stringify({
+        launchOptions: [
+          { id: "fps", name: "FPS limit", group: "Graphics", off: "-auto" },
+          {
+            id: "hud",
+            name: "FPS overlay",
+            group: "Graphics",
+            enableGlobally: true,
+            on: "-hud",
+          },
+        ],
+      }),
+    )
+    start()
+    await openEditor()
+    await selectGroup(tab)
+    const checkHeadings = () => {
+      for (const name of ["Local", "Global"]) {
+        expectSectionTitle(screen.getByRole("heading", { name }))
+      }
+    }
+    checkHeadings()
+    searchOptions("fps")
+    checkHeadings()
+    clearSearch(screen.getByLabelText("Search launch options and presets"))
+    checkHeadings()
+  },
+)
+
 test("combined search puts Hidden after game and global presets from every store", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
@@ -3638,13 +3678,25 @@ test("combined search puts Hidden after game and global presets from every store
     "Quality mode",
   ])
   expect(section("Hidden").getByText("Quality mode")).toBeTruthy()
-  const store = getComputedStyle(screen.getByText("Extra"))
-  expect(store.fontSize).toBe("var(--chakra-font-sizes-md)")
   for (const name of ["Local", "Global", "Hidden"]) {
-    const heading = getComputedStyle(screen.getByRole("heading", { name }))
-    expect(heading.fontSize).toBe(store.fontSize)
-    expect(heading.fontWeight).toBe(store.fontWeight)
+    expectSectionTitle(screen.getByRole("heading", { name }))
   }
+  const checkStore = () => {
+    expectSectionTitle(screen.getByText("Extra"))
+    for (const label of screen.getAllByText(/^(Game|Global) presets$/)) {
+      expect(getComputedStyle(label).fontSize).toBe(
+        "var(--chakra-font-sizes-sm)",
+      )
+    }
+  }
+  checkStore()
+  await selectGroup("Presets")
+  checkStore()
+  const search = screen.getByLabelText("Search presets")
+  fireEvent.change(search, { target: { value: "extra" } })
+  checkStore()
+  clearSearch(search)
+  checkStore()
 })
 
 test("hidden hits remain available while presets load and prevent a false empty search", async () => {

@@ -59,7 +59,8 @@ import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { PageHeader } from "./page-header"
-import { SearchField, searchResultTitle } from "./search-field"
+import { SearchField } from "./search-field"
+import { detailsSectionTitle } from "./theme"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { appSourceLabel, openAppFolder } from "./steam"
@@ -328,7 +329,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         if (!trees.length && !original) return null
         return (
           <Stack as="section" gap={optionGap} key={scope}>
-            <Heading {...(term ? searchResultTitle : { size: "sm" as const })}>
+            <Heading {...detailsSectionTitle}>
               {scope === "local" ? "Local" : "Global"}
             </Heading>
             {original}
@@ -571,7 +572,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 )}
                 {!!hiddenRows.length && (
                   <Stack as="section" gap={optionGap}>
-                    <Heading {...searchResultTitle}>Hidden</Heading>
+                    <Heading {...detailsSectionTitle}>Hidden</Heading>
                     {hiddenRows}
                   </Stack>
                 )}

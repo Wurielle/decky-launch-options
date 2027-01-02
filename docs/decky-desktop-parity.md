@@ -290,10 +290,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   label and preset names for this app. For a nonblank query show matching
   visible options first, then **Game presets** before **Global presets**
   within each saved store. Show matching hidden controls under **Hidden**
-  after all stores' preset results. In combined search, match **Local**,
-  **Global** and **Hidden** to the store names in size and weight
-  (Chakra `md`, semibold). Keep the smaller preset labels within each store.
-  Omit empty sections. Unfiltered option tabs exclude hidden controls.
+  after all stores' preset results. Omit empty sections. Unfiltered option
+  tabs exclude hidden controls.
+
+  Use Chakra `md` semibold for **Local**, **Global**, **Hidden** and recipe
+  store names wherever they appear as section titles in app details, with
+  or without a search. Keep the smaller preset labels within each store.
 
   On Hidden, **Search launch options** matches only hidden controls across
   groups. In both searches show each hidden control once with its group

@@ -234,6 +234,12 @@ const token = (
 // Portalled controls live outside the desktop shell's font inheritance.
 export const desktopFont = "'Inter Variable', sans-serif"
 
+export const detailsSectionTitle = {
+  textStyle: "md",
+  fontWeight: "semibold",
+  fontFamily: "inherit",
+} as const
+
 // Leave 24px around standard dialogs, including expanded, scrollable forms.
 const dialogLimit = "calc(100% - 3rem)"
 const dialogSize = (maxW: string) => ({
