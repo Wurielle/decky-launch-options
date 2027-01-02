@@ -81,8 +81,13 @@ async fn get_live_launch_options(
     app_id: u32,
     active_user: u32,
     shortcut_id: Option<String>,
+    require_authoritative: Option<bool>,
 ) -> Result<String, String> {
-    with_steam(move |steam| steam.target_options(app_id, active_user, shortcut_id.as_deref())).await
+    with_steam(move |steam| match shortcut_id.as_deref() {
+        Some(id) => steam.target_options(app_id, active_user, Some(id)),
+        None => steam.game_options(app_id, active_user, require_authoritative.unwrap_or(false)),
+    })
+    .await
 }
 
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]

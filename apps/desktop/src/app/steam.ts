@@ -1,6 +1,6 @@
 import { readRunner, type RunnerSnapshot } from "./runner"
 import { isSteamAccount } from "launch-options-core/account-preferences"
-import { convertFileSrc, invoke } from "@tauri-apps/api/core"
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core"
 
 export interface InstalledGame {
   appId: number
@@ -62,8 +62,15 @@ function target({ appId, shortcutId }: InstalledGame, activeUser: number) {
   return shortcutId ? { appId, activeUser, shortcutId } : { appId }
 }
 
-export const runApp = (app: InstalledGame, activeUser: number) =>
-  invoke<void>("run_app", target(app, activeUser))
+export const runApp = (
+  app: InstalledGame,
+  activeUser: number,
+  managed = false,
+) =>
+  invoke<void>("run_app", {
+    ...target(app, activeUser),
+    ...(managed && isTauri() && { activeUser }),
+  })
 
 export const openAppFolder = (app: InstalledGame, activeUser: number) =>
   invoke<void>("open_app_folder", target(app, activeUser))
@@ -71,11 +78,14 @@ export const openAppFolder = (app: InstalledGame, activeUser: number) =>
 export const readOptions = (
   appId: number,
   activeUser: number,
+  writable: boolean,
   shortcutId?: string,
 ) =>
   invoke<string>("get_live_launch_options", {
     appId,
     activeUser,
+    // The browser fixture protocol has no live Steam client.
+    ...(isTauri() && writable && !shortcutId && { requireAuthoritative: true }),
     ...(shortcutId && { shortcutId }),
   })
 

@@ -26,6 +26,57 @@ const presetData = {
 const model = () =>
   sourceModule("src/teams/app-presets/model.ts").then((url) => import(url))
 
+test("preset review and apply skip hidden controls without losing their selections", async () => {
+  const { parsePreset, isPresetSelected, applyPreset } = await model()
+  const { createPresetController } = await import(
+    await sourceModule("src/teams/app-presets/workflow.ts")
+  )
+  const preset = parsePreset(
+    {
+      ...presetData,
+      launchOptions: ["install", "high", "overlay"].map((launchOptionId) => ({
+        recipeId: "renderer",
+        launchOptionId,
+      })),
+    },
+    "handheld.json",
+    store,
+    "42",
+  )
+  const settings = {
+    launchOptions: [
+      { id: "install" },
+      { id: "high", valueId: "quality" },
+      { id: "low", valueId: "quality" },
+      { id: "overlay" },
+    ].map(launchOptionFactory),
+    hiddenLaunchOptions: ["option:install", "value:quality"],
+    profiles: { 42: { state: { install: false, low: true } } },
+  }
+  const review = createPresetController(
+    () => {},
+    () => {},
+  ).connect(preset, { settings, loading: false }, [])
+  assert.equal(review.hasMissing, false)
+  assert.deepEqual(
+    review.items.map((item) => item.skipped),
+    [true, true, false],
+  )
+  assert.deepEqual(applyPreset(settings, preset), {
+    selected: 1,
+    skipped: preset.launchOptions.slice(0, 2).map((reference) => ({
+      ...reference,
+      reason: "hidden",
+    })),
+  })
+  assert.deepEqual(settings.profiles[42].state, {
+    install: false,
+    low: true,
+    overlay: true,
+  })
+  assert.equal(isPresetSelected(preset, settings), false)
+})
+
 test("recovery rechecks the reviewed global sibling before replaying a preset recipe", async (t) => {
   const { createPresetActions } = await import(
     await sourceModule("src/teams/app-presets/actions.ts")

@@ -56,6 +56,23 @@ class WindowsRunner(unittest.TestCase):
         self.assertEqual(json.loads(self.trace.read_text()), [self.flags if flags is None else flags, env])
         self.assertEqual(os.getenv('DLO_TEST'), original)
 
+    def test_hidden_controls_never_reach_the_preview_or_process(self):
+        self.profile.update(state={'old': True, 'off': False, 'selected': True})
+        self.settings['hiddenLaunchOptions'] = [
+            'option:old', 'option:off', 'option:global', 'value:mode', 'value:quality',
+        ]
+        self.settings['launchOptions'] = [
+            {'id': 'old', 'on': 'DLO_TEST=on %command% -old'},
+            {'id': 'off', 'off': 'DLO_TEST=off %command% -off'},
+            {'id': 'global', 'on': '-global', 'enableGlobally': True},
+            {'id': 'selected', 'valueId': 'mode', 'on': '-selected'},
+            {'id': 'new', 'valueId': 'mode', 'on': '-new', 'enableGlobally': True},
+            {'id': 'fallback', 'valueId': 'quality', 'on': '-fallback', 'fallbackValue': True},
+            {'id': 'mode', 'off': '-kept'},
+        ]
+        self.assertEqual(run.preview_command(self.settings, 42), '%command% -kept')
+        self.launch([*self.flags, '-kept'])
+
     def test_account_options_and_log(self):
         import winreg
         self.profile.update(state={'mine': True}, originalLaunchOptions='DLO_TEST=base %command% -old')

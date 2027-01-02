@@ -8,7 +8,11 @@ import {
   appLaunchOptionsIncludesSupportedDloCommand,
   readAppLaunchOptions,
 } from "./adapters/decky"
-import { getEnabledLaunchOptionIds, ownValue } from "launch-options-core/utils"
+import {
+  getEnabledLaunchOptionIds,
+  ownValue,
+  visibleLaunchOptions,
+} from "launch-options-core/utils"
 import { createProfileActions } from "launch-options-core/settings/profile-actions"
 import type { PluginServices } from "./stores"
 
@@ -109,7 +113,7 @@ async function handleGetLaunchOptions({
 
   return {
     ok: true,
-    launchOptions: settings.launchOptions.map(serializeLaunchOption),
+    launchOptions: visibleLaunchOptions(settings).map(serializeLaunchOption),
   }
 }
 
@@ -165,7 +169,7 @@ async function handleAppRequest(
   // The v1 API reports control state, even when an unchecked switch runs Off.
   const selectedOptions = () => {
     const checked = getEnabledLaunchOptionIds(
-      settings.launchOptions,
+      visibleLaunchOptions(settings),
       ownValue(settings.profiles, profileKey),
     )
     return settings.launchOptions
@@ -188,14 +192,14 @@ async function handleAppRequest(
       if (unknown.length)
         throw new Error(`unknown launch option ids: ${unknown.join(", ")}`)
     }
-    validateSelection(settings.launchOptions)
+    validateSelection(visibleLaunchOptions(settings))
 
     let selectionSaved = false
     try {
       settings = await settingsService.update((draft) => {
         // Pending UI edits and save retries can change the set of valid IDs.
         // Validate the entire request on every replay before applying any toggle.
-        validateSelection(draft.launchOptions)
+        validateSelection(visibleLaunchOptions(draft))
         const { setAppLaunchOptionState } = createProfileActions(
           () => draft,
           (recipe) => recipe(draft),

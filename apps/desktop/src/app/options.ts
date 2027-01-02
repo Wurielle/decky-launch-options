@@ -2,6 +2,7 @@ import type { Settings } from "launch-options-core/shared"
 import {
   effectiveLaunchOptionCommand,
   resolveLaunchOptions,
+  visibleLaunchOptions,
 } from "launch-options-core/utils"
 
 // Keep the source spelling for display, direct writes and legacy checks. Only
@@ -108,7 +109,7 @@ function compose(settings: Settings, appId: string, windows: boolean) {
   const profile = settings.profiles[appId]
   const original = profile?.originalLaunchOptions ?? ""
   const { checkedIds, activeOptions } = resolveLaunchOptions(
-    settings.launchOptions,
+    visibleLaunchOptions(settings),
     profile,
   )
   const enabled = activeOptions.map((option) => ({

@@ -49,6 +49,12 @@ for Decky or a [desktop installer](docs/desktop-distribution.md#choose-an-instal
 for Windows x64 or Linux x86-64. The desktop packages are unsigned and require
 manual upgrades. The `v1.9.x` compatibility releases only include the plugin.
 
+By default, the desktop app starts in the system tray, including when an
+installer starts it for you. Choose **Open Launch Options** from the tray
+or launch the app again to open the window. If the tray is unavailable,
+use the taskbar or dock. You can change [how the app starts](#desktop-development)
+in Settings.
+
 ### Upgrading an existing library
 
 **Back up the entire `.dlo` folder in your home directory or Windows
@@ -63,8 +69,10 @@ overrides and backup history for games and shortcuts. Check automatic
 management separately in Decky and desktop for each Steam account.
 
 - **Linux and Decky.** Sign in to the account that should inherit the old
-  profiles and history before the first edit. Catalog edits, backup saves
-  and backup deletions all count. Other accounts start with the shared
+  profiles and history before the first save. On desktop, opening app
+  details or choosing **Run** can trigger that save if automatic management
+  needs to install a missing launcher. Catalog edits, backup saves and
+  backup deletions also count. Other accounts start with the shared
   definitions and their own empty profiles.
   - **Upgrading Decky from 1.18 or 1.19 in the same Steam window.**
     Stay signed in to the same Steam account while updating. The old plugin
@@ -95,18 +103,17 @@ was unavailable. The full managed game launcher still needs
 Run `launch-options-setup-<version>-windows-x64.exe`
 for a current-user installation or use `launch-options-setup-<version>-windows-x64.msi`
 for managed deployment. [Signed releases](docs/desktop-distribution.md#choose-an-installer)
-use shorter filenames. Open **Launch
-Options** from the taskbar or tray after it starts minimized. The app uses
+use shorter filenames. The app uses
 WebView2 and sets up its [bundled Python and launchers](docs/windows-python.md)
 in your Windows profile at startup. Launcher setup and local launch options
 work offline. You don't need to install Python, PowerShell, Bash or another shell.
 
-Select a Steam game and edit its options with automatic management on, or
-choose **Advanced → Apply** for a one-time change. Viewing a game's page leaves
-its Steam launch options alone. On the first managed edit or **Apply**, the
-app replaces the previous direct command with a launcher and keeps your
-original options. The launcher reads your selections each time you play,
-even with the desktop app closed.
+By default, opening a Steam game's details, choosing **Run** or changing
+an option can add the Windows launcher to the game's launch options.
+The desktop app keeps your original options. To manage games manually,
+turn off **Settings → Auto-manage launch options** before opening game
+details. Use **Advanced → Apply** for a one-time change. The launcher
+reads your selections each time you play, even with the desktop app closed.
 
 - **Current launch command** previews the combined options. **Settings →
   Copy DLO command** copies the launcher for your PC. Leave `%command%`
@@ -273,6 +280,16 @@ When you turn it off, the **Off command** is used instead.
 * If you already had launch options before, they will be placed in the "Original launch options" field and will be
   executed normally. It is recommended to remove the original launch options once you have configured all your launch
   options with the plugin.
+
+### Hide launch options
+
+Choose **Hide** from a launch option's menu to hide that control across apps and accounts
+using this catalog. **Hide with children** also hides its descendants, even when hierarchy
+display is off. A dropdown includes all values with the same Value ID, including future imports.
+Hidden controls contribute neither On nor Off commands. Their saved selections stay intact.
+
+Open **Hidden** at the end of the tabs and choose **Unhide** on each control you want to restore.
+Restoring a parent leaves its hidden children alone. Reimporting a recipe keeps your choices.
 
 ### Add a new tab
 
@@ -663,7 +680,7 @@ Results reflect saved settings. If Set saves the selection but cannot confirm th
 `settingsSaved: true` and `managed: null`. The selection may already affect launches. Read the app again to check
 Steam's status before retrying.
 
-To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
+To list visible launch options in Decky Launch Options (both active and inactive), dispatch
 `dlo-get-launch-options` with `onResult`:
 
 ```typescript
@@ -681,7 +698,7 @@ type LaunchOptionsResult =
     | { ok: false, error: string }
 ```
 
-* Only existing launch options can be switched. If any ID is unknown, nothing changes and `onResult` receives an
+* Only visible launch options can be switched. If any ID is unknown or hidden, nothing changes and `onResult` receives an
   error. New commands always go through `dlo-add-launch-options` or `dlo-add-recipe`, where the user reviews them.
 * Switching a dropdown value on selects it; switching it off disables the whole dropdown for that app. A globally
   enabled launch option outside a dropdown, switched back on, follows the global default again.
@@ -693,7 +710,7 @@ type LaunchOptionsResult =
   confirmed settings without waiting for pending edits.
 * Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
   itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
-  `dlo-get-launch-options` returns every configured option's `on` and `off` commands, so you can find an equivalent
+  `dlo-get-launch-options` returns every visible option's `on` and `off` commands, so you can find an equivalent
   option the user created by hand and switch it instead of adding a duplicate.
 
 Check `window.deckyLaunchOptionsApiVersion` (currently `1`) before using these events. Versions without them do not set
@@ -856,20 +873,46 @@ counts active launch options, including the original command. **Settings** contr
 hierarchy, command visibility, automatic management, redistributables and theme.
 The library refreshes in the background when you return to the grid or list,
 select **All apps** or **Steam**, or bring the library window back into focus.
-**Run** uses the system's `steam://` handler. Steam can take time to update
-**Last played**, so the library checks again after a launch request.
 
-Launch Options starts minimized in the taskbar or dock. **Start at login**
-starts quietly in the tray when the icon is available and minimized otherwise.
-Click the taskbar or dock icon, launch the app again or choose
-**Open Launch Options** in the tray to restore the previous window size
-or maximized state.
-On Wayland, launching again without an activation token may only request
-attention. Use the dock or tray to bring the window forward.
+With **Auto-manage launch options** on, the desktop app checks for a
+missing DLO command when you open or reload a game's details, choose
+**Run** or change launch options. It can apply the launcher even before
+you save your first selection. Linux shortcuts follow the same rules if
+you enable their separate switch. Windows shortcuts keep direct arguments.
+The app respects per-app opt-outs. It leaves existing launcher commands,
+commands it can't identify and read-only fields alone. Browsing, searching
+or refreshing the library never changes Steam launch options.
 
-The installed app and development build share one window per desktop session.
-Choose **Quit** in the tray before switching builds. A repeat login launch
-leaves the existing window as it is.
+**Run** from the grid, list or details waits for pending edits and any
+required launcher setup before using the system's `steam://` handler. If
+saving or applying fails, the app cancels the launch. If **Inactive**
+appears in details, choose **Apply DLO command** to retry.
+Steam can take time to update **Last played**, so the library checks again
+after a launch request.
+
+By default, Launch Options starts in the system tray without opening a
+window, appearing in the taskbar or dock, or taking focus. To open it,
+click the tray icon, choose **Open Launch Options** from its menu or launch
+the app again. The window returns to its saved size and position or opens
+maximized if you left it that way. On Wayland, launching again may only
+request attention. Use the tray or dock to bring the window forward.
+
+In **Settings**, the three switches after **Theme** work independently.
+
+- **Start minimized** applies the next time the app starts, whether you
+  launch it yourself, the installer starts it or you sign in. Turn it off
+  to open the window at startup. The tray icon stays available either way.
+- **Close to tray** keeps the app running when you close the window. Turn
+  it off to quit on close, or choose **Quit** in the tray menu to exit.
+- **Start at login** controls whether the installed app starts when you
+  sign in. If the app is already running, signing in leaves its window alone.
+
+If the tray is unavailable, you can still change **Start minimized**.
+When it’s on, the window starts minimized in the taskbar or dock instead.
+**Close to tray** is disabled until the tray returns, so closing the
+window quits the app.
+The installed app and development build share one window per desktop
+session. Quit the running app before switching builds.
 
 Select a card to edit its launch options. In **Settings → Home tab**, choose
 **Local** (the default) or **Active** for the next time you open an app.
@@ -902,16 +945,16 @@ and original command history available to the desktop app and games.
 The recipe cache remains in `~/.dlor/cache/`. Setup preserves custom or
 newer scripts and reports conflicts.
 
-On Linux, the native development app (`desktop:tauri-dev`) waits for a managed edit or
-one-time **Apply** to install missing launchers. Opening a page never changes Steam's
-launch options. The managed Steam field is `~/.dlo/run %command%`.
+On Linux, the managed Steam field is `~/.dlo/run %command%`.
 The launcher reads the shared settings at game start, so later changes need
 no rewrite of the Steam field. The preview uses `/usr/bin/python3` on Linux
 and [bundled Python](docs/windows-python.md#managed-command-preview) on Windows x64.
 
 On **Windows x64**, the [native launcher](docs/decky-desktop-parity.md#windows-x64)
-uses the active Steam account and game ID at launch. Development builds
-wait for a managed game edit or **Apply** to install missing launchers.
+uses the active Steam account and game ID at launch. On both platforms,
+native development builds install missing launchers on a managed edit,
+automatic Apply or one-time **Apply**. Installation and desktop startup
+alone never change Steam's launch options.
 
 On both platforms the following paths are relative to the user's home
 directory (`%USERPROFILE%` on Windows). The account ID is the nonzero
@@ -934,7 +977,10 @@ In **Advanced**, **Apply** installs the managed command once for an eligible unm
 even with automatic management on. It leaves that setting unchanged. Disable automatic
 management before using **Revert** to restore the saved original or **Reset** to clear an
 exact managed command when the original is empty. Disabling management alone leaves the
-field unchanged. **Reset launch options selection** in **Advanced** or **Preset actions**
+field unchanged. When you turn off the per-app **Disable** switch in **Advanced**,
+Decky and desktop apply a missing launcher immediately if automatic management is on
+for that app type and the field is safe to update. An empty field keeps your saved
+Original. **Reset launch options selection** in **Advanced** or **Preset actions**
 asks for confirmation before clearing only the app’s selections.
 
 On **Windows x64 and Linux x86-64**, live edits require a signed-in Steam client with working IPC.
@@ -956,7 +1002,7 @@ recipes request a fresh download each time. If the helper fails, the game still 
 On Linux, the app detects native and Flatpak Steam. An isolated helper connects to the active client.
 For Flatpak, it uses [flatpak enter](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-enter)
 to run inside the matching Steam instance. The host needs the `flatpak` command and an executable
-per-app cache directory. Managed edits check Bash, Python 3 and access to the same
+per-app cache directory. Managed writes check Bash, Python 3 and access to the same
 `~/.dlo` directory in Steam's launch environment. Only commands using the recipe
 launcher also need `~/.dlor` with write access for its cache. See
 [Flatpak Steam setup](docs/shared-linux-runners.md#flatpak-steam) for the narrow

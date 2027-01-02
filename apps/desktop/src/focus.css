@@ -1,3 +1,8 @@
+html {
+  --page-top: calc(var(--preview-height, 0px) + var(--alerts-height, 0px));
+  --page-height: calc(100vh - var(--page-top));
+}
+
 /* Keep both edges of the ring inside clipped cards and scroll containers. */
 :is(button, input, textarea, select, [tabindex]):not(
     [role="menu"],
@@ -6,7 +11,15 @@
   outline: 3px solid var(--dlo-accent) !important;
   outline-offset: -4px !important;
   box-shadow: inset 0 0 0 6px var(--dlo-canvas) !important;
-  scroll-margin-block: 8px;
+  scroll-margin-block: calc(8px + var(--focus-top, 0px))
+    calc(8px + var(--focus-bottom, 0px));
+}
+
+[data-page-content] {
+  --focus-top: calc(
+    var(--page-top) + var(--page-y) - var(--chakra-spacing-2) +
+      var(--toolbar-height, var(--chakra-spacing-2))
+  );
 }
 
 /* Popup focus stays on the container. Mark only the active descendant.

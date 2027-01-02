@@ -55,7 +55,7 @@ const library: LibrarySnapshot = {
 }
 
 const installed = {
-  showTrayIcon: true,
+  startMinimized: true,
   closeToTray: true,
   startAtLogin: true,
   trayAvailable: true,
@@ -93,12 +93,7 @@ function start(snapshot: LibrarySnapshot | null = library, native = false) {
     set_desktop_preference: vi
       .fn()
       .mockImplementation(async ({ key, value }) => {
-        preferences = {
-          ...preferences,
-          [key]: value,
-          trayAvailable:
-            key === "showTrayIcon" ? value : preferences.trayAvailable,
-        }
+        preferences = { ...preferences, [key]: value }
         return preferences
       }),
     get_library: snapshot
@@ -514,7 +509,7 @@ test("falls back to neutral for an unknown theme and reports a failed save witho
   )
 })
 
-test("keeps a compensated hover ring gutter around grid and list cards in both libraries", async () => {
+test("keeps both library toolbars sticky above document-scrolled grid and list cards", async () => {
   start()
   await screen.findByText("Skylight")
   for (const store of ["All apps", "Steam"]) {
@@ -524,12 +519,46 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
     for (const layout of ["Grid view", "List view"]) {
       fireEvent.click(button(layout))
       const results = screen.getAllByRole("article")[0].parentElement!
-      const styles = getComputedStyle(results)
-      expect(styles.overflowY).toBe("auto")
-      expect(styles.padding).toBe("1px")
-      expect(styles.margin).toBe("-1px")
+      const header = button("Refresh library").closest("header")!
+      expect(getComputedStyle(header).position).toBe("sticky")
+      expect(header.contains(screen.getByRole("searchbox"))).toBe(true)
+      expect(header.contains(button(layout))).toBe(true)
+      expect(
+        header.contains(screen.getByRole("heading", { name: store })),
+      ).toBe(true)
+      expect(getComputedStyle(results).overflowY).not.toBe("auto")
+      expect(getComputedStyle(screen.getByRole("main")).overflow).toBe("clip")
+      expect(getComputedStyle(screen.getByRole("complementary")).position).toBe(
+        "sticky",
+      )
     }
   }
+})
+
+test("keeps the artwork fixed and tints the inset header only while scrolled", async () => {
+  start()
+  await screen.findByText("Skylight")
+  const main = screen.getByRole("main")
+  const backdrop = main.firstElementChild!
+  expect(getComputedStyle(backdrop).position).toBe("fixed")
+
+  function checkHeader() {
+    const header = main.querySelector("header")!
+    const layer = () => getComputedStyle(header.lastElementChild!)
+    expect(getComputedStyle(header).padding).toBe("var(--chakra-spacing-2)")
+    expect(layer().opacity).toBe("0")
+    expect(layer().transition).toBe("opacity 300ms ease")
+    document.documentElement.scrollTop = 100
+    fireEvent.scroll(window)
+    expect(layer().opacity).toBe("1")
+    document.documentElement.scrollTop = 0
+    fireEvent.scroll(window)
+    expect(layer().opacity).toBe("0")
+  }
+  checkHeader()
+  await openEditor()
+  expect(main.firstElementChild).toBe(backdrop)
+  checkHeader()
 })
 
 test("shows the store on unplayed apps and in details without changing headings or user content", async () => {
@@ -626,7 +655,9 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   const sort = settings.getByRole("combobox", { name: "Sort launch options" })
   const redists = settings.getByLabelText("Show redistributables")
   const theme = settings.getByRole("combobox", { name: "Theme" })
-  const tray = await settings.findByLabelText("Show tray icon")
+  const minimized = await settings.findByLabelText("Start minimized")
+  expect(settings.queryByText("Show tray icon")).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
   const close = settings.getByLabelText("Close to tray")
   const login = settings.getByLabelText("Start at login")
   const developer = settings.getByRole("button", { name: "Developer options" })
@@ -640,7 +671,7 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(controls.indexOf(sort)).toBeLessThan(controls.indexOf(redists))
   expect(
     controls.slice(controls.indexOf(redists), controls.indexOf(developer) + 1),
-  ).toEqual([redists, theme, tray, close, login, developer])
+  ).toEqual([redists, theme, minimized, close, login, developer])
   expect(settings.getAllByText(/steam/i)).toHaveLength(1)
   expect(
     settings.getByLabelText<HTMLInputElement>(
@@ -665,35 +696,35 @@ test("applies Settings immediately and keeps them after closing with Escape or t
   expect(screen.getByText("Runtime")).toBeTruthy()
 })
 
-test("desktop switches autosave independently of the library and preserve close preference while hidden", async () => {
+test("startup and close preferences save independently without a library or changing the current window", async () => {
   const api = start(null, true)
   await screen.findByText("Try again")
   expect(api.get_desktop_preferences).not.toHaveBeenCalled()
   fireEvent.click(button("Settings"))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
   const login = screen.getByLabelText<HTMLInputElement>("Start at login")
   expect(screen.queryByText(/simulated in this preview/)).toBeNull()
   expect(screen.queryByText("Check for updates automatically")).toBeNull()
-  expect([tray.checked, close.checked, login.checked]).toEqual([
+  expect([minimized.checked, close.checked, login.checked]).toEqual([
     true,
     true,
     true,
   ])
   expect(api.set_desktop_preference).not.toHaveBeenCalled()
-  fireEvent.click(tray)
-  await waitFor(() => expect(close.disabled).toBe(true))
-  expect(tray.checked).toBe(false)
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(close.disabled).toBe(false)
   expect(close.checked).toBe(true)
-  fireEvent.click(tray)
-  await waitFor(() => expect(close.disabled).toBe(false))
+  expect(login.checked).toBe(true)
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
   fireEvent.click(close)
   await waitFor(() => expect(close.checked).toBe(false))
   fireEvent.click(login)
   await waitFor(() => expect(login.checked).toBe(false))
   expect(api.set_desktop_preference.mock.calls.map(([args]) => args)).toEqual([
-    { key: "showTrayIcon", value: false },
-    { key: "showTrayIcon", value: true },
+    { key: "startMinimized", value: false },
     { key: "closeToTray", value: false },
     { key: "startAtLogin", value: false },
   ])
@@ -701,13 +732,20 @@ test("desktop switches autosave independently of the library and preserve close 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   fireEvent.click(button("Settings"))
   expect(
+    (await screen.findByLabelText<HTMLInputElement>("Start minimized")).checked,
+  ).toBe(false)
+  expect(screen.getByLabelText<HTMLInputElement>("Close to tray").checked).toBe(
+    false,
+  )
+  expect(
     (await screen.findByLabelText<HTMLInputElement>("Start at login")).checked,
   ).toBe(false)
+  expect(api.finish_window_close).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
   expect(api.save_runner_settings).not.toHaveBeenCalled()
 })
 
-test("desktop switches reflect changing host support, ignore stale reads and never enable hidden close", async () => {
+test("tray outages warn under Start minimized and disable Close to tray until recovery", async () => {
   const api = start(library, true)
   await screen.findByText("Skylight")
   let resolve!: (value: typeof installed) => void
@@ -729,16 +767,17 @@ test("desktop switches reflect changing host support, ignore stale reads and nev
     act(async () => emit("desktop-preferences-changed", snapshot))
   await changed(unavailable)
   await act(async () => resolve(installed))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   const close = screen.getByLabelText<HTMLInputElement>("Close to tray")
   const login = screen.getByLabelText<HTMLInputElement>("Start at login")
-  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+  expect([minimized.disabled, close.disabled, login.disabled]).toEqual([
     false,
     true,
     true,
   ])
   expect(close.checked).toBe(true)
-  expect(tray.getAttribute("aria-describedby")).toBe(
+  expect(minimized.getAttribute("aria-describedby")).toBe(
     screen.getByText(unavailable.trayError).id,
   )
   expect(login.getAttribute("aria-describedby")).toBe(
@@ -747,13 +786,24 @@ test("desktop switches reflect changing host support, ignore stale reads and nev
   fireEvent.click(screen.getByText("Close to tray"))
   fireEvent.click(screen.getByText("Start at login"))
   expect(api.set_desktop_preference).not.toHaveBeenCalled()
-  await changed(installed)
-  expect([tray.disabled, close.disabled, login.disabled]).toEqual([
+  api.set_desktop_preference.mockResolvedValueOnce({
+    ...unavailable,
+    startMinimized: false,
+  })
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(close.disabled).toBe(true)
+  expect(close.checked).toBe(true)
+  await changed({ ...installed, startMinimized: false })
+  expect([minimized.disabled, close.disabled, login.disabled]).toEqual([
     false,
     false,
     false,
   ])
   expect(screen.queryByText(unavailable.trayError)).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
+  expect(close.checked).toBe(true)
+  expect(minimized.checked).toBe(false)
 })
 
 test("desktop switches retry a failed read and recover a rejected save in place", async () => {
@@ -767,7 +817,7 @@ test("desktop switches retry a failed read and recover a rejected save in place"
   expectBannerAction("Reload")
   fireEvent.click(button("Reload"))
   const login = await screen.findByLabelText<HTMLInputElement>("Start at login")
-  expect(document.activeElement).toBe(screen.getByLabelText("Show tray icon"))
+  expect(document.activeElement).toBe(screen.getByLabelText("Start minimized"))
   expect(
     screen.getByText("Tray and login settings are simulated in this preview."),
   ).toBeTruthy()
@@ -785,6 +835,28 @@ test("desktop switches retry a failed read and recover a rejected save in place"
   fireEvent.click(login)
   await waitFor(() => expect(login.checked).toBe(false))
   expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("a rejected Start minimized save retains the confirmed state and focus until retry", async () => {
+  const api = start(library, true)
+  await screen.findByText("Skylight")
+  fireEvent.click(button("Settings"))
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
+  api.set_desktop_preference.mockRejectedValueOnce(
+    "Unable to save preferences.",
+  )
+  minimized.focus()
+  fireEvent.click(minimized)
+  const alert = await screen.findByRole("alert")
+  expect(alert.textContent).toBe("Unable to save preferences.")
+  expect(minimized.getAttribute("aria-describedby")).toBe(alert.id)
+  expect(document.activeElement).toBe(minimized)
+  expect(minimized.checked).toBe(true)
+  fireEvent.click(minimized)
+  await waitFor(() => expect(minimized.checked).toBe(false))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(minimized.hasAttribute("aria-describedby")).toBe(false)
 })
 
 test("Windows startup approval disabled during save shows one alert and reloads the disabled switch", async () => {
@@ -843,16 +915,20 @@ test("native close waits for desktop preferences even after dismissing Settings 
   const api = start(library, true)
   await screen.findByText("Skylight")
   fireEvent.click(button("Settings"))
-  const tray = await screen.findByLabelText<HTMLInputElement>("Show tray icon")
+  const minimized =
+    await screen.findByLabelText<HTMLInputElement>("Start minimized")
   let reject!: (reason: string) => void
   api.set_desktop_preference.mockImplementationOnce(
     () => new Promise((_, r) => (reject = r)),
   )
-  tray.focus()
-  fireEvent.click(tray)
-  await waitFor(() => expect(tray.getAttribute("aria-disabled")).toBe("true"))
-  expect(document.activeElement).toBe(tray)
-  fireEvent.click(tray)
+  minimized.focus()
+  fireEvent.click(minimized)
+  await waitFor(() =>
+    expect(minimized.getAttribute("aria-disabled")).toBe("true"),
+  )
+  expect(document.activeElement).toBe(minimized)
+  expect(minimized.checked).toBe(true)
+  fireEvent.click(minimized)
   expect(api.set_desktop_preference).toHaveBeenCalledTimes(1)
   fireEvent.click(button("Close settings"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
@@ -880,7 +956,7 @@ test("a launcher warning leaves the library and Settings accessible until recove
   await screen.findByText("Could not set up the shared launchers.")
   expect(button("Edit launch options for Skylight").disabled).toBe(false)
   fireEvent.click(button("Settings"))
-  await screen.findByLabelText("Show tray icon")
+  await screen.findByLabelText("Start minimized")
   fireEvent.click(button("Close settings"))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   api.read_runner.mockResolvedValue({ ...runner, ready: true })
@@ -1035,9 +1111,11 @@ test("runs only the chosen app and reports a failed Steam handoff", async () => 
   const api = start()
   await screen.findByText("Skylight")
   api.run_app.mockRejectedValueOnce("No handler.")
+  document.documentElement.scrollTop = 450
   fireEvent.click(button("Run Lighthouse"))
   expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: 201 })
   await screen.findByText(/Could not run Lighthouse.*No handler/)
+  expect(document.documentElement.scrollTop).toBe(0)
   expectBannerAction("Dismiss error")
   fireEvent.click(button("Dismiss error"))
   expect(screen.queryByRole("alert")).toBeNull()
@@ -1159,7 +1237,8 @@ test("opens only the selected app folder from search and Advanced without runnin
   expect(api.open_app_folder).toHaveBeenCalledExactlyOnceWith({ appId: 100 })
   await waitFor(() => expect(folder.disabled).toBe(false))
   expect(
-    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+    screen.getByLabelText<HTMLInputElement>("Search launch options and presets")
+      .value,
   ).toBe("Original")
 
   fireEvent.click(button("Back to apps"))
@@ -1183,13 +1262,17 @@ test("reports a missing app folder and allows retry even in read-only mode", asy
   api.open_app_folder.mockRejectedValueOnce("Folder missing.")
   await openEditor()
   const folder = button("Open app folder")
+  document.documentElement.scrollTop = 320
   fireEvent.click(folder)
   await screen.findByText(
     /Could not open the folder for Skylight.*Folder missing/,
   )
+  expect(document.documentElement.scrollTop).toBe(0)
+  document.documentElement.scrollTop = 240
   fireEvent.click(folder)
   await waitFor(() => expect(folder.disabled).toBe(false))
   expect(screen.queryByText(/Folder missing/)).toBeNull()
+  expect(document.documentElement.scrollTop).toBe(240)
   expect(api.open_app_folder).toHaveBeenCalledTimes(2)
   expect(api.save_launch_options).not.toHaveBeenCalled()
 })
@@ -1594,10 +1677,11 @@ test("native focus and visible restoration keep loaded cards interactive and coa
   api.get_library.mockClear()
   const card = button("Edit launch options for Skylight")
   const grid = card.closest("article")!.parentElement!
-  expect(getComputedStyle(grid).overflowAnchor).toBe("none")
+  const libraryPage = screen.getByRole("main").parentElement!
+  expect(getComputedStyle(libraryPage).overflowAnchor).toBe("none")
   const image = grid.querySelector("img")!
   fireEvent.load(image)
-  grid.scrollTop = 90
+  document.documentElement.scrollTop = 90
   act(() => card.focus())
   const finish = pendingScan(api)
   await act(async () => emit(TauriEvent.WINDOW_FOCUS))
@@ -1613,7 +1697,7 @@ test("native focus and visible restoration keep loaded cards interactive and coa
   await act(async () => finish(lighthouseFirst()))
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
   expect(document.activeElement).toBe(card)
-  expect(grid.scrollTop).toBe(90)
+  expect(document.documentElement.scrollTop).toBe(90)
   expect(card.closest("article")!.querySelector("img")).toBe(image)
   expect(getComputedStyle(image).opacity).toBe("1")
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
@@ -1630,11 +1714,12 @@ test("navigation cancels late scans and Back refreshes the restored list in plac
   await screen.findByText("Skylight")
   fireEvent.click(button("List view"))
   const card = button("Edit launch options for Skylight")
-  card.closest("article")!.parentElement!.scrollTop = 48
+  document.documentElement.scrollTop = 48
   const late = pendingScan(api)
   fireEvent.click(button("Refresh library"))
   fireEvent.click(card)
   await waitForOptions("-current")
+  expect(document.documentElement.scrollTop).toBe(0)
   await act(async () => late({ ...library, activeUser: 999, games: [] }))
   expect(editor().value).toBe("-current")
   const finish = pendingScan(api)
@@ -1647,7 +1732,7 @@ test("navigation cancels late scans and Back refreshes the restored list in plac
   expect(document.activeElement).toBe(restored)
   await act(async () => finish(lighthouseFirst()))
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
-  expect(restored.closest("article")!.parentElement!.scrollTop).toBe(48)
+  expect(document.documentElement.scrollTop).toBe(48)
   expect(document.activeElement).toBe(restored)
   expect(button("List view").getAttribute("aria-pressed")).toBe("true")
   expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -1765,6 +1850,7 @@ test("reports scan failures, retries and handles an empty library", async () => 
 test("allows browsing without issuing commands for a missing account", async () => {
   const api = start({
     ...library,
+    usesRunner: true,
     activeUser: 0,
     canWrite: false,
     ipcStatus: "Sign in to the store client first.",
@@ -1777,6 +1863,9 @@ test("allows browsing without issuing commands for a missing account", async () 
   await screen.findByText("Sign in to the store client first.")
 
   expect(editor().readOnly).toBe(true)
+  expect(api.read_runner).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(button("Settings"))
@@ -1952,14 +2041,14 @@ test("keeps Active live across sources, dropdown changes, search and clearing Or
   expect(screen.getAllByLabelText("Original launch options")).toHaveLength(1)
   const picker = screen.getByRole<HTMLButtonElement>("combobox")
   expect(picker.textContent).toBe("Fast")
-  expect(picker.closest("li")?.textContent).toContain("Graphics")
+  expect(picker.closest("li")?.textContent).toMatch(/^GraphicsVideo mode/)
   expect(screen.queryByLabelText("Video")).toBeNull()
   expect(screen.getByLabelText<HTMLInputElement>("Windowed").checked).toBe(
     false,
   )
   const logs = section("Global").getAllByLabelText("Log")
   expect(logs).toHaveLength(2)
-  expect(logs[1].closest("li")?.textContent).toContain("Tools")
+  expect(logs[1].closest("li")?.textContent).toMatch(/^ToolsLog/)
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(section("Global").getByText("Tools"))
   await waitFor(() => expect(groupCount("Active")).toBe("4"))
@@ -2265,6 +2354,9 @@ test("opens only the clicked picker from named and cross-group rows", async () =
   expect(searchPicker.getAttribute("aria-expanded")).toBe("true")
   expect(searchPicker.textContent).toBe("Low")
   fireEvent.click(searchPicker)
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
+  )
   fireEvent.click(button("Video mode actions"))
   const menu = await screen.findByRole("menu")
   expect(getComputedStyle(menu).fontFamily).toContain("Inter Variable")
@@ -2476,6 +2568,33 @@ test("keeps per-app automatic management disabled across reopen", async () => {
   await screen.findByText(
     "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
   )
+})
+
+test("keeps the details position on successful edits and reveals each failed save", async () => {
+  const api = start()
+  await openEditor()
+  const root = document.documentElement
+  root.scrollTop = 360
+  change("-first")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(root.scrollTop).toBe(360)
+
+  api.save_launch_options.mockRejectedValueOnce("Permission denied")
+  change("-failed")
+  await screen.findByText(/Permission denied/, {}, { timeout: 2500 })
+  expect(root.scrollTop).toBe(0)
+
+  root.scrollTop = 320
+  api.save_launch_options.mockRejectedValueOnce("Permission denied")
+  change("-failed-again")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(root.scrollTop).toBe(0))
+
+  root.scrollTop = 280
+  change("-retry")
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  expect(api.save_launch_options).toHaveBeenCalledTimes(4)
+  expect(root.scrollTop).toBe(280)
 })
 
 test("reloads after a Steam conflict without overwriting an outside edit", async () => {
@@ -3122,7 +3241,7 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
 test("shows the find shortcut only on the empty main search and respects dialogs", async () => {
   start()
   await openEditor()
-  const search = screen.getByLabelText("Search launch options")
+  const search = screen.getByLabelText("Search launch options and presets")
   const groups = screen.getByLabelText("Search groups")
   expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+f Meta+f")
   expect(groups.hasAttribute("aria-keyshortcuts")).toBe(false)
@@ -3142,7 +3261,7 @@ test("shows the find shortcut only on the empty main search and respects dialogs
   expect(document.activeElement).toBe(cancel)
 })
 
-test("scrolls the full details surface with a capped options stack and an anchored command", async () => {
+test("keeps the document at the end as the anchored preview resizes and resets scrolling on tab changes", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
     JSON.stringify({
@@ -3156,58 +3275,53 @@ test("scrolls the full details surface with a capped options stack and an anchor
   const panel = disclosure.parentElement!
   const page = panel.previousElementSibling as HTMLElement
   const stack = page.firstElementChild!
-  const surface = getComputedStyle(page)
-  expect(surface.position).toBe("absolute")
-  expect(surface.inset).toMatch(/^0(px)?$/)
-  expect(surface.overflowY).toBe("auto")
+  expect(getComputedStyle(page).overflowY).not.toBe("auto")
   expect(getComputedStyle(stack).maxWidth).toBe("720px")
-  const notifyResize = async (target: Element) => {
-    observers.get(target)!()
-    await new Promise(requestAnimationFrame)
-  }
-  Object.defineProperty(page, "offsetWidth", { value: 966 })
-  for (const gutter of [0, 15, 0]) {
-    Object.defineProperty(page, "clientWidth", {
-      value: 966 - gutter,
-      configurable: true,
-    })
-    await notifyResize(page)
-    expect(panel.style.getPropertyValue("--page-gutter")).toBe(gutter + "px")
-  }
-  const search = screen.getByLabelText("Search launch options")
+  const search = screen.getByLabelText("Search launch options and presets")
+  const header = search.closest("header")!
+  expect(getComputedStyle(header).position).toBe("sticky")
+  expect(header.contains(button("Add launch option"))).toBe(true)
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 660, 72),
+  )
+  observers.get(header)!()
+  const root = document.documentElement
+  expect(root.style.getPropertyValue("--toolbar-height")).toBe("72px")
   expect(stack.contains(search)).toBe(true)
   expect(stack.contains(screen.getByLabelText("Overlay"))).toBe(true)
   expect(page.contains(button("Run"))).toBe(false)
-  search.focus()
-  search.scrollIntoView = vi.fn()
+  root.scrollTop = 140
   fireEvent.keyDown(window, { key: "f", ctrlKey: true })
-  expect(search.scrollIntoView).toHaveBeenCalledWith({ block: "start" })
+  expect(document.activeElement).toBe(search)
+  expect(root.scrollTop).toBe(140)
   const size = vi.spyOn(panel, "getBoundingClientRect")
-  async function resize(height: number) {
+  function resize(height: number) {
     size.mockReturnValue(new DOMRect(0, 0, 660, height))
-    await notifyResize(panel)
+    observers.get(panel)!()
     expect(page.style.getPropertyValue("--command-height")).toBe(height + "px")
   }
-  await resize(42)
-  Object.defineProperties(page, {
-    clientHeight: { value: 500 },
-    scrollHeight: { value: 800, configurable: true },
-  })
-  page.scrollTop = 300
-  fireEvent.scroll(page)
+  resize(42)
+  vi.spyOn(root, "clientHeight", "get").mockReturnValue(500)
+  const scrollHeight = vi
+    .spyOn(root, "scrollHeight", "get")
+    .mockReturnValue(800)
+  root.scrollTop = 300
+  fireEvent.scroll(window)
   fireEvent.click(disclosure)
   const mode = (name: string) =>
     screen.getByRole<HTMLInputElement>("radio", { name })
   expect(mode("Pretty").checked).toBe(true)
-  Object.defineProperty(page, "scrollHeight", { value: 973 })
-  await resize(214.8)
-  expect(page.scrollTop).toBe(473)
+  scrollHeight.mockReturnValue(973)
+  resize(214.8)
+  expect(root.scrollTop).toBe(473)
   fireEvent.click(mode("Inline"))
   await waitFor(() => expect(mode("Inline").checked).toBe(true))
-  Object.defineProperty(page, "scrollHeight", { value: 896 })
-  await resize(138)
-  expect(page.scrollTop).toBe(396)
+  scrollHeight.mockReturnValue(896)
+  resize(138)
+  expect(root.scrollTop).toBe(396)
   await selectGroup("Advanced")
+  expect(root.scrollTop).toBe(0)
+  expect(root.style.getPropertyValue("--toolbar-height")).toBe("")
   expect(observers.has(panel)).toBe(false)
   expect(screen.queryByText("Current launch command")).toBeNull()
   await selectGroup("Local")
@@ -3263,11 +3377,76 @@ test("keeps nested siblings together and removes disconnected branches when filt
   expect(row("Temperature").parentElement?.closest("li")).toBe(row("CPU"))
   expect(row("CPU").parentElement?.closest("li")).toBe(row("Tools"))
   expect(row("Tools").contains(row("Other"))).toBe(false)
-  fireEvent.change(screen.getByLabelText("Search launch options"), {
+  fireEvent.change(screen.getByLabelText("Search launch options and presets"), {
     target: { value: "Temperature" },
   })
   expect(row("Temperature").parentElement?.closest("li")).toBeNull()
   expect(screen.getAllByRole("listitem")).toHaveLength(1)
+})
+
+test("Hidden shows the group above the option name only for grouped rows", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ id: "fps", name: "FPS", group: "Graphics" }),
+        launchOptionFactory({ id: "log", name: "Log" }),
+      ],
+      hiddenLaunchOptions: ["option:fps", "option:log"],
+    }),
+  )
+  start()
+  await openEditor()
+  await selectGroup("Hidden")
+  expect(screen.getByText("FPS").previousElementSibling?.textContent).toBe(
+    "Graphics",
+  )
+  expect(screen.getByText("Log").previousElementSibling).toBeNull()
+})
+
+test("Hidden is last and restores one option without exposing its children in search", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const launchOptions = ["Tools", "Tools CPU", "Tools CPU Temperature"].map(
+    (name) => launchOptionFactory({ id: name, name, off: "-flag" }),
+  )
+  localStorage.setItem(key, JSON.stringify({ launchOptions }))
+  start()
+  await openEditor()
+  fireEvent.click(button("Tools actions"))
+  fireEvent.click(await screen.findByText("Hide with children"))
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem(key)!).hiddenLaunchOptions,
+    ).toHaveLength(3),
+  )
+  searchOptions("Tools")
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+  expect(button("Advanced").nextElementSibling).toBe(button("Hidden"))
+  await selectGroup("Hidden")
+  const rows = await screen.findAllByText("Unhide")
+  expect(rows).toHaveLength(3)
+  const subtreeButtons = screen.getAllByText("Unhide with children")
+  expect(subtreeButtons).toHaveLength(2)
+  expect(subtreeButtons.map((b) => b.nextElementSibling)).toEqual(
+    rows.slice(0, 2),
+  )
+  expect(screen.queryByLabelText("Search launch options")).toBeNull()
+  fireEvent.click(rows[0])
+  await waitFor(() => expect(screen.getAllByText("Unhide")).toHaveLength(2))
+  await selectGroup("Local")
+  expect(await screen.findByText("Tools")).toBeTruthy()
+  expect(screen.queryByText("CPU")).toBeNull()
+  expect(screen.queryByText("Temperature")).toBeNull()
+  await selectGroup("Hidden")
+  fireEvent.click(button("Unhide with children"))
+  expect(await screen.findByText("No hidden launch options.")).toBeTruthy()
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(key)!).hiddenLaunchOptions).toEqual(
+      [],
+    ),
+  )
+  await selectGroup("Local")
+  expect(await screen.findByText("Temperature")).toBeTruthy()
 })
 
 async function selectGroup(name: string) {
@@ -3277,7 +3456,7 @@ async function selectGroup(name: string) {
   return tab
 }
 const searchOptions = (value: string) =>
-  fireEvent.change(screen.getByLabelText("Search launch options"), {
+  fireEvent.change(screen.getByLabelText("Search launch options and presets"), {
     target: { value },
   })
 const scopeHeadings = () =>
@@ -3683,7 +3862,8 @@ test("places group actions beside named tabs and edits the clicked group during 
   expect(selected.getAttribute("aria-pressed")).toBe("true")
   expect(target.getAttribute("aria-pressed")).toBe("false")
   expect(
-    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+    screen.getByLabelText<HTMLInputElement>("Search launch options and presets")
+      .value,
   ).toBe("FPS")
   expect(
     screen.getByText(
@@ -4214,6 +4394,8 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   ).toBeTruthy()
   fillCatalog("Search recipes", "NDER")
   expect(screen.queryByText("Alpha")).toBeNull()
+  fillCatalog("Search recipes", "")
+  expect(button("Alpha")).toBeTruthy()
   fireEvent.click(button("Renderer pack"))
   const review = await recipeReview()
   await screen.findByText("-off")
@@ -4338,6 +4520,85 @@ function mockQualityPreset(api: ReturnType<typeof start>, ids = ["renderer"]) {
   }))
 }
 
+test("details and Presets search independently, clear on navigation and keep recipe results separate", async () => {
+  const api = start()
+  mockQualityPreset(api)
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Quality limit", group: "Graphics" }),
+      ],
+    }),
+  )
+  await openEditor()
+  searchOptions("   ")
+  expect(api.read_store_json).not.toHaveBeenCalled()
+  searchOptions("  uALi  ")
+  expect(section("Local").getByLabelText("Quality limit")).toBeTruthy()
+  await screen.findByLabelText("Use Quality")
+  expect(screen.queryByLabelText("Preset actions")).toBeNull()
+  searchOptions("limit")
+  expect(screen.queryByText("Game presets")).toBeNull()
+  expect(screen.queryByText(/No matching/)).toBeNull()
+  searchOptions("Renderer pack")
+  expect(
+    screen.getByText("No matching launch options or presets."),
+  ).toBeTruthy()
+  expect(screen.queryByText("Renderer pack")).toBeNull()
+  searchOptions("")
+  expect(editor().value).toBe("-current")
+  searchOptions("Quality")
+  await selectGroup("Presets")
+  const search = () =>
+    screen.getByRole<HTMLInputElement>("searchbox", { name: "Search presets" })
+  expect(search().value).toBe("")
+  const header = search().closest("header")!
+  expect(getComputedStyle(header).position).toBe("sticky")
+  expect(header.contains(button("Refresh presets"))).toBe(true)
+  expect(header.contains(button("Preset actions"))).toBe(true)
+  document.documentElement.scrollTop = 140
+  fireEvent.keyDown(window, { key: "f", metaKey: true })
+  expect(document.activeElement).toBe(search())
+  const filter = (value: string) =>
+    fireEvent.change(search(), { target: { value } })
+  filter("limit")
+  expect(document.documentElement.scrollTop).toBe(0)
+  expect(screen.getByText("No matching presets.")).toBeTruthy()
+  expect(screen.queryByLabelText("Quality limit")).toBeNull()
+  expect(screen.queryByText("Game presets")).toBeNull()
+  filter("  ALi ")
+  expect(button("Use Quality")).toBeTruthy()
+  filter("zzz")
+  filter("")
+  expect(button("Use Quality")).toBeTruthy()
+  expect(api.read_store_json).toHaveBeenCalledTimes(3)
+  filter("zzz")
+  await selectGroup("Local")
+  expect(editor().value).toBe("-current")
+  await selectGroup("Presets")
+  expect(button("Use Quality")).toBeTruthy()
+  filter("zzz")
+  expect(screen.queryByLabelText("Use Quality")).toBeNull()
+  expect(screen.getByText("No matching presets.")).toBeTruthy()
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByLabelText("Edit launch options for Lighthouse"),
+  )
+  await waitForOptions("-current")
+  api.read_store_json.mockResolvedValue({ status: 404 })
+  searchOptions("Quality")
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Loading presets")).toBeNull(),
+  )
+  expect(screen.getByLabelText("Quality limit")).toBeTruthy()
+  expect(screen.queryByText(/No matching/)).toBeNull()
+  expect(screen.queryByText("Use")).toBeNull()
+  await selectGroup("Presets")
+  expect(search().value).toBe("")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 20000)
+
 test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
   // jsdom has no layout. Chakra checks button dimensions before moving focus.
   vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
@@ -4357,7 +4618,7 @@ test("game presets recover missing recipes without selecting them and reset only
     }),
   )
   await openEditor()
-  fireEvent.click(button("Presets"))
+  searchOptions("Quality")
   fireEvent.click(await screen.findByText("Use"))
   await screen.findByText("Read first")
   const heading = within(screen.getByRole("dialog")).getByRole("heading")
@@ -4388,6 +4649,10 @@ test("game presets recover missing recipes without selecting them and reset only
   await expectSuccessToast("Applied Quality preset", "1 launch option applied")
   await screen.findByLabelText("Preset selected")
   await waitFor(() => expect(read().profiles["100"].state.renderer).toBe(true))
+  await selectGroup("Presets")
+  fireEvent.change(screen.getByLabelText("Search presets"), {
+    target: { value: "qual" },
+  })
   async function openPresetReset() {
     fireEvent.click(button("Preset actions"))
     fireEvent.click(
@@ -4423,10 +4688,12 @@ test("game presets recover missing recipes without selecting them and reset only
 test("Apply preset anyway only reports eligible choices after a confirmed save", async () => {
   const api = start({ ...library, usesRunner: true })
   mockQualityPreset(api, ["first", "second", "global", "renderer"])
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/fixture",
     ready: true,
     settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
       launchOptions: ["first", "second", "global"].map((id) =>
         launchOptionFactory({ id, name: id, enableGlobally: id === "global" }),
       ),
@@ -4995,9 +5262,12 @@ test("copies the raw backup, showing loading and restore states", async () => {
   })
   const command = "  HUD=1 %command%\r\n-x  "
   const entry = { id: "test.txt", command, date: "2026-03-10T12:01:00Z" }
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
     ready: false,
   })
   let resolveList!: (rows: (typeof entry)[]) => void
@@ -5093,8 +5363,668 @@ test("opens developer logs on demand, handles cancellation, truncation and read 
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 15000)
 
+const windowsRunner = {
+  home: "C:\\Test",
+  activeUser: library.activeUser,
+  windowsCommand:
+    '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c ""C:\\Test\\.dlo\\run.cmd" %command%"',
+  settings: JSON.stringify({ profiles: {} }),
+  ready: true,
+}
+
+test.each([
+  { name: "exact", value: windowsRunner.windowsCommand, writable: true },
+  {
+    name: "ambiguous",
+    value: windowsRunner.windowsCommand + " -flag",
+    writable: true,
+  },
+  { name: "read-only", value: "", writable: false },
+])(
+  "Windows $name game field does not offer Inactive Apply",
+  async ({ value, writable }) => {
+    const api = start(
+      { ...library, usesRunner: true, canWrite: writable },
+      true,
+    )
+    api.read_runner.mockResolvedValue(windowsRunner)
+    api.get_live_launch_options.mockResolvedValue(value)
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Skylight",
+      }),
+    )
+    await waitForOptions("")
+    expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+      appId: game.appId,
+      activeUser: library.activeUser,
+      ...(writable && { requireAuthoritative: true }),
+    })
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Apply DLO command")).toBeNull()
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith({
+        appId: game.appId,
+        ...(writable && { activeUser: library.activeUser }),
+      }),
+    )
+    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("Windows direct shortcuts have no missing launcher warning with automation on", async () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ autoManageByScope: { "steam-non-steam": true } }),
+  )
+  const api = start({ ...library, usesRunner: true, games: [shortcut] }, true)
+  api.read_runner.mockResolvedValue(windowsRunner)
+  api.get_live_launch_options.mockResolvedValue(shortcut.launchOptions)
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(shortcut.launchOptions)
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    appId: shortcut.appId,
+    shortcutId: shortcut.shortcutId,
+    activeUser: library.activeUser,
+  })
+  expect(screen.queryByText("Inactive")).toBeNull()
+  await selectGroup("Advanced")
+  expect(button("Apply").disabled).toBe(false)
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(shortcutIdentity),
+  )
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+// Rechecks must see only the last acknowledged Steam field and profile.
+const linuxRunner = { home: "/home/test", settings: null, ready: true }
+const gameIdentity = { appId: game.appId, activeUser: library.activeUser }
+const shortcutIdentity = {
+  appId: shortcut.appId,
+  activeUser: library.activeUser,
+  shortcutId: shortcut.shortcutId,
+}
+function startLauncher(
+  field: string,
+  runner: {
+    home: string
+    settings: string | null
+    ready: boolean
+    windowsCommand?: string
+  } = windowsRunner,
+  target: typeof game = game,
+) {
+  const api = start(
+    { ...library, usesRunner: true, ipcConnected: true, games: [target] },
+    true,
+  )
+  let settings = runner.settings
+  api.read_runner.mockImplementation(async () => ({
+    ...runner,
+    activeUser: library.activeUser,
+    settings,
+  }))
+  api.get_live_launch_options.mockImplementation(async () => field)
+  api.save_runner_settings.mockImplementation(async ({ change }) => {
+    settings = change.settings
+  })
+  api.save_launch_options.mockImplementation(
+    async ({ appId, launchOptions }) => {
+      field = launchOptions
+      return { appId, savedValue: field }
+    },
+  )
+  return api
+}
+
+function pauseWrite() {
+  let resume!: () => void
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  return { pending, resume }
+}
+
+function delaySteam(api: ReturnType<typeof start>) {
+  const { pending, resume } = pauseWrite()
+  const save = api.save_launch_options.getMockImplementation()!
+  api.save_launch_options.mockImplementationOnce(async (args) => {
+    await pending
+    return save(args)
+  })
+  return resume
+}
+
+async function visit(target: typeof game, original: string) {
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for " + target.name,
+    }),
+  )
+  await waitForOptions(original)
+}
+
+test("visiting Soul Hackers 2 silently installs the exact Windows launcher on an empty live field with no profile", async () => {
+  const target = {
+    ...game,
+    name: "Soul Hackers 2",
+    launchOptions: windowsRunner.windowsCommand,
+  }
+  const api = startLauncher("", windowsRunner, target)
+  await visit(target, "")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    requireAuthoritative: true,
+  })
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(change).toMatchObject({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: windowsRunner.settings,
+    managed: true,
+    originals: [],
+  })
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings.mock.invocationCallOrder[0]).toBeLessThan(
+    api.save_launch_options.mock.invocationCallOrder[0],
+  )
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(screen.queryByText("Applied DLO command")).toBeNull()
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+  await selectGroup("Advanced")
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+})
+
 test.each([game, shortcut])(
-  "Apply is one-shot on a writable unmanaged $name with automation on",
+  "Linux visit backs up $name before Apply and details Run joins the pending write",
+  async (target) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({
+        autoManageByAccount: {
+          "steam.1234": { steam: true, "steam-non-steam": true },
+        },
+      }),
+    )
+    const original = '  LANG=en_US %command% --save "slot 2"  '
+    const api = startLauncher(original, linuxRunner, target)
+    const resume = delaySteam(api)
+    const identity = target === game ? gameIdentity : shortcutIdentity
+    await visit(target, original)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    expect(api.runner_history).toHaveBeenCalledExactlyOnceWith({
+      ...identity,
+      operation: { action: "save", command: original },
+    })
+    expect(api.runner_history.mock.invocationCallOrder[0]).toBeLessThan(
+      api.save_runner_settings.mock.invocationCallOrder[0],
+    )
+    const { change } = api.save_runner_settings.mock.calls[0][0]
+    expect(change).toMatchObject({
+      ...identity,
+      managed: true,
+      expectedValue: original,
+      expectedSettings: null,
+      originals: [original],
+    })
+    expect(
+      JSON.parse(change.settings).profiles[target.appId].originalLaunchOptions,
+    ).toBe(original)
+    expect(api.save_runner_settings.mock.invocationCallOrder[0]).toBeLessThan(
+      api.save_launch_options.mock.invocationCallOrder[0],
+    )
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...identity,
+      expectedValue: original,
+      expectedSettings: change.settings,
+      launchOptions: "~/.dlo/run %command%",
+    })
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => fireEvent.click(button("Run")))
+    expect(api.run_app).not.toHaveBeenCalled()
+    await act(async () => resume())
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(identity),
+    )
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test.each(["Grid view", "List view"])(
+  "%s Run waits for verified Windows Apply and launches only once for the current account",
+  async (view) => {
+    const api = startLauncher("")
+    await screen.findByText("Skylight")
+    fireEvent.click(button(view))
+    const resume = delaySteam(api)
+    const run = button("Run Skylight")
+    fireEvent.click(run)
+    fireEvent.click(run)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    expect(api.get_live_launch_options).toHaveBeenCalledWith({
+      ...gameIdentity,
+      requireAuthoritative: true,
+    })
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.save_launch_options).toHaveBeenCalledWith({
+      ...gameIdentity,
+      expectedValue: "",
+      expectedSettings:
+        api.save_runner_settings.mock.calls[0][0].change.settings,
+      launchOptions: windowsRunner.windowsCommand,
+    })
+    await act(async () => resume())
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test.each(["read", "settings", "Steam"])(
+  "grid Run stops on a failed %s check and allows a fresh attempt",
+  async (step) => {
+    const api = startLauncher("")
+    await screen.findByText("Skylight")
+    if (step === "read")
+      api.get_live_launch_options.mockRejectedValueOnce("Stale field")
+    if (step === "settings")
+      api.save_runner_settings.mockRejectedValueOnce("Stale catalog")
+    if (step === "Steam")
+      api.save_launch_options.mockRejectedValueOnce("Stale command")
+    fireEvent.click(button("Run Skylight"))
+    await screen.findByText(/Could not run Skylight.*Stale/)
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(
+      step === "read" ? 0 : 1,
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(
+      step === "Steam" ? 1 : 0,
+    )
+    fireEvent.click(button("Run Skylight"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(
+      step === "Steam" ? 2 : 1,
+    )
+  },
+)
+
+test("Windows Reload retries a failed live read and only shows Inactive after automatic Apply fails", async () => {
+  const api = startLauncher("")
+  api.get_live_launch_options.mockRejectedValueOnce("Live read failed")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await screen.findByText(/Live read failed/)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const { pending, resume } = pauseWrite()
+  api.save_launch_options.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Launch options changed")
+  })
+  fireEvent.click(button("Reload"))
+  await waitForOptions("")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(
+    api.get_live_launch_options.mock.calls.map(
+      ([args]) => args.requireAuthoritative,
+    ),
+  ).toEqual([true, true])
+  expect(screen.queryByText("Inactive")).toBeNull()
+  fireEvent.click(button("Run"))
+  await act(async () => resume())
+  await screen.findByText(/Failed to apply DLO command.*Launch options changed/)
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(screen.getByText("Inactive")).toBeTruthy()
+  expect(
+    screen.getByText(
+      "The DLO command is missing from this app's launch options.",
+    ),
+  ).toBeTruthy()
+  const apply = button("Apply DLO command")
+  expect(apply.disabled).toBe(false)
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledTimes(2)
+  expect(api.save_launch_options).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ...gameIdentity,
+      expectedValue: "",
+      launchOptions: windowsRunner.windowsCommand,
+    }),
+  )
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+})
+
+test("browsing a writable native library and opening settings and the catalog never prepares a launcher", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  fireEvent.focus(window)
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Sky" } })
+  fireEvent.click(button("Refresh library"))
+  await waitFor(() => expect(button("Refresh library").disabled).toBe(false))
+  fireEvent.click(button("Settings"))
+  await screen.findByRole("dialog")
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test.each(["mangohud ~/.dlo/run %command%", '"$HOME"/.dlo/run %command%'])(
+  "Linux preserves %s on visit, preview and Run",
+  async (field) => {
+    const api = startLauncher(field, linuxRunner)
+    await visit(game, "")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    openInlineCommand()
+    await waitFor(() => expect(api.preview_command).toHaveBeenCalled())
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("a late native details read cannot prepare a launcher after leaving the page", async () => {
+  const api = startLauncher("")
+  const { pending, resume } = pauseWrite()
+  api.get_live_launch_options.mockReturnValueOnce(pending.then(() => "-stale"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await waitFor(() =>
+    expect(api.get_live_launch_options).toHaveBeenCalledOnce(),
+  )
+  fireEvent.click(button("All apps"))
+  await screen.findByRole("heading", { name: "All apps" })
+  await act(async () => resume())
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("grid Run honors a new per-app opt-out from the fresh native profile", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  api.read_runner.mockResolvedValueOnce({
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: { 100: { disableAutoManageLaunchOptions: true } },
+    }),
+  })
+  fireEvent.click(button("Run Skylight"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: game.appId }),
+  )
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("grid Run checks the account again before preparing the command", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  api.read_runner.mockResolvedValueOnce({ ...windowsRunner, activeUser: 1235 })
+  fireEvent.click(button("Run Skylight"))
+  await screen.findByText(/Could not run Skylight.*Library changed/)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("details Run reinstalls a removed launcher without erasing the saved Original", async () => {
+  const api = startLauncher(windowsRunner.windowsCommand, {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
+  })
+  await openEditor()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  api.get_live_launch_options.mockResolvedValueOnce("")
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+  )
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(
+    JSON.parse(change.settings).profiles[game.appId].originalLaunchOptions,
+  ).toBe("-current")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.run_app.mock.invocationCallOrder[0],
+  )
+  await waitForOptions("-current")
+})
+
+test("details Run protects an outside edit after a successful visit", async () => {
+  const api = startLauncher("-current")
+  await openEditor()
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  api.get_live_launch_options.mockResolvedValueOnce("-outside")
+  fireEvent.click(button("Run"))
+  await screen.findByText(/App launch options changed/)
+  expect(api.get_live_launch_options).toHaveBeenCalledTimes(2)
+  expect(api.runner_history).toHaveBeenCalledOnce()
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.run_app).not.toHaveBeenCalled()
+  await waitForOptions("-current")
+})
+
+test.each(["Run", "close", "Run retry"])(
+  "%s drains the Original edit that supersedes automatic Apply and installs the launcher once",
+  async (action) => {
+    const api = startLauncher("-current", linuxRunner)
+    const { pending, resume } = pauseWrite()
+    const retry = action === "Run retry"
+    if (retry) api.runner_history.mockRejectedValueOnce("Backup unavailable")
+    api.runner_history.mockReturnValueOnce(pending)
+    await openEditor()
+    if (retry) {
+      await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
+      fireEvent.click(button("Run"))
+    }
+    await waitFor(() =>
+      expect(api.runner_history).toHaveBeenCalledTimes(retry ? 2 : 1),
+    )
+    expect(editor().readOnly).toBe(false)
+    change("-edited")
+    await waitForOptions("-edited")
+    if (action === "Run") fireEvent.click(button("Run"))
+    if (action === "close") await requestClose()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => resume())
+    const finish = action === "close" ? api.finish_window_close : api.run_app
+    await waitFor(() => expect(finish).toHaveBeenCalledOnce())
+    if (action !== "close") {
+      expect(api.get_live_launch_options).toHaveBeenCalledTimes(retry ? 3 : 2)
+      expect(api.run_app).toHaveBeenCalledWith(gameIdentity)
+    } else expect(api.cancel_window_close).not.toHaveBeenCalled()
+    expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+      finish.mock.invocationCallOrder[0],
+    )
+    const { change: saved } = api.save_runner_settings.mock.lastCall![0]
+    expect(
+      JSON.parse(saved.settings).profiles[game.appId].originalLaunchOptions,
+    ).toBe("-edited")
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: "-current",
+      expectedSettings: saved.settings,
+      launchOptions: "~/.dlo/run %command%",
+    })
+    await waitForOptions("-edited")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText(/Failed to apply DLO command/)).toBeNull()
+  },
+)
+
+test("a real backup failure still stops Run when an edit supersedes the visit", async () => {
+  const api = startLauncher("-current", linuxRunner)
+  const { pending, resume } = pauseWrite()
+  api.runner_history.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Backup unavailable")
+  })
+  await openEditor()
+  await waitFor(() => expect(api.runner_history).toHaveBeenCalledOnce())
+  change("-edited")
+  await waitForOptions("-edited")
+  fireEvent.click(button("Run"))
+  await act(async () => resume())
+  await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("close waits for the automatic backup and checked writes but cancels a joined details Run", async () => {
+  const api = startLauncher("-current", linuxRunner)
+  const { pending, resume } = pauseWrite()
+  api.runner_history.mockReturnValueOnce(pending)
+  await openEditor()
+  await waitFor(() => expect(api.runner_history).toHaveBeenCalledOnce())
+  await selectGroup("Advanced")
+  expect(button("Apply").disabled).toBe(true)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  fireEvent.click(button("Run"))
+  await requestClose()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledOnce())
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.finish_window_close.mock.invocationCallOrder[0],
+  )
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("selecting a launch option after a failed visit retries management and details Run waits for the edit", async () => {
+  const api = startLauncher("-current", {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ id: "log", name: "Log", on: "-log" }),
+      ],
+      profiles: {},
+    }),
+  })
+  api.save_runner_settings.mockRejectedValueOnce("Profile unavailable")
+  await openEditor()
+  await screen.findByText(/Failed to apply DLO command.*Profile unavailable/)
+  expect(screen.getByText("Inactive")).toBeTruthy()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const { pending, resume } = pauseWrite()
+  const save = api.save_runner_settings.getMockImplementation()!
+  api.save_runner_settings.mockImplementationOnce(async (args) => {
+    await pending
+    return save(args)
+  })
+  fireEvent.click(screen.getByLabelText("Log"))
+  await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledTimes(2))
+  const { change } = api.save_runner_settings.mock.calls[1][0]
+  expect(JSON.parse(change.settings).profiles[game.appId]).toMatchObject({
+    originalLaunchOptions: "-current",
+    state: { log: true },
+  })
+  await act(async () => fireEvent.click(button("Run")))
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+  )
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "-current",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.run_app.mock.invocationCallOrder[0],
+  )
+  expect(screen.queryByText("Inactive")).toBeNull()
+})
+
+test("details Run does not launch on a failed pending Original save or lose the draft", async () => {
+  const api = startLauncher("-current")
+  await openEditor()
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  const { pending, resume } = pauseWrite()
+  api.save_runner_settings.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Edit refused")
+  })
+  change("-draft")
+  await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledTimes(2))
+  await act(async () => fireEvent.click(button("Run")))
+  expect(api.run_app).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await screen.findByText(/Edit refused/)
+  await waitForOptions("-draft")
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+})
+
+test.each([game, shortcut])(
+  "Advanced Apply retries a failed automatic backup once on Linux for $name",
   async (target) => {
     localStorage.setItem(
       "dlo.desktop.preferences",
@@ -5114,23 +6044,28 @@ test.each([game, shortcut])(
       ready: false,
     })
     api.get_live_launch_options.mockResolvedValue(target.launchOptions)
+    api.runner_history.mockRejectedValueOnce("Backup unavailable.")
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Edit launch options for " + target.name,
       }),
     )
     await waitForOptions(target.launchOptions)
-    expect(screen.queryByText("Inactive")).toBeNull()
+    await screen.findByText("Failed to apply DLO command. Backup unavailable.")
+    expect(screen.getByText("Inactive")).toBeTruthy()
+    expect(button("Apply DLO command").disabled).toBe(false)
     await selectGroup("Advanced")
     expect(button("Revert").disabled).toBe(true)
     expect(api.save_runner_settings).not.toHaveBeenCalled()
     expect(api.save_launch_options).not.toHaveBeenCalled()
-    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.runner_history).toHaveBeenCalledOnce()
     const apply = button("Apply")
     expect(apply.disabled).toBe(false)
     fireEvent.click(apply)
     fireEvent.click(apply)
     await screen.findByText("Applied DLO command")
+    expect(api.runner_history).toHaveBeenCalledTimes(2)
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
     expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         appId: target.appId,
@@ -5162,22 +6097,18 @@ test.each([game, shortcut])(
         autoManageByScope: { steam: false, "steam-non-steam": false },
       }),
     )
-    const api = start({ ...library, usesRunner: true, games: [target] })
-    api.read_runner.mockResolvedValue({
-      home: "/home/test",
-      settings: null,
-      ready: true,
-    })
-    api.get_live_launch_options.mockResolvedValue(target.launchOptions)
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Edit launch options for " + target.name,
-      }),
-    )
+    const api = startLauncher(target.launchOptions, linuxRunner, target)
+    await visit(target, target.launchOptions)
     const action = await screen.findByRole<HTMLButtonElement>("button", {
       name: "Apply DLO command",
     })
     expect(screen.getByText("Inactive")).toBeTruthy()
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(
+        target === game ? { appId: game.appId } : shortcutIdentity,
+      ),
+    )
     expect(api.runner_history).not.toHaveBeenCalled()
     expect(api.save_runner_settings).not.toHaveBeenCalled()
     expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -5217,11 +6148,140 @@ test.each([game, shortcut])(
   },
 )
 
+async function windowsOptOut(field = "", original?: string, enabled = true) {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByAccount: { "steam.1234": { steam: enabled } },
+    }),
+  )
+  const api = startLauncher(field, {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: {
+        [game.appId]: {
+          state: {},
+          disableAutoManageLaunchOptions: true,
+          originalLaunchOptions: original,
+        },
+      },
+    }),
+  })
+  await visit(game, original ?? "")
+  await screen.findByText("Inactive")
+  await selectGroup("Advanced")
+  const toggle = screen.getByLabelText<HTMLInputElement>(
+    'Disable "Auto-manage launch options" for this app',
+  )
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  return { api, toggle }
+}
+
+test.each([
+  { field: "", original: undefined },
+  { field: "", original: "" },
+  { field: "", original: "--saved" },
+  { field: "  LANG=C %command% --old  ", original: "" },
+])(
+  "Windows Advanced opt-in immediately installs the launcher once for field $field and Original $original",
+  async ({ field, original }) => {
+    const { api, toggle } = await windowsOptOut(field, original)
+    const resume = delaySteam(api)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    const { change } = api.save_runner_settings.mock.lastCall![0]
+    expect(change).toMatchObject({
+      ...gameIdentity,
+      expectedValue: field,
+      managed: true,
+    })
+    const profile = JSON.parse(change.settings).profiles[game.appId]
+    expect(profile?.disableAutoManageLaunchOptions).not.toBe(true)
+    expect(profile?.originalLaunchOptions ?? "").toBe(original || field)
+    if (field)
+      expect(
+        api.save_runner_settings.mock.calls[0][0].change.originals,
+      ).toContain(field)
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: field,
+      expectedSettings: change.settings,
+      launchOptions: windowsRunner.windowsCommand,
+    })
+    expect(toggle.checked).toBe(false)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => resume())
+    await waitForOptions(original || field)
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test("Windows Advanced opt-in respects the disabled Steam scope", async () => {
+  const { api, toggle } = await windowsOptOut("-current", "--saved", false)
+  await act(async () => fireEvent.click(toggle))
+  expect(toggle.checked).toBe(false)
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(change.managed).toBe(false)
+  const profile = JSON.parse(change.settings).profiles[game.appId]
+  expect(profile.disableAutoManageLaunchOptions).not.toBe(true)
+  expect(profile.originalLaunchOptions).toBe("--saved")
+  await selectGroup("Local")
+  await screen.findByText("Inactive")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test.each(["rejected", "switched back"])(
+  "Windows Advanced opt-in never installs the launcher if the pending save is %s",
+  async (reason) => {
+    const { api, toggle } = await windowsOptOut("", "--saved")
+    const { pending, resume } = pauseWrite()
+    const save = api.save_runner_settings.getMockImplementation()!
+    api.save_runner_settings.mockImplementationOnce(async (args) => {
+      await pending
+      if (reason === "rejected") throw new Error("Settings refused")
+      return save(args)
+    })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledOnce())
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(false)
+    expect(button("Apply").disabled).toBe(true)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    if (reason === "switched back") fireEvent.click(toggle)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => resume())
+    if (reason === "rejected") await screen.findByText(/Settings refused/)
+    else {
+      expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+      const { change } = api.save_runner_settings.mock.lastCall![0]
+      expect(
+        JSON.parse(change.settings).profiles[game.appId]
+          .disableAutoManageLaunchOptions,
+      ).toBe(true)
+    }
+    await screen.findByText("Inactive")
+    await waitForOptions("--saved")
+    await selectGroup("Advanced")
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/Disable "Auto-manage/).checked,
+    ).toBe(true)
+    expect(button("Apply").disabled).toBe(false)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
 test("Inactive preserves per-app opt-out on backup failure and retry", async () => {
-  const api = start({ ...library, usesRunner: true })
-  api.read_runner.mockResolvedValue({
-    home: "/home/test",
-    ready: true,
+  const api = startLauncher("-current", {
+    ...linuxRunner,
     settings: JSON.stringify({
       profiles: {
         100: {
@@ -5233,6 +6293,16 @@ test("Inactive preserves per-app opt-out on backup failure and retry", async () 
   })
   api.runner_history.mockRejectedValueOnce("Backup unavailable.")
   await openEditor()
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: game.appId }),
+  )
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(
+    screen.getByText(
+      "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
+    ),
+  ).toBeTruthy()
   const action = button("Apply DLO command")
   act(() => action.focus())
   fireEvent.click(action)
@@ -5259,20 +6329,39 @@ test("Inactive preserves per-app opt-out on backup failure and retry", async () 
 const flatpakRestart =
   "Flatpak Steam needs a restart to access ~/.dlo. Fully exit and restart Steam, then retry."
 
-async function openFlatpakEditor() {
+async function openFlatpakEditor(mode: "manual" | "managed" | "failed visit") {
+  if (mode === "manual")
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({ autoManageByScope: { steam: false } }),
+    )
   const api = start({ ...library, usesRunner: true })
+  if (mode === "managed")
+    api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
+  if (mode === "failed visit")
+    api.runner_history.mockRejectedValueOnce("Backup unavailable.")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings:
+      mode === "managed"
+        ? JSON.stringify({
+            profiles: {
+              100: { originalLaunchOptions: "-current" },
+              201: { originalLaunchOptions: "-other" },
+            },
+          })
+        : null,
     ready: true,
   })
-  api.save_runner_settings.mockRejectedValueOnce(flatpakRestart)
   await openEditor()
+  if (mode === "failed visit")
+    await screen.findByText("Failed to apply DLO command. Backup unavailable.")
+  api.save_runner_settings.mockRejectedValueOnce(flatpakRestart)
   return api
 }
 
 test("Flatpak Original retry preserves the draft and repeats the guarded save only once", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("failed visit")
   change("-edit")
   await screen.findByText(
     "Failed to save launch options. " +
@@ -5317,7 +6406,7 @@ test("Flatpak Original retry preserves the draft and repeats the guarded save on
 })
 
 test("a failed Flatpak draft stays on Back and Reload explicitly discards it", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("managed")
   change("-edit")
   await screen.findByText(/Reload discards/)
   fireEvent.click(button("Back to apps"))
@@ -5327,7 +6416,6 @@ test("a failed Flatpak draft stays on Back and Reload explicitly discards it", a
   await waitForOptions("-current")
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   fireEvent.click(button("Back to apps"))
-  api.get_live_launch_options.mockResolvedValue("-other")
   fireEvent.click(
     await screen.findByRole("button", {
       name: "Edit launch options for Lighthouse",
@@ -5339,7 +6427,7 @@ test("a failed Flatpak draft stays on Back and Reload explicitly discards it", a
 })
 
 test("Flatpak manual Apply reports the native reason and can be retried without an Original draft", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("manual")
   await selectGroup("Advanced")
   fireEvent.click(button("Apply"))
   await screen.findByText("Failed to apply DLO command. " + flatpakRestart)
@@ -5353,9 +6441,12 @@ test("Flatpak manual Apply reports the native reason and can be retried without 
 
 test("backup load failure stays in the dialog and Reload replaces the error with history", async () => {
   const api = start({ ...library, usesRunner: true })
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
     ready: true,
   })
   api.runner_history

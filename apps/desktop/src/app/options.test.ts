@@ -60,6 +60,51 @@ test("library counts and draft commands agree on Off, blank choices and inherite
   }
 })
 
+test("hidden commands stay out of active counts and direct Windows shortcut arguments", () => {
+  const settings = normalizeSettings({
+    launchOptions: [
+      launchOptionFactory({ id: "off", off: "LEAK=off %command% -off" }),
+      launchOptionFactory({ id: "on", on: "-global", enableGlobally: true }),
+      launchOptionFactory({ id: "old", valueId: "mode", on: "-old" }),
+      launchOptionFactory({
+        id: "new",
+        valueId: "mode",
+        on: "-new",
+        fallbackValue: true,
+      }),
+    ],
+    hiddenLaunchOptions: ["option:off", "option:on", "value:mode"],
+    profiles: {
+      2147483648: profileFactory({
+        state: { old: true },
+        originalLaunchOptions: "-kept",
+      }),
+    },
+  })
+  expect(steamCommand(settings, "2147483648", true)).toBe("-kept")
+  expect(steamCommand(settings, "1")).toBe("")
+  const key = "dlo.desktop.steam.91"
+  localStorage.setItem(key, JSON.stringify(settings))
+  try {
+    expect(
+      optionCounts(91, [
+        {
+          appId: 1,
+          name: "Game",
+          launchOptions: "",
+          installDir: "",
+          libraryPath: "",
+          sizeOnDisk: 0,
+          lastPlayed: 0,
+          isRedist: false,
+        },
+      ]).get(1),
+    ).toBe(0)
+  } finally {
+    localStorage.removeItem(key)
+  }
+})
+
 test("keeps untouched original commands byte-for-byte", () => {
   const originalLaunchOptions = '  env LANG=C %command% -title "Hello World" '
   const settings = normalizeSettings({

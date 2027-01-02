@@ -103,8 +103,9 @@ impl Library {
         windows_runtime::provision(&self.0)
     }
 
-    fn prepare_migration(&self, account: &Account) -> Result<(), String> {
-        if account.migrating()?
+    fn prepare_catalog(&self, account: &Account, next: &serde_json::Value) -> Result<(), String> {
+        // An older installed launcher would still execute hidden commands.
+        if (account.migrating()? || storage::has_hidden_options(next))
             && self
                 .0
                 .join(".dlo/run.cmd")
@@ -196,10 +197,10 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
         change: &CatalogChange,
     ) -> Result<(), String> {
         self.validate_runner_user(change.active_user, true)?;
-        validate_settings(&change.settings)?;
+        let next = validate_settings(&change.settings)?;
         let account = Account::open(&library.0.join(".dlo"), change.active_user, true)?;
         account.check(change.expected_settings.as_deref())?;
-        library.prepare_migration(&account)?;
+        library.prepare_catalog(&account, &next)?;
         account.save(
             change.expected_settings.as_deref(),
             &change.settings,
@@ -224,14 +225,14 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             .map(|_| ())
         };
         verify()?;
-        validate_settings(&change.settings)?;
+        let next = validate_settings(&change.settings)?;
         let expected = change.expected_settings.as_deref();
         let account = Account::open(&library.0.join(".dlo"), change.active_user, true)?;
         account.check(expected)?;
         if change.managed {
             library.provision()?;
         } else {
-            library.prepare_migration(&account)?;
+            library.prepare_catalog(&account, &next)?;
         }
         for command in &change.originals {
             account.history(

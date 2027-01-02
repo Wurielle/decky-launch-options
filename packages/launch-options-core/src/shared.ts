@@ -149,6 +149,8 @@ export function supportsRecipeEnvironment(
 }
 
 export type Settings = {
+  /** Shared control keys, kept separate from imported definitions and profiles. */
+  hiddenLaunchOptions?: string[]
   profiles: Record<string, Profile>
   launchOptions: LaunchOption[]
   environmentVariableMerges: EnvironmentVariableMerge[]
