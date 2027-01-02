@@ -177,6 +177,17 @@ function controls(inputs: Inputs) {
     !automatic &&
     (canApply || canRevert || capabilities.reset)
   const original = actions.getAppOriginalLaunchOptions(key)
+  const unmanaged = authoritative && snapshot?.status === "unmanaged"
+  const automaticApplyPending = prop("sync").isAutomaticApplyPending(key)
+  const showInactiveAutoManageWarning =
+    capabilities.autoManage &&
+    !!scope &&
+    !!prop("settings").persisted() &&
+    unmanaged &&
+    !automaticApplyPending &&
+    (automatic
+      ? canApply && !readOnly && !capabilities.directCommand
+      : canManuallyChange)
   return {
     capabilities,
     readOnly,
@@ -195,7 +206,8 @@ function controls(inputs: Inputs) {
       !!prop("platform").pickFile &&
       prop("platform").canPickFile !== false,
     canManuallyChange,
-    showApply: canApply && authoritative && snapshot?.status === "unmanaged",
+    automaticApplyPending,
+    showApply: canApply && unmanaged,
     showRevert: canRevert && !!original,
     showReset:
       capabilities.reset &&
@@ -204,11 +216,12 @@ function controls(inputs: Inputs) {
       snapshot.isExactManagedCommand &&
       !original.trim(),
     scopeLabel: scope?.label,
-    showInactiveAutoManageWarning:
-      capabilities.autoManage &&
-      canManuallyChange &&
-      snapshot?.status === "unmanaged" &&
-      !!scope,
+    showInactiveAutoManageWarning,
+    inactiveMessage: !showInactiveAutoManageWarning
+      ? ""
+      : automatic
+        ? "The DLO command is missing from this app's launch options."
+        : `${scope.label} is off and the DLO command is not present in the app's launch options.`,
   }
 }
 
@@ -468,19 +481,47 @@ function edit(params: Params<Schema>) {
   const { prop, context, event } = params
   const { update, store, isActive } = prop("settings")
   const notify = prop("onNotify")
+  const { capabilities } = prop("store")
+  const key = profileKey(params)
   // A synchronous listener can enqueue another save before this call returns.
   // Observe our own promise, including when the page has since unmounted.
   const save: SetSettings = (recipe) => {
-    void update(recipe).catch((error) => {
+    const failed = (error: unknown) => {
       if (isActive()) notify?.(failure("Failed to save launch options", error))
-    })
+      return false
+    }
+    const snapshot = context.get("snapshot")
+    if (
+      event.type === "SET_DISABLE_AUTO_MANAGE" &&
+      !event.value &&
+      capabilities.applyOnEnable &&
+      snapshot?.isAuthoritative &&
+      snapshot.status === "unmanaged" &&
+      prop("settings").actions.getAppDisableAutoManageLaunchOptions(key) &&
+      prop("preferences").state.autoManageByScope[snapshot.autoManageScopeId]
+    ) {
+      void prop("sync")
+        .applyAfterEnable(snapshot, () => {
+          // A failed predecessor can replay this edit against an already
+          // enabled profile. Only the transition that actually saved counts.
+          let disabled = false
+          return update((draft) => {
+            disabled =
+              ownValue(draft.profiles, key)?.disableAutoManageLaunchOptions ===
+              true
+            recipe(draft)
+          }).then(() => disabled, failed)
+        })
+        .catch((error) => {
+          if (isActive())
+            notify?.(failure("Failed to apply DLO command", error))
+        })
+    } else void update(recipe).catch(failed)
   }
   const actions = {
     ...createLaunchOptionActions(save),
     ...createProfileActions(() => store.state, save),
   }
-  const { capabilities } = prop("store")
-  const key = profileKey(params)
   const options = store.state.launchOptions
   switch (event.type) {
     case "VISIBILITY":
@@ -786,8 +827,14 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         ],
         APPLY: {
           guard: (params) => {
-            const { readOnly, showApply } = controls(params)
-            return !!params.guard("available") && !readOnly && showApply
+            const { readOnly, showApply, automaticApplyPending } =
+              controls(params)
+            return (
+              !!params.guard("available") &&
+              !readOnly &&
+              showApply &&
+              !automaticApplyPending
+            )
           },
           target: "applying",
         },
@@ -834,6 +881,11 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         const key = profileKey(params)
         const refresh = () => context.set("revision", (n) => n + 1)
         const stopPreferences = prop("preferences").subscribe(refresh)
+        const stopAutomatic = prop("sync").subscribeAutomaticApply(
+          (changed) => {
+            if (changed === undefined || changed === key) refresh()
+          },
+        )
         const stopReadOnly = settings.readOnly?.subscribe(refresh)
         // Settings unlock the editor even if Steam never answers. Only live
         // command operations require an authoritative app snapshot.
@@ -875,6 +927,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         return () => {
           active = false
           stopPreferences()
+          stopAutomatic()
           stopReadOnly?.()
           stopSettings()
           stopApp?.()

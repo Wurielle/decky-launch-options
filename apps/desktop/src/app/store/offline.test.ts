@@ -260,6 +260,58 @@ test("JSON decoding failures keep cached listings and files while invalid defini
   client.clear()
 })
 
+test("preset search keeps store order, app binding, scope and errors while discovery finishes", () => {
+  const ready = (name: string, errors: string[] = []) => ({
+    isPending: false,
+    isFetching: false,
+    data: { presets: [{ ...definition, name }], errors },
+  })
+  const pending = { isPending: true, isFetching: true }
+  const queries = [
+    ready("Quality"),
+    ready("Global quality"),
+    ready("Other", ["Offline"]),
+    ready("Quality fallback"),
+  ]
+  const filtered = presetList(
+    [second, source],
+    "42",
+    queries,
+    false,
+    settings,
+    "42",
+    "quality",
+  )
+  expect(filtered.stores.map((store) => store.url)).toEqual([
+    second.url,
+    source.url,
+  ])
+  const [first, last] = filtered.stores
+  expect(first.game[0].preset).toMatchObject({
+    name: "Quality",
+    sourceAppid: "42",
+  })
+  expect(first.global[0].preset).toMatchObject({
+    name: "Global quality",
+    sourceAppid: "*",
+    appid: "42",
+  })
+  expect(last.game).toEqual([])
+  expect(last.global[0].preset.name).toBe("Quality fallback")
+  expect(last.errors).toEqual(["Offline"])
+  expect(
+    presetList(
+      [source],
+      "42",
+      [queries[2], pending],
+      false,
+      settings,
+      "42",
+      "quality",
+    ).pending,
+  ).toBe(true)
+})
+
 test("partial discovery keeps known files, updates peers and reports errors only for populated stores", async () => {
   const client = new QueryClient()
   const fetcher = async (url: string) => {

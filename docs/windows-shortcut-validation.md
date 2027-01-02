@@ -14,8 +14,8 @@ temporary loopback socket. The Linux client fixture also needs a C compiler.
 ```sh
 node --test apps/desktop/src-tauri/tests/shortcut-details.cjs
 pnpm --filter desktop test --maxWorkers=1 tests/validation/windows-commands.test.ts src/app/desktop-core.test.ts src/app/options.test.ts src/app/runner.test.ts browser/overlay.test.mjs
-pnpm --filter desktop test --maxWorkers=1 src/app/app.test.tsx -t "shortcut|copies the .* DLO command|opens developer logs"
-cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- shortcut malformed_binary --test-threads=1
+pnpm --filter desktop test --maxWorkers=1 src/app/app.test.tsx -t "shortcut|copies the .* DLO command|opens developer logs|Inactive|automatic Apply|Windows launcher|Run "
+cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- shortcut malformed_binary authoritative_windows_ --test-threads=1
 ```
 
 - The [Windows command tests](../apps/desktop/tests/validation/windows-commands.test.ts)
@@ -53,10 +53,16 @@ Check these outcomes separately from the installed window and tray tests.
 1. Both `.cmd` entry points use the private interpreter with an empty
    `PATH`. Check paths with spaces, import isolation, missing file repair
    and preservation of custom files.
-2. Opening an existing direct command leaves the Steam field alone. A
-   managed game edit or **Apply** preserves Original and writes the native
-   launcher. A subsequent edit can update settings alone. Verify the
-   copied command, composed preview, **Revert** and **Reset** separately.
+2. With automatic management on, test opening or reloading game details,
+   choosing **Run** from the grid, list and details, and changing a launch
+   option. Start with a verified empty field and no profile, then repeat
+   with a previous direct command. Require the exact native launcher,
+   preserved Original and required backups. Check silent success, failed
+   saves blocking launch and **Inactive** with **Apply DLO command** after
+   a verified failure. Check that opt-outs, managed wrappers and ambiguous
+   fields prevent automatic replacement. Library refresh and preview alone
+   must never change Steam. Verify one-time **Apply**, the copied command,
+   composed preview, **Revert** and **Reset** separately.
 3. Use distinct accounts with the same app ID. Check the [shared catalog
    and separate profiles and history](decky-desktop-parity.md#account-storage).
    Include conflicting legacy catalogs, interrupted saves, stale writes and
@@ -82,24 +88,37 @@ installation, HOME and WebView2 data use the runner temp directory. Windows
 Known Folders and HKCU belong to the VM's disposable user. Changing HOME alone
 does not isolate them. Never bypass these guards on a personal machine.
 
-Check the job log for each failure or warning.
+Check the job log for failures, warnings and which cases ran. A silent
+installation followed by a separate launch checks the installed executable.
+Record a launch by the installer itself separately if exercised.
 
-1. Install silently into a path containing spaces and open the installed app.
-   Require a minimized taskbar window without foreground focus. Check that
-   a login launch leaves it minimized and a normal relaunch restores it.
-   Verify the quoted Run entry with `--autostart` and first-run marker.
-2. Check the native minimum against the display work area, resize, maximize,
-   close and verify saved state. Check that the next normal window restores
-   its previous client size.
-3. With Explorer, check close to tray, second-launch restore, quiet startup,
-   tray activation, both menu labels and Quit from visible and hidden states.
-   This sends simulated notifications to the installed app's own native tray
-   window. It does not test physical pointer targeting. A missing shell emits
-   a warning and leaves the tray and quiet startup checks unverified.
-4. Remove only the test's own verified startup entry. Disable the tray and
-   relaunch with `--autostart`. Require a minimized taskbar window, restoration
-   to the saved maximized state and then the original normal bounds, preserved
-   startup opt-out, clean shutdown on close and successful uninstall.
+1. Install into a path containing spaces. Verify the quoted Run entry with
+   `--autostart` and the first-run marker. With a usable tray and the default
+   **Start minimized** setting, a fresh manual, installer or login launch
+   must leave the window hidden, without a taskbar button or foreground
+   focus. Repeat with old preferences containing `"showTrayIcon": false`
+   and no `startMinimized`. Expect the same behavior and a usable icon.
+2. A repeated `--autostart` must leave the existing window alone. A normal
+   relaunch, tray activation or **Open Launch Options** should reveal the
+   same window and request focus. Check the native minimum against the
+   display work area, resize, maximize and close to tray. Verify that
+   reopening restores maximization and unmaximizing restores normal bounds.
+3. With **Start minimized** off, check that a fresh launch opens the saved
+   window and keeps the tray icon. Changing the switch must leave the
+   running window, **Close to tray** and **Start at login** unchanged.
+   Verify **Quit** from visible and hidden states, and exit on close with
+   **Close to tray** off.
+4. Without a usable tray, **Start minimized** stays editable. When on,
+   require a minimized taskbar window without foreground focus and check
+   taskbar restore. When off, expect a normal window. In either case,
+   **Close to tray** is disabled, closing quits and the saved close choice
+   survives. Remove only the test's own verified startup entry, check that
+   the app respects the login opt-out and verify successful uninstall.
+
+The test simulates notifications to the installed app's native tray window.
+It cannot verify physical pointer targeting. If Explorer is missing, record
+tray activation and hidden startup as unverified. An old `showTrayIcon`
+value cannot simulate a missing tray.
 
 ## Evidence and limits
 
@@ -133,9 +152,9 @@ Original. Embedded text such as `--label=%command%` stays intact. Keep
 
 The [preview, Apply and automatic edits](../apps/desktop/src/app/desktop-core.ts)
 use the same composition. When it is blank, **Pretty** shows only **Default**,
-**Inline** is empty and **Copy to clipboard** is disabled. Viewing a shortcut
-leaves the Steam field alone. Backups and **Revert** retain the exact Original,
-including any placeholders.
+**Inline** is empty and **Copy to clipboard** is disabled. Opening Windows
+shortcut details or choosing **Run** does not install a launcher. Backups
+and **Revert** retain the exact Original, including any placeholders.
 
 After each exit, the saved shortcut showed the expected launch options
 and a recorded play time. Cleanup restored the original absence of

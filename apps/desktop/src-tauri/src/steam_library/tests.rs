@@ -89,6 +89,8 @@ fn linux_helper_edits_live_store_and_never_falls_back_to_writing_vdf() {
     assert_eq!(snapshot.games[0].launch_options, "live");
     assert_eq!(steam.options(7, 42).unwrap(), "live");
     assert!(steam.options(7, 43).is_err());
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap(), 7);
+    assert!(steam.launch_id(7, Some(43), None).is_err());
     assert!(steam.save(7, 43, "new", "live").is_err());
     assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), STALE);
     for next in [
@@ -189,6 +191,29 @@ fn scans_both_library_formats_deduplicates_and_checks_ids() {
         assert_eq!(steam.options(8, 42).unwrap(), "keep");
         assert!(steam.options(9, 42).is_err());
     }
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn managed_game_launch_rechecks_the_account_without_a_read_only_fallback() {
+    let (_dir, mut steam) = fixture();
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap(), 7);
+    assert!(steam.launch_id(99, Some(42), None).is_err());
+    for user in [0, 43] {
+        assert_eq!(steam.launch_id(7, Some(user), None).unwrap_err(), CHANGED);
+    }
+
+    // The disk account still matches, but the client cannot be verified.
+    steam.inspect = || Ok(State::Running);
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap_err(), EXIT_STEAM);
+    steam.inspect = || Err("unknown".into());
+    assert_eq!(steam.launch_id(7, Some(42), None).unwrap_err(), "unknown");
+    assert_eq!(steam.launch_id(7, None, None).unwrap(), 7);
+
+    steam.inspect = || Ok(State::Closed);
+    fs::create_dir(steam.root.join("userdata/43")).unwrap();
+    assert!(steam.launch_id(7, Some(42), None).is_err());
+    assert_eq!(steam.launch_id(7, None, None).unwrap(), 7);
 }
 
 #[test]
@@ -415,6 +440,84 @@ fn refuses_running_unknown_and_starting_steam() {
         },
     };
     assert_eq!(steam.save(7, 42, "new", "old").unwrap_err(), EXIT_STEAM);
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn authoritative_windows_live_read_never_substitutes_saved_options() {
+    let (_dir, mut steam) = fixture();
+    steam.inspect = || Ok(State::Live { pid: 123, user: 42 });
+    let unavailable = |_| Err("Read failed.".into());
+    let error = steam.windows_options(7, 42, true, unavailable).unwrap_err();
+    assert!(error.contains("Read failed.") && error.contains(EXIT_STEAM));
+    assert_eq!(
+        steam.windows_options(7, 42, false, unavailable).unwrap(),
+        "old"
+    );
+    for live in ["", "live"] {
+        assert_eq!(
+            steam
+                .windows_options(7, 42, true, |pid| {
+                    assert_eq!(pid, 123);
+                    Ok(live.into())
+                })
+                .unwrap(),
+            live
+        );
+    }
+    for user in [0, 43] {
+        assert_eq!(
+            steam
+                .windows_options(7, user, true, |_| panic!("unexpected IPC"))
+                .unwrap_err(),
+            CHANGED
+        );
+    }
+    assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn authoritative_windows_disk_read_requires_a_closed_client_and_verified_account() {
+    let (_dir, mut steam) = fixture();
+    assert_eq!(steam.game_options(7, 42, true).unwrap(), "old");
+    for (app, user) in [(7, 0), (7, 43), (99, 42)] {
+        assert!(steam.game_options(app, user, true).is_err());
+    }
+    let path = steam.root.join(CONFIG);
+    let original = path.metadata().unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    assert!(steam.game_options(7, 42, true).is_err());
+    assert_eq!(steam.options(7, 42).unwrap(), "old");
+    fs::set_permissions(path, original).unwrap();
+
+    steam.inspect = || Ok(State::Running);
+    assert_eq!(steam.game_options(7, 42, true).unwrap_err(), EXIT_STEAM);
+    assert_eq!(steam.target_options(7, 42, None).unwrap(), "old");
+    steam.inspect = || Err("unknown".into());
+    assert!(
+        steam
+            .game_options(7, 42, true)
+            .unwrap_err()
+            .contains(EXIT_STEAM)
+    );
+    assert_eq!(steam.target_options(7, 42, None).unwrap(), "old");
+
+    let started = Cell::new(false);
+    let steam = Steam {
+        root: steam.root,
+        inspect: || {
+            Ok(if started.replace(true) {
+                State::Running
+            } else {
+                State::Closed
+            })
+        },
+    };
+    assert_eq!(steam.game_options(7, 42, true).unwrap_err(), EXIT_STEAM);
     assert_eq!(fs::read_to_string(steam.root.join(CONFIG)).unwrap(), SOURCE);
 }
 
@@ -677,6 +780,8 @@ fn shortcuts_roundtrip_preserves_every_other_byte_including_sibling_and_tags() {
         steam.launch_id(ID, Some(42), id).unwrap(),
         0xc000002a02000000
     );
+    assert!(steam.launch_id(ID, None, id).is_err());
+    assert!(steam.launch_id(ID, Some(43), id).is_err());
     assert_eq!(
         steam.target_folder(ID, Some(42), id).unwrap(),
         steam.root.canonicalize().unwrap()

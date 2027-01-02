@@ -29,7 +29,7 @@ import {
   Terminal,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { SiSteam } from "react-icons/si"
 import {
   autoManageLabel,
@@ -53,12 +53,14 @@ import { RecipeStore } from "./store/recipe-store"
 import { Management } from "./management"
 import { Editor } from "./editor"
 import { AppCard } from "./app-card"
+import { PageHeader } from "./page-header"
 import { Backdrop } from "./backdrop"
 import { artworkUrl, steamLabel, type InstalledGame } from "./steam"
 import type { LibraryState, Destination } from "./use-library"
 
 const dots =
   "radial-gradient(circle at .5px .5px, #ffffff29 .55px, transparent .6px) 0 0 / 2px 2px"
+const sidebarWidth = { base: "208px", lg: "248px" }
 const sectionLabel = {
   fontSize: "xs",
   fontWeight: "semibold",
@@ -333,9 +335,14 @@ export function AppsPage({
     const timer = window.setInterval(() => setNow(Date.now()), 60000)
     return () => window.clearInterval(timer)
   }, [game, manager, loading, library])
-  useEffect(() => {
-    if (game || manager || loading) return
-    if (results.current) results.current.scrollTop = scroll.current
+  // Saving replaces the game snapshot without navigating away from the app.
+  const appId = game?.appId
+  useLayoutEffect(() => {
+    if (appId !== undefined || manager || loading) {
+      document.documentElement.scrollTop = 0
+      return
+    }
+    document.documentElement.scrollTop = scroll.current
     if (previous.current && document.activeElement === document.body) {
       const target =
         previous.current === "refresh"
@@ -346,10 +353,10 @@ export function AppsPage({
       target?.focus({ preventScroll: true })
     }
     previous.current = undefined
-  }, [game, manager, loading])
-  useEffect(() => {
+  }, [appId, manager, loading])
+  useLayoutEffect(() => {
     scroll.current = 0
-    if (results.current) results.current.scrollTop = 0
+    if (results.current) document.documentElement.scrollTop = 0
   }, [query, sort, list, showRedists, steamOnly])
 
   // Keep the search, view and scroll position when returning from the editor.
@@ -363,16 +370,19 @@ export function AppsPage({
     state.refresh()
   }
   function manage(collection: Exclude<Destination, number>) {
-    if (results.current) scroll.current = results.current.scrollTop
+    if (results.current) scroll.current = document.documentElement.scrollTop
     state.select(collection)
   }
   function open(app: InstalledGame) {
     previous.current = app.appId
-    scroll.current = results.current?.scrollTop ?? 0
+    scroll.current = document.documentElement.scrollTop
     setError(undefined)
     state.select(app.appId)
   }
   useEffect(() => setError(undefined), [game?.appId])
+  useLayoutEffect(() => {
+    if (error && results.current) document.documentElement.scrollTop = 0
+  }, [error])
   async function run(app: InstalledGame) {
     setRunning(app.appId)
     setError(undefined)
@@ -386,19 +396,28 @@ export function AppsPage({
   }
 
   return (
-    <Flex flex="1" minH="0" fontFamily={desktopFont} color="fg" bg="bg">
+    <Flex
+      h={manager ? "var(--page-height)" : undefined}
+      minH="var(--page-height)"
+      // Neither a reordered card nor a refresh error should move the library.
+      overflowAnchor={!game && !manager ? "none" : undefined}
+      fontFamily={desktopFont}
+      color="fg"
+      bg="bg"
+    >
       <Flex
         as="aside"
-        position="relative"
+        position="sticky"
+        top="var(--page-top)"
+        h="var(--page-height)"
         isolation="isolate"
-        w={{ base: "208px", lg: "248px" }}
+        w={sidebarWidth}
         flexShrink="0"
         direction="column"
         px="3"
         pt="7"
         pb="4"
         gap="6"
-        overflowY="auto"
         background="var(--dlo-sidebar)"
       >
         <Box
@@ -418,87 +437,89 @@ export function AppsPage({
           />
         </Box>
         <Box position="absolute" zIndex="-1" inset="0" background={dots} />
-        <HStack minH="10" ps={{ base: "0", lg: "2" }} gap="2">
-          <Image src="/icon.svg" alt="" boxSize="7" flexShrink="0" />
-          <Text
-            fontSize={{ base: "md", lg: "17px" }}
-            whiteSpace="nowrap"
-            fontWeight="semibold"
-            letterSpacing="-0.45px"
-          >
-            Launch Options
-          </Text>
-        </HStack>
-        <Stack as="nav" aria-label="Library" gap="2">
-          <Text {...sectionLabel}>LIBRARY</Text>
-          <Button
-            {...navButton}
-            aria-current={!manager && !steamOnly ? "page" : undefined}
-            onClick={() => {
-              if (game || manager)
-                return void state.back(() => setSteamOnly(false))
-              setSteamOnly(false)
-              setQuery("")
-              state.refresh()
-            }}
-          >
-            <LayoutGrid /> All apps
-          </Button>
-          <Button
-            {...navButton}
-            aria-current={!manager && steamOnly ? "page" : undefined}
-            onClick={() => {
-              if (game || manager)
-                return void state.back(() => setSteamOnly(true))
-              setSteamOnly(true)
-              state.refresh()
-            }}
-          >
-            <SiSteam /> {steamLabel}{" "}
-            <Badge ms="auto" bg="bg.indicator" color="fg">
-              {steamApps.length}
-            </Badge>
-          </Button>
+        <Stack minH="0" gap="6" overflowY="auto">
+          <HStack minH="10" ps={{ base: "0", lg: "2" }} gap="2">
+            <Image src="/icon.svg" alt="" boxSize="7" flexShrink="0" />
+            <Text
+              fontSize={{ base: "md", lg: "17px" }}
+              whiteSpace="nowrap"
+              fontWeight="semibold"
+              letterSpacing="-0.45px"
+            >
+              Launch Options
+            </Text>
+          </HStack>
+          <Stack as="nav" aria-label="Library" gap="2">
+            <Text {...sectionLabel}>LIBRARY</Text>
+            <Button
+              {...navButton}
+              aria-current={!manager && !steamOnly ? "page" : undefined}
+              onClick={() => {
+                if (game || manager)
+                  return void state.back(() => setSteamOnly(false))
+                setSteamOnly(false)
+                setQuery("")
+                state.refresh()
+              }}
+            >
+              <LayoutGrid /> All apps
+            </Button>
+            <Button
+              {...navButton}
+              aria-current={!manager && steamOnly ? "page" : undefined}
+              onClick={() => {
+                if (game || manager)
+                  return void state.back(() => setSteamOnly(true))
+                setSteamOnly(true)
+                state.refresh()
+              }}
+            >
+              <SiSteam /> {steamLabel}{" "}
+              <Badge ms="auto" bg="bg.indicator" color="fg">
+                {steamApps.length}
+              </Badge>
+            </Button>
+          </Stack>
+          <Stack as="nav" aria-label="Launch options" gap="2">
+            <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
+            <Button
+              {...navButton}
+              disabled={locked}
+              aria-current={
+                manager === "recipeStore" || manager === "recipeStores"
+                  ? "page"
+                  : undefined
+              }
+              onClick={() => manage("recipeStore")}
+            >
+              <Store /> Recipe store
+            </Button>
+            <Button
+              {...navButton}
+              disabled={disabled || !library}
+              aria-current={manager === "launchOptions" ? "page" : undefined}
+              onClick={() => manage("launchOptions")}
+            >
+              <Terminal /> Launch options
+            </Button>
+            <Button
+              {...navButton}
+              disabled={disabled || !library}
+              aria-current={
+                manager === "environmentVariableMerges" ? "page" : undefined
+              }
+              onClick={() => manage("environmentVariableMerges")}
+              whiteSpace="normal"
+              textAlign="start"
+              minH="10"
+              h="auto"
+              py="2"
+            >
+              <GitBranch /> Env. variable merges
+            </Button>
+          </Stack>
         </Stack>
-        <Stack as="nav" aria-label="Launch options" gap="2">
-          <Text {...sectionLabel}>LAUNCH OPTIONS</Text>
-          <Button
-            {...navButton}
-            disabled={locked}
-            aria-current={
-              manager === "recipeStore" || manager === "recipeStores"
-                ? "page"
-                : undefined
-            }
-            onClick={() => manage("recipeStore")}
-          >
-            <Store /> Recipe store
-          </Button>
-          <Button
-            {...navButton}
-            disabled={disabled || !library}
-            aria-current={manager === "launchOptions" ? "page" : undefined}
-            onClick={() => manage("launchOptions")}
-          >
-            <Terminal /> Launch options
-          </Button>
-          <Button
-            {...navButton}
-            disabled={disabled || !library}
-            aria-current={
-              manager === "environmentVariableMerges" ? "page" : undefined
-            }
-            onClick={() => manage("environmentVariableMerges")}
-            whiteSpace="normal"
-            textAlign="start"
-            minH="10"
-            h="auto"
-            py="2"
-          >
-            <GitBranch /> Env. variable merges
-          </Button>
-        </Stack>
-        <Stack mt="auto">
+        <Stack mt="auto" flexShrink="0">
           <LibrarySettings
             account={library?.activeUser}
             desktop={desktop}
@@ -522,30 +543,43 @@ export function AppsPage({
         gap="4"
         position="relative"
         isolation="isolate"
-        overflow="hidden"
+        overflow={manager ? "hidden" : "clip"}
         px={game ? "0" : { base: "4", lg: "8" }}
-        py={game ? "0" : { base: "4", lg: "6" }}
-        background="var(--dlo-backdrop)"
+        css={{
+          "--page-y": { base: "1rem", lg: "1.5rem" },
+          "--dlo-dots": dots,
+        }}
+        py={game ? "0" : "var(--page-y)"}
       >
         <Box
-          position="absolute"
-          insetX="-10%"
-          top="-22%"
-          h="66%"
-          zIndex="-3"
-          filter="blur(40px)"
-          opacity={loading ? 0 : 0.55}
+          aria-hidden
+          position="fixed"
+          insetInlineStart={sidebarWidth}
+          insetInlineEnd="0"
+          top="var(--page-top)"
+          bottom="0"
+          overflow="hidden"
+          background="var(--dlo-backdrop)"
+          zIndex="-1"
           pointerEvents="none"
         >
-          <Backdrop src={artwork} />
+          <Box
+            position="absolute"
+            insetX="-10%"
+            top="-22%"
+            h="66%"
+            filter="blur(40px)"
+            opacity={loading ? 0 : 0.55}
+          >
+            <Backdrop src={artwork} />
+          </Box>
+          <Box
+            position="absolute"
+            inset="0"
+            background="var(--dlo-backdrop-fade)"
+          />
+          <Box position="absolute" inset="0" background="var(--dlo-dots)" />
         </Box>
-        <Box
-          position="absolute"
-          inset="0"
-          zIndex="-2"
-          background="var(--dlo-backdrop-fade)"
-        />
-        <Box position="absolute" inset="0" zIndex="-1" background={dots} />
         {loading ? (
           <Center flex="1">
             <Spinner
@@ -573,89 +607,94 @@ export function AppsPage({
           />
         ) : (
           <>
-            <HStack as="header" minH="10" gap="3">
-              <Heading
-                as="h1"
-                fontFamily="inherit"
-                fontSize="30px"
-                lineHeight="36px"
-                fontWeight="semibold"
-                letterSpacing="-0.75px"
-              >
-                {steamOnly ? steamLabel : "All apps"}
-              </Heading>
-              <Badge bg="bg.indicator" color="fg" size="lg">
-                {visible.length}
-              </Badge>
-              <Button
-                ms="auto"
-                rounded="4px"
-                ref={refreshButton}
-                disabled={locked}
-                onClick={refresh}
-              >
-                <RefreshCw /> Refresh library
-              </Button>
-            </HStack>
-            <HStack gap="3" color="fg">
-              <SearchField
-                shortcut
-                label="Search apps by name or ID"
-                placeholder="Search apps"
-                rounded="4px"
-                spellCheck={false}
-                value={query}
-                update={setQuery}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    visible.length &&
-                    !disabled &&
-                    !e.nativeEvent.isComposing
-                  )
-                    open(visible[0])
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault()
-                    results.current?.querySelector("button")?.focus()
-                  }
-                }}
-              />
-              <DesktopSelect
-                label="Sort apps"
-                icon={<ArrowDownWideNarrow size={16} />}
-                width="153px"
-                value={sort}
-                onChange={setSort}
-                items={[
-                  { value: "recent", label: "Last played" },
-                  { value: "name", label: "Name" },
-                ]}
-              />
-              <Flex role="group" aria-label="View" layerStyle="viewSelector">
-                {(
-                  [
-                    ["Grid", LayoutGrid],
-                    ["List", List],
-                  ] as const
-                ).map(([name, Icon], i) => (
-                  <IconButton
-                    key={name}
-                    aria-label={name + " view"}
-                    aria-pressed={list === (i === 1)}
-                    onClick={() => setList(i === 1)}
-                    boxSize="8"
-                    minW="8"
-                    size="sm"
-                    variant="ghost"
-                    color="fg.muted"
-                    _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
-                    _hover={{ bg: "bg.active" }}
-                  >
-                    <Icon />
-                  </IconButton>
-                ))}
-              </Flex>
-            </HStack>
+            <PageHeader direction="column" align="stretch" gap="4">
+              <HStack minH="10" gap="3">
+                <Heading
+                  as="h1"
+                  fontFamily="inherit"
+                  fontSize="30px"
+                  lineHeight="36px"
+                  fontWeight="semibold"
+                  letterSpacing="-0.75px"
+                >
+                  {steamOnly ? steamLabel : "All apps"}
+                </Heading>
+                <Badge bg="bg.indicator" color="fg" size="lg">
+                  {visible.length}
+                </Badge>
+                <Button
+                  ms="auto"
+                  rounded="4px"
+                  ref={refreshButton}
+                  disabled={locked}
+                  onClick={refresh}
+                >
+                  <RefreshCw /> Refresh library
+                </Button>
+              </HStack>
+              <HStack gap="3" color="fg">
+                <SearchField
+                  shortcut
+                  label="Search apps by name or ID"
+                  placeholder="Search apps"
+                  rounded="4px"
+                  spellCheck={false}
+                  value={query}
+                  update={setQuery}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      visible.length &&
+                      !disabled &&
+                      !e.nativeEvent.isComposing
+                    )
+                      open(visible[0])
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault()
+                      results.current?.querySelector("button")?.focus()
+                    }
+                  }}
+                />
+                <DesktopSelect
+                  label="Sort apps"
+                  icon={<ArrowDownWideNarrow size={16} />}
+                  width="153px"
+                  value={sort}
+                  onChange={setSort}
+                  items={[
+                    { value: "recent", label: "Last played" },
+                    { value: "name", label: "Name" },
+                  ]}
+                />
+                <Flex role="group" aria-label="View" layerStyle="viewSelector">
+                  {(
+                    [
+                      ["Grid", LayoutGrid],
+                      ["List", List],
+                    ] as const
+                  ).map(([name, Icon], i) => (
+                    <IconButton
+                      key={name}
+                      aria-label={name + " view"}
+                      aria-pressed={list === (i === 1)}
+                      onClick={() => setList(i === 1)}
+                      boxSize="8"
+                      minW="8"
+                      size="sm"
+                      variant="ghost"
+                      color="fg.muted"
+                      _pressed={{
+                        bg: "bg.emphasized",
+                        color: "brand.emphasis",
+                      }}
+                      _hover={{ bg: "bg.active" }}
+                    >
+                      <Icon />
+                    </IconButton>
+                  ))}
+                </Flex>
+              </HStack>
+            </PageHeader>
             {library?.runner?.warning && (
               <Alert.Root status="warning" role="alert">
                 <Alert.Description>{library.runner.warning}</Alert.Description>
@@ -681,13 +720,7 @@ export function AppsPage({
             {visible.length ? (
               <Grid
                 ref={results}
-                // Leave room inside the scrollport for the outer card hover ring.
-                p="1px"
-                m="-1px"
-                overflowY="auto"
-                // A newly played app can jump to the top without taking the scrollport with it.
-                overflowAnchor="none"
-                minH="0"
+                data-page-content=""
                 gap={list ? "2" : "4"}
                 alignContent="start"
                 autoRows={list ? "60px" : "max-content"}

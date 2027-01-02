@@ -506,6 +506,12 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
             Ok((u64::from(app) << 32) | 0x02000000)
         } else {
             self.validate_app(app)?;
+            // Managed Run may have waited for Apply. Recheck the account
+            // before handing off to Steam, without a read-only fallback.
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            if let Some(user) = user {
+                self.validate_runner_user(user, true)?;
+            }
             Ok(app.into())
         }
     }
@@ -528,26 +534,74 @@ impl<F: Fn() -> Result<State, String>> Steam<F> {
     }
 
     pub fn options(&self, app: u32, user: u32) -> Result<String, String> {
+        self.game_options(app, user, false)
+    }
+
+    pub fn game_options(
+        &self,
+        app: u32,
+        user: u32,
+        require_authoritative: bool,
+    ) -> Result<String, String> {
         self.validate_app(app)?;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if let Ok(State::Linux(session)) = (self.inspect)() {
-            let (_, mut values) = session.read(&self.root, &[app], Some(user))?;
-            return Ok(values.remove(0));
-        }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Ok(State::Live { pid, user: active }) = (self.inspect)() {
-            if user != active {
-                return Err(CHANGED.into());
-            }
-            if let Ok(value) = with_steam_ipc(pid, user, |client| client.get_launch_options(app)) {
-                return Ok(value);
-            }
-        } else {
-            self.validate_user(user)?;
+        {
+            self.windows_options(app, user, require_authoritative, |pid| {
+                with_steam_ipc(pid, user, |client| client.get_launch_options(app))
+            })
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        self.validate_user(user)?;
-        Ok(LocalConfig::read(&self.root, user)?.options(app)?.into())
+        {
+            let _ = require_authoritative;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Ok(State::Linux(session)) = (self.inspect)() {
+                let (_, mut values) = session.read(&self.root, &[app], Some(user))?;
+                return Ok(values.remove(0));
+            }
+            self.validate_user(user)?;
+            Ok(LocalConfig::read(&self.root, user)?.options(app)?.into())
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn windows_options(
+        &self,
+        app: u32,
+        user: u32,
+        require_authoritative: bool,
+        read_live: impl FnOnce(u32) -> Result<String, String>,
+    ) -> Result<String, String> {
+        // A writable library scan does not guarantee the editor's later
+        // per-game IPC read succeeded. Only browsing may fall back to disk.
+        match (self.inspect)() {
+            Ok(State::Live { pid, user: active }) => {
+                if user == 0 || user != active {
+                    return Err(CHANGED.into());
+                }
+                match read_live(pid) {
+                    Ok(value) => return Ok(value),
+                    Err(e) if require_authoritative => {
+                        return Err(format!("Client IPC unavailable. {e} {EXIT_STEAM}"));
+                    }
+                    Err(_) => {}
+                }
+            }
+            Ok(State::Running) if require_authoritative => return Err(EXIT_STEAM.into()),
+            Err(e) if require_authoritative => return Err(format!("{e} {EXIT_STEAM}")),
+            _ => self.validate_user(user)?,
+        }
+        let config = LocalConfig::read(&self.root, user)?;
+        let value = config.options(app)?;
+        if require_authoritative {
+            config
+                .check_writable()
+                .map_err(|e| format!("{e} Check file permissions and refresh."))?;
+            if !matches!((self.inspect)(), Ok(State::Closed)) {
+                return Err(EXIT_STEAM.into());
+            }
+            self.validate_user(user)?;
+        }
+        Ok(value.into())
     }
 
     #[cfg(target_os = "linux")]

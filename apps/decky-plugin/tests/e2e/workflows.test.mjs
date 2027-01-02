@@ -4,9 +4,65 @@ import {
   connect as mergeEditor,
   envVarMergeEditorMachine,
 } from "launch-options-core/machines/env-var-merge-editor"
-import { startMachine } from "launch-options-core/testing/machine"
+import { settle, startMachine } from "launch-options-core/testing/machine"
+import { appPage, compileView } from "./advanced-page.mjs"
 import { journey, resolveGame } from "./fixture.mjs"
-import { portal, hollow } from "./launches.mjs"
+import { portal, hollow, marker } from "./launches.mjs"
+
+test("Decky visits hide Inactive during automatic Apply and offer retry only on the failed game", async (t) => {
+  const games = await journey(t)
+  const { automate, fields, platform, sync, step } = games
+  const failures = []
+  const modules = {
+    react: { useEffect: (mount) => t.after(mount()) },
+    "@decky/api": { toaster: { toast: (note) => failures.push(note.title) } },
+    "@decky/ui": { useParams: () => ({}) },
+  }
+  const patch = {}
+  compileView("../../components/apply-launch-options.tsx")(
+    patch,
+    (key) => modules[key],
+  )
+  const visit = (appid) =>
+    patch.ApplyLaunchOptions({
+      appid: Number(appid),
+      services: {
+        sync,
+        lifecycle: { active: true },
+        platform: { observeInfo: (notify) => notify({}) },
+      },
+    })
+  const warning = (id) => appPage(id, games)("Local").find((row) => row.message)
+  const gate = Promise.withResolvers()
+  const save = platform.saveBackup
+  platform.saveBackup = () => gate.promise
+  automate(true)
+  visit(portal)
+  visit(hollow)
+  await settle()
+  assert.equal(fields.get(portal), marker)
+  assert.equal(warning(portal), undefined)
+  assert.equal(fields.get(hollow), "launcher")
+  assert.equal(warning(hollow), undefined)
+  gate.reject(new Error("Backup unavailable"))
+  await settle()
+  assert.deepEqual(failures, ["Failed to apply DLO command"])
+  assert.equal(fields.get(portal), marker)
+  const row = warning(portal)
+  const [title, body, controls] = row.type(row).children
+  assert.equal(title.children.children, "Inactive")
+  assert.equal(
+    body.children,
+    "The DLO command is missing from this app's launch options.",
+  )
+  const button = controls.children.children
+  assert.equal(button.children, "Apply DLO command")
+  assert.equal(button.disabled, false)
+  platform.saveBackup = save
+  await step(button.onClick)
+  assert.equal(fields.get(portal), "launcher")
+  assert.equal(warning(portal), undefined)
+})
 
 test("a reviewed global toggle update keeps Portal opted out and Hollow Knight on the global default", async (t) => {
   const { setupGames, reviewRecipe, step, settings, platform, p, h, verify } =

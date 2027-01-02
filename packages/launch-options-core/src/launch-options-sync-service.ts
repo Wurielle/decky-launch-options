@@ -18,6 +18,22 @@ export function createLaunchOptionsSyncService(
   isActive: () => boolean = () => true,
 ) {
   const { capabilities } = store
+  // Automatic requests can overlap while waiting for recovery or the profile
+  // queue. Only the last one settling should reveal a still-missing launcher.
+  const automaticApplies = new Map<string, number>()
+  const automaticListeners = new Set<(key?: string) => void>()
+  function beginAutomaticApply(key: string) {
+    function change(delta: number) {
+      const previous = automaticApplies.get(key) ?? 0
+      const count = previous + delta
+      if (count) automaticApplies.set(key, count)
+      else automaticApplies.delete(key)
+      if (!previous || !count)
+        for (const listener of automaticListeners) listener(key)
+    }
+    change(1)
+    return () => change(-1)
+  }
   const pendingWrite = () => !!settings.isWritePending?.()
   const originalConflict = (key: string) =>
     !!settings.hasOriginalConflict?.(key)
@@ -60,6 +76,11 @@ export function createLaunchOptionsSyncService(
     capabilities.autoManage &&
     scopeEnabled(snapshot) &&
     !optedOut(snapshot.profileKey)
+  // An optimistic opt-in must not authorize a concurrent page visit.
+  const automaticEnabled = (snapshot: StoreAppSnapshot) =>
+    eligible(snapshot) &&
+    !ownValue(settings.persisted()?.profiles, snapshot.profileKey)
+      ?.disableAutoManageLaunchOptions
 
   // A command and its recovery state must have the same owner. Keep the
   // entire read/save/write operation ordered, independently for each app.
@@ -197,6 +218,7 @@ export function createLaunchOptionsSyncService(
     automatic: boolean,
     expectedOriginal: string,
     originalUnchanged?: () => boolean,
+    currentRequest?: () => boolean,
   ) {
     const { profileKey, currentCommand } = snapshot
     const original = snapshot.status === "managed" ? null : currentCommand
@@ -212,7 +234,8 @@ export function createLaunchOptionsSyncService(
     const allowed = () =>
       !pendingWrite() &&
       !originalConflict(profileKey) &&
-      (!automatic || eligible(snapshot))
+      (!automatic || automaticEnabled(snapshot)) &&
+      (!currentRequest || currentRequest())
     if (!isActive()) return
     // An API caller needs a fresh observation if eligibility changed during
     // readiness. Its earlier snapshot may already have been superseded.
@@ -247,6 +270,10 @@ export function createLaunchOptionsSyncService(
     if (resumed === null) return "unconfirmed" as const
 
     let previousOriginal: string | undefined
+    // An empty Steam field means the launcher is absent. Only an explicit
+    // edit or restore should clear an existing Original. Keep the normal
+    // settings preflight, but only back up a non-empty live command.
+    const nextOriginal = currentCommand || expectedOriginal
     const capture =
       capabilities.originalLaunchOptions &&
       !resumed &&
@@ -283,7 +310,8 @@ export function createLaunchOptionsSyncService(
         // A failed predecessor can replay the recipe against another original.
         if ((previousOriginal ?? "") !== expectedOriginal)
           throw new Error("Original launch options changed during Apply")
-        getOrCreateProfile(draft, profileKey).originalLaunchOptions = original
+        getOrCreateProfile(draft, profileKey).originalLaunchOptions =
+          nextOriginal
       })
     }
 
@@ -310,7 +338,8 @@ export function createLaunchOptionsSyncService(
               settings.actions.getAppOriginalLaunchOptions(profileKey))) &&
         (!recovering || savedOriginal(profileKey) === command) &&
         (!capture ||
-          settings.actions.getAppOriginalLaunchOptions(profileKey) === original)
+          settings.actions.getAppOriginalLaunchOptions(profileKey) ===
+            nextOriginal)
       // Dismount can finish waiting for the host setter before this await
       // resumes. Publish the evidence in the setter's own turn when possible.
       const rememberRecovery = () =>
@@ -333,7 +362,7 @@ export function createLaunchOptionsSyncService(
       if (result === false && capture && isActive()) {
         await settings.update((draft) => {
           const profile = ownValue(draft.profiles, profileKey)
-          if (!profile || profile.originalLaunchOptions !== original) return
+          if (!profile || profile.originalLaunchOptions !== nextOriginal) return
           if (
             previousOriginal === undefined &&
             !Object.keys(profile.state ?? {}).length &&
@@ -351,7 +380,7 @@ export function createLaunchOptionsSyncService(
     }
     return {
       currentLaunchOptions: command,
-      originalLaunchOptions: original,
+      originalLaunchOptions: capture ? nextOriginal : original,
       launcherReady,
     }
   }
@@ -390,6 +419,7 @@ export function createLaunchOptionsSyncService(
     original: string | undefined,
     onObserved?: (command: string) => void,
     originalUnchanged?: () => boolean,
+    requested?: { snapshot: StoreAppSnapshot; current: () => boolean },
   ) {
     if (!isActive() || !capabilities.autoManage) return
     await settings.load()
@@ -400,8 +430,52 @@ export function createLaunchOptionsSyncService(
     if (!onObserved && optedOut(profileKey)) return
     const snapshot = await readApp(appId, !onObserved)
     if (snapshot?.isAuthoritative) onObserved?.(snapshot.currentCommand)
-    if (!snapshot || !usable(snapshot) || !eligible(snapshot)) return
-    return apply(snapshot, true, expectedOriginal, originalUnchanged)
+    if (!snapshot || !usable(snapshot) || !automaticEnabled(snapshot)) return
+    if (
+      requested &&
+      (!requested.current() ||
+        snapshot.status !== "unmanaged" ||
+        snapshot.profileKey !== requested.snapshot.profileKey ||
+        snapshot.autoManageScopeId !== requested.snapshot.autoManageScopeId ||
+        snapshot.currentCommand !== requested.snapshot.currentCommand)
+    )
+      return
+    return apply(
+      snapshot,
+      true,
+      expectedOriginal,
+      originalUnchanged,
+      requested?.current,
+    )
+  }
+
+  async function applyAfterEnable(
+    snapshot: StoreAppSnapshot,
+    commit: () => Promise<boolean>,
+  ) {
+    const { appId, profileKey } = snapshot
+    // Cover the optimistic update too. A later opt-out cancels this request
+    // even if the user opts in again while the first save is outstanding.
+    const finish = beginAutomaticApply(profileKey)
+    const watch = watchOriginal(appId)
+    let cancelled = false
+    const stop = settings.store.subscribe(() => {
+      if (optedOut(profileKey)) cancelled = true
+    })
+    const current = () => !cancelled && isActive() && settings.isActive()
+    try {
+      if (!(await commit()) || !current() || !automaticEnabled(snapshot)) return
+      await afterRecovery(profileKey, (original) =>
+        autoApplyIfEligible(appId, original, undefined, watch.unchanged, {
+          snapshot,
+          current,
+        }),
+      )
+    } finally {
+      stop()
+      watch.stop()
+      finish()
+    }
   }
 
   async function restore(
@@ -456,13 +530,27 @@ export function createLaunchOptionsSyncService(
 
   return {
     isLauncherReady,
+    applyAfterEnable,
+    // Decky schedules startup recovery only for saved profiles. Stop waiting
+    // for other games as soon as each profile has its own queue entry.
+    isAutomaticApplyPending: (key: string) =>
+      automaticApplies.has(key) ||
+      (!!scheduled && !!ownValue(settings.persisted()?.profiles, key)),
+    subscribeAutomaticApply(listener: (key?: string) => void) {
+      automaticListeners.add(listener)
+      return () => automaticListeners.delete(listener)
+    },
+    beginAutomaticApply,
     recoveries,
     watchOriginal,
     deferApplyUntil(ready: Promise<void>, resume?: typeof resumeCommand) {
       scheduled = ready
       resumeCommand = resume
+      for (const listener of automaticListeners) listener()
       const release = () => {
-        if (scheduled === ready) scheduled = undefined
+        if (scheduled !== ready) return
+        scheduled = undefined
+        for (const listener of automaticListeners) listener()
       }
       void ready.then(release, release)
     },
@@ -477,14 +565,19 @@ export function createLaunchOptionsSyncService(
       originalUnchanged?: () => boolean,
     ) => {
       const watch = originalUnchanged ? undefined : watchOriginal(appId)
-      return afterRecovery(store.toProfileKey(appId), (original) =>
+      const key = store.toProfileKey(appId)
+      const finish = beginAutomaticApply(key)
+      return afterRecovery(key, (original) =>
         autoApplyIfEligible(
           appId,
           original,
           onObserved,
           originalUnchanged ?? watch?.unchanged,
         ),
-      ).finally(watch?.stop)
+      ).finally(() => {
+        finish()
+        watch?.stop()
+      })
     },
     revertToOriginal: (
       snapshot: StoreAppSnapshot,

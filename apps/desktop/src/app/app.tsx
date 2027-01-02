@@ -1,16 +1,18 @@
-import { Alert, Flex } from "@chakra-ui/react"
+import { Alert, Box, Flex } from "@chakra-ui/react"
 import { useEffect } from "react"
 import { StoreProvider } from "./store/provider"
 import { AppsPage } from "./apps-page"
 import { useLibrary } from "./use-library"
 import { useDesktopPreferences } from "./desktop-preferences"
 import { useWindowClose } from "./use-window-close"
+import { usePageInset } from "./page-header"
 
 export default function App() {
   const state = useLibrary()
   const desktop = useDesktopPreferences(state.flush)
   const closeError = useWindowClose(state, desktop)
   const { libraryError } = state
+  const alerts = usePageInset("--alerts-height")
 
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
@@ -24,10 +26,7 @@ export default function App() {
       const key = event.key.toLowerCase()
       if (key === "f") {
         event.preventDefault()
-        const search = document.getElementById("game-search")
-        search?.focus()
-        // The toolbar may have scrolled away while the input kept focus.
-        search?.scrollIntoView?.({ block: "start" })
+        document.getElementById("game-search")?.focus({ preventScroll: true })
       }
     }
     window.addEventListener("keydown", shortcuts)
@@ -35,28 +34,41 @@ export default function App() {
   }, [])
 
   return (
-    <Flex direction="column" h="100vh" bg="bg" color="fg">
-      {closeError && (
-        <Alert.Root status="error" role="alert" rounded="none">
-          <Alert.Indicator />
-          <Alert.Description>{closeError}</Alert.Description>
-        </Alert.Root>
-      )}
-      {libraryError && (
-        <Alert.Root
-          status="error"
-          role="alert"
-          rounded="none"
-          px="5"
-          overflowWrap="anywhere"
-        >
-          <Alert.Indicator />
-          <Alert.Description>
-            Could not refresh the library. {libraryError}
-          </Alert.Description>
-        </Alert.Root>
-      )}
-
+    <Flex
+      direction="column"
+      minH="calc(100vh - var(--preview-height, 0px))"
+      bg="bg"
+      color="fg"
+    >
+      <Box
+        ref={alerts}
+        position="sticky"
+        top="var(--preview-height, 0px)"
+        zIndex="3"
+        maxH="30vh"
+        overflowY="auto"
+      >
+        {closeError && (
+          <Alert.Root status="error" role="alert" rounded="none">
+            <Alert.Indicator />
+            <Alert.Description>{closeError}</Alert.Description>
+          </Alert.Root>
+        )}
+        {libraryError && (
+          <Alert.Root
+            status="error"
+            role="alert"
+            rounded="none"
+            px="5"
+            overflowWrap="anywhere"
+          >
+            <Alert.Indicator />
+            <Alert.Description>
+              Could not refresh the library. {libraryError}
+            </Alert.Description>
+          </Alert.Root>
+        )}
+      </Box>
       <StoreProvider>
         <AppsPage state={state} desktop={desktop} />
       </StoreProvider>

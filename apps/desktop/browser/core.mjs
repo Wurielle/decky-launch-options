@@ -34,7 +34,7 @@ function pick(accept = "") {
 
 // These switches model an installed desktop in this tab only. Never forward
 // host settings to the preview server, including when using the live library.
-const desktopKeys = ["showTrayIcon", "closeToTray", "startAtLogin"]
+const desktopKeys = ["startMinimized", "closeToTray", "startAtLogin"]
 function desktopPreferences() {
   const values = Object.fromEntries(
     desktopKeys.map((name) => [
@@ -44,7 +44,7 @@ function desktopPreferences() {
   )
   return {
     ...values,
-    trayAvailable: values.showTrayIcon,
+    trayAvailable: true,
     loginAvailable: true,
     trayError: null,
     loginError: null,
