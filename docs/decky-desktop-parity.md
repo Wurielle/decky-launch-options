@@ -235,6 +235,27 @@ Desktop browser previews keep store data in the current tab across reloads.
   Keep the platform tab orders. The
   audited plugin puts Advanced and Presets before Local, Global and groups.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
+- **Desktop scrolling.** Scroll the document in both library views and on
+  every app details tab. Keep the sidebar visible and **Settings** pinned.
+  Keep **All apps** or the current store heading, count, **Refresh library**,
+  search, sort and view controls together at the top. Opening an app starts
+  at the top. **Back to apps** restores the library position and focus.
+  Refreshing a loaded library preserves both.
+
+  Keep the artwork and dot pattern fixed to the viewport. Give the sticky
+  header 8px of padding on all sides and a transparent background at the
+  top of the page. Fade the 24px backdrop blur, theme tint and dots in
+  together over 300ms when scrolling down and out when returning to the
+  top. Skip the transition when reduced motion is enabled.
+
+  Keep the app name and **Back to apps** visible while scrolling details.
+  Pin **Search launch options and presets** with **Add launch option**, or
+  **Search presets** with **Refresh presets** and **Preset actions**.
+  Switching tabs or editing a search shows the first result. Keep the last
+  result and keyboard focus clear of **Current launch command**. Anchor it
+  below the options or beside them in wide windows. Long command output,
+  dialogs and navigation that exceeds the window height scroll independently.
+  Reveal the existing error banner when a launch or details action fails.
 - **Desktop search.** Keep group search separate. On Active, Local, Global
   and named groups, **Search launch options and presets** matches option
   names and display names across groups, the **Original launch options**

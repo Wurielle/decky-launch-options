@@ -39,7 +39,8 @@ export function useLibrary() {
   const [operation, setOperation] = useState<"refresh" | "read" | "idle">(
     "refresh",
   )
-  const [notice, setNotice] = useState<string>()
+  // Repeated failures need distinct notices even when the text is identical.
+  const [notice, setNotice] = useState<{ message: string }>()
   const [libraryError, setLibraryError] = useState<string>()
   const [opened, setSession] = useState<{
     id: number
@@ -94,11 +95,12 @@ export function useLibrary() {
       await previous?.flush()
     } catch (error) {
       if (!reload) {
-        setNotice(
-          (manager
-            ? "Could not save changes. "
-            : "Could not update launch options. ") + String(error),
-        )
+        setNotice({
+          message:
+            (manager
+              ? "Could not save changes. "
+              : "Could not update launch options. ") + String(error),
+        })
         return false
       }
     }
@@ -152,7 +154,9 @@ export function useLibrary() {
       synced: () => setNotice(undefined),
       notify: (message: Notification) => {
         if (message.tone === "error" && message.title !== "Copy failed")
-          setNotice([message.title, message.body].filter(Boolean).join(". "))
+          setNotice({
+            message: [message.title, message.body].filter(Boolean).join(". "),
+          })
         else notify(message)
       },
     }
@@ -192,13 +196,16 @@ export function useLibrary() {
       if ("ensureLauncher" in core) {
         const valid = () => id === request.current && active.current === core
         void core.ensureLauncher(valid).catch((error) => {
-          if (valid() && core.automaticEnabled()) setNotice(applyError(error))
+          if (valid() && core.automaticEnabled())
+            setNotice({ message: applyError(error) })
         })
       }
       setSession({ id, core })
     } catch (error) {
       if (id === request.current)
-        setNotice("Could not reload launch options. " + String(error))
+        setNotice({
+          message: "Could not reload launch options. " + String(error),
+        })
     } finally {
       if (id === request.current) setOperation("idle")
     }
@@ -417,7 +424,7 @@ export function useLibrary() {
         if (!current()) return
         if (!game) throw applyError(error)
         // A failed edit already reports the save error and keeps its draft.
-        if (!drainingEdits) setNotice(applyError(error))
+        if (!drainingEdits) setNotice({ message: applyError(error) })
         return
       }
       try {
