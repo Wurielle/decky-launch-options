@@ -7,6 +7,7 @@ import type { Notification } from "launch-options-core/adapters"
 import { CircleCheck, RefreshCw } from "lucide-react"
 import { useContext, useEffect, useState } from "react"
 import { Actions } from "../actions"
+import { SearchField } from "../search-field"
 import { StateMessage } from "../state-message"
 import type { DesktopCore } from "../desktop-core"
 import { Modal } from "../option-dialog"
@@ -190,12 +191,15 @@ function PresetDialog({
   )
 }
 
-export function AppPresets({
-  session,
-  disabled,
-  openStores,
-  reset,
-}: Inputs & { openStores: () => void; reset: () => void }) {
+type PresetView =
+  | { openStores: () => void; reset: () => void }
+  | { term: string; hasOptions: boolean }
+
+export function AppPresets(props: Inputs & PresetView) {
+  const { session, disabled } = props
+  const [query, setQuery] = useState("")
+  const combined = "term" in props
+  const term = combined ? props.term : query.trim().toLowerCase()
   const settings = useStore(session.settings.store)
   const cache = useContext(Persistence)!
   const restoring = useQuery(
@@ -212,39 +216,47 @@ export function AppPresets({
       restoring,
     ),
   })
-  const { stores, pending, fetching } = presetList(
+  const { stores, pending, fetching, hasMatches, hasPresets } = presetList(
     configuration.stores,
     session.appId,
     queries,
     restoring,
     settings,
     session.store.toProfileKey(session.appId),
+    term,
   )
   return (
     <>
-      <HStack>
-        <Button
-          flex="1"
-          variant="outline"
-          disabled={restoring || fetching}
-          onClick={() => {
-            setConfiguration(recipeStores.read())
-            for (const query of queries) void query.refetch()
-          }}
-        >
-          <RefreshCw />
-          Refresh presets
-        </Button>
-        <Actions
-          label="Preset actions"
-          size="md"
-          disabled={disabled}
-          items={{
-            "Open recipe store": openStores,
-            "Reset launch options selection": reset,
-          }}
-        />
-      </HStack>
+      {!combined && (
+        <HStack>
+          <SearchField
+            shortcut
+            label="Search presets"
+            value={query}
+            update={setQuery}
+          />
+          <Button
+            variant="outline"
+            disabled={restoring || fetching}
+            onClick={() => {
+              setConfiguration(recipeStores.read())
+              for (const query of queries) void query.refetch()
+            }}
+          >
+            <RefreshCw />
+            Refresh presets
+          </Button>
+          <Actions
+            label="Preset actions"
+            size="md"
+            disabled={disabled}
+            items={{
+              "Open recipe store": props.openStores,
+              "Reset launch options selection": props.reset,
+            }}
+          />
+        </HStack>
+      )}
       <Feedback notice={notice} />
       {pending ? (
         <Spinner
@@ -259,11 +271,17 @@ export function AppPresets({
               {configuration.error}
             </StateMessage>
           )}
-          {!configuration.error && !stores.length && (
-            <StateMessage color="fg.muted">
-              No presets found for this app.
-            </StateMessage>
-          )}
+          {!configuration.error &&
+            !hasMatches &&
+            !(combined && props.hasOptions) && (
+              <StateMessage color="fg.muted">
+                {combined
+                  ? "No matching launch options or presets."
+                  : hasPresets
+                    ? "No matching presets."
+                    : "No presets found for this app."}
+              </StateMessage>
+            )}
           {stores.map(({ url, store, game, global, errors }) => (
             <Stack key={url} gap="2" overflowWrap="anywhere">
               <Text fontWeight="semibold">

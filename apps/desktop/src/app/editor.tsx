@@ -300,6 +300,31 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       </ul>
     )
   }
+  const sections =
+    sectionGroups &&
+    api.groupSectionOrder
+      .map((scope) => {
+        // Each group owns its hierarchy, sort order and dropdown IDs.
+        const trees = sectionGroups.flatMap((name) => {
+          const items = activeOnly
+            ? api.activeItems(scope)
+            : (name ? api.groupedItems[name] : ungrouped)[scope]
+          const nodes = optionTree(items, includeRow)
+          return nodes.length ? [renderTree(nodes, name)] : []
+        })
+        const original = scope === "local" && originalField
+        if (!trees.length && !original) return null
+        return (
+          <Stack as="section" gap={optionGap} key={scope}>
+            <Heading size="sm">
+              {scope === "local" ? "Local" : "Global"}
+            </Heading>
+            {original}
+            {trees}
+          </Stack>
+        )
+      })
+      .filter(Boolean)
   const error = state.notice || runError
   // Advanced actions such as selection reset can sit well below the banner.
   useEffect(() => {
@@ -395,7 +420,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 <HStack gap="3">
                   <SearchField
                     shortcut
-                    label="Search launch options"
+                    label="Search launch options and presets"
                     value={query}
                     update={setQuery}
                   />
@@ -442,45 +467,33 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     )}
                   </Alert.Root>
                 )}
-                <Stack gap={optionGap}>
-                  {sectionGroups ? (
+                {sections ? (
+                  !!sections.length && (
                     <Stack gap="6" flexShrink="0">
-                      {api.groupSectionOrder.map((scope) => {
-                        // Each group owns its hierarchy, sort order and dropdown IDs.
-                        const trees = sectionGroups.flatMap((name) => {
-                          const items = activeOnly
-                            ? api.activeItems(scope)
-                            : (name ? api.groupedItems[name] : ungrouped)[scope]
-                          const nodes = optionTree(items, includeRow)
-                          return nodes.length ? [renderTree(nodes, name)] : []
-                        })
-                        const original = scope === "local" && originalField
-                        if (!trees.length && !original) return null
-                        return (
-                          <Stack as="section" gap={optionGap} key={scope}>
-                            <Heading size="sm">
-                              {scope === "local" ? "Local" : "Global"}
-                            </Heading>
-                            {original}
-                            {trees}
-                          </Stack>
-                        )
-                      })}
+                      {sections}
                     </Stack>
-                  ) : (
-                    <>
-                      {originalField}
-                      {renderTree(
-                        optionTree(
-                          activeTab === "local"
-                            ? api.localItems
-                            : api.globalItems,
-                          includeRow,
-                        ),
-                      )}
-                    </>
-                  )}
-                </Stack>
+                  )
+                ) : (
+                  <Stack gap={optionGap}>
+                    {originalField}
+                    {renderTree(
+                      optionTree(
+                        activeTab === "local"
+                          ? api.localItems
+                          : api.globalItems,
+                        includeRow,
+                      ),
+                    )}
+                  </Stack>
+                )}
+                {term && (
+                  <AppPresets
+                    session={session}
+                    disabled={disabled}
+                    term={term}
+                    hasOptions={!!sections?.length}
+                  />
+                )}
               </>
             )}
           </Stack>

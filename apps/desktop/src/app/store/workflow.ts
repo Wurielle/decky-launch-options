@@ -64,8 +64,9 @@ export function presetList(
   restoring: boolean,
   settings: Settings,
   profileKey: string,
+  term = "",
 ) {
-  const stores = sources
+  const populated = sources
     .map((source, index) => {
       const game = queries[index * 2]
       const global = queries[index * 2 + 1]
@@ -76,19 +77,23 @@ export function presetList(
         ...(global.data?.presets ?? []).map((item) =>
           bindPresetToApp(item, source, appid, "*"),
         ),
-      ].map((preset) => {
-        let selected = false
-        try {
-          selected = isPresetSelected(preset, settings, profileKey)
-        } catch {
-          // A conflicting definition may still be inspected but never checked.
-        }
-        return { preset, selected }
-      })
+      ]
+      const matches = presets
+        .filter((preset) => preset.name.toLowerCase().includes(term))
+        .map((preset) => {
+          let selected = false
+          try {
+            selected = isPresetSelected(preset, settings, profileKey)
+          } catch {
+            // A conflicting definition may still be inspected but never checked.
+          }
+          return { preset, selected }
+        })
       return {
         ...source,
-        game: presets.filter(({ preset }) => preset.sourceAppid !== "*"),
-        global: presets.filter(({ preset }) => preset.sourceAppid === "*"),
+        hasPresets: presets.length > 0,
+        game: matches.filter(({ preset }) => preset.sourceAppid !== "*"),
+        global: matches.filter(({ preset }) => preset.sourceAppid === "*"),
         errors: [
           ...new Set(
             [game, global].flatMap((query) => [
@@ -99,13 +104,21 @@ export function presetList(
         ],
       }
     })
-    .filter((store) => store.game.length || store.global.length)
+    .filter((store) => store.hasPresets)
+  const hasMatches = populated.some(
+    (store) => store.game.length || store.global.length,
+  )
   return {
-    stores,
+    stores: populated.filter(
+      (store) =>
+        store.game.length || store.global.length || store.errors.length,
+    ),
+    hasMatches,
+    hasPresets: populated.length > 0,
     fetching: queries.some((query) => query.isFetching),
     pending:
       restoring ||
-      (!stores.length &&
+      (!hasMatches &&
         queries.some(
           (query) => !query.data && (query.isFetching || query.isPending),
         )),
