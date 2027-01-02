@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 inheritance: true
 reviews:
+  profile: quiet
   auto_review:
     enabled: true
     base_branches:
