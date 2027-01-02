@@ -80,7 +80,10 @@ async function openPage(t, fixture, id = appId) {
       "../../components/inactive-auto-manage-warning": {
         InactiveAutoManageWarning: "inactive",
       },
-      "../../components/launch-option-list": { LaunchOptionList: "list" },
+      "../../components/launch-option-list": component(
+        "teams/launch-options/components/launch-option-list",
+        { "react/jsx-runtime": { jsx, jsxs: jsx } },
+      ),
     },
   )
   function render() {
@@ -138,8 +141,13 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   assert.equal(local[0].props.children.props.children, "Local")
   const { field } = renderList(api(), undefined, local[2].props)
   assert.equal(field.indentLevel, 0)
-  assert.equal(field.label.children[0], "Video FPS")
-  assert.equal(field.label.children[1].children, "Graphics")
+  assert.equal(field.label.style.flexDirection, "column")
+  assert.equal(field.label.children[0].children, "Graphics")
+  assert.equal(field.label.children[1], "Video FPS")
+  assert.equal(
+    renderList(api(), undefined, global[2].props).field.label,
+    "Debug",
+  )
   api().toggleOption("debug", false)
   api().toggleOption("fps", true)
   api().setOriginalLaunchOptions("--old")
@@ -155,6 +163,14 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   onShowTab("local")
   await settle()
   assert.equal(page().activeTab, "local")
+  api().hideOption(local[2].props.items[0].launchOption)
+  await settle()
+  const { content } = page().tabs.at(-1)
+  const [hidden] = content.type(content.props).props.children
+  assert.equal(hidden.props.label.props.style.flexDirection, "column")
+  assert.equal(hidden.props.label.props.children[0].props.children, "Graphics")
+  assert.equal(hidden.props.label.props.children[1], "Video FPS")
+  assert.equal(hidden.props.description, undefined)
 })
 
 test("Decky hides a tree and the last tab restores one row or the whole tree", async (t) => {
@@ -178,6 +194,7 @@ test("Decky hides a tree and the last tab restores one row or the whole tree", a
   const buttons = (index) => {
     const { content } = hidden()
     const rows = content.type(content.props).props.children
+    assert.equal(rows[0].props.label, "Video")
     const controls = rows[index].props.children.props
     assert.equal(controls.style.justifyContent, "flex-end")
     return controls.children.filter(Boolean).map((button) => button.props)

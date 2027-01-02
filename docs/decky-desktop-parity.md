@@ -42,6 +42,9 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   `Do you want to remove 2 launch options?` with the actual name or count
   and correct singular or plural.
 
+On **Active** and **Hidden**, show the group in smaller, muted text above
+the option name. Ungrouped options have no extra line.
+
 #### Hidden launch options
 
 - **Hide** in a row's action menu hides the whole control. Show **Hide with children**

@@ -2041,14 +2041,14 @@ test("keeps Active live across sources, dropdown changes, search and clearing Or
   expect(screen.getAllByLabelText("Original launch options")).toHaveLength(1)
   const picker = screen.getByRole<HTMLButtonElement>("combobox")
   expect(picker.textContent).toBe("Fast")
-  expect(picker.closest("li")?.textContent).toContain("Graphics")
+  expect(picker.closest("li")?.textContent).toMatch(/^GraphicsVideo mode/)
   expect(screen.queryByLabelText("Video")).toBeNull()
   expect(screen.getByLabelText<HTMLInputElement>("Windowed").checked).toBe(
     false,
   )
   const logs = section("Global").getAllByLabelText("Log")
   expect(logs).toHaveLength(2)
-  expect(logs[1].closest("li")?.textContent).toContain("Tools")
+  expect(logs[1].closest("li")?.textContent).toMatch(/^ToolsLog/)
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(section("Global").getByText("Tools"))
   await waitFor(() => expect(groupCount("Active")).toBe("4"))
@@ -3382,6 +3382,26 @@ test("keeps nested siblings together and removes disconnected branches when filt
   })
   expect(row("Temperature").parentElement?.closest("li")).toBeNull()
   expect(screen.getAllByRole("listitem")).toHaveLength(1)
+})
+
+test("Hidden shows the group above the option name only for grouped rows", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ id: "fps", name: "FPS", group: "Graphics" }),
+        launchOptionFactory({ id: "log", name: "Log" }),
+      ],
+      hiddenLaunchOptions: ["option:fps", "option:log"],
+    }),
+  )
+  start()
+  await openEditor()
+  await selectGroup("Hidden")
+  expect(screen.getByText("FPS").previousElementSibling?.textContent).toBe(
+    "Graphics",
+  )
+  expect(screen.getByText("Log").previousElementSibling).toBeNull()
 })
 
 test("Hidden is last and restores one option without exposing its children in search", async () => {

@@ -31,7 +31,10 @@ import {
 } from "launch-options-core/machines"
 import { AddLaunchOptionRow } from "../../components/add-launch-option-row"
 import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
-import { LaunchOptionList } from "../../components/launch-option-list"
+import {
+  LaunchOptionList,
+  optionLabel,
+} from "../../components/launch-option-list"
 import { LaunchOptionsBackupsModal } from "../../components/launch-options-backups-modal"
 import { ModalWrapper } from "../../components/modal-wrapper"
 
@@ -245,8 +248,7 @@ function HiddenTab({ api }: { api: AppApi }) {
       {api.hiddenItems.map(({ launchOption: item, hasHiddenChildren }) => (
         <Field
           key={item.id}
-          label={item.name || "Unnamed"}
-          description={item.group || undefined}
+          label={optionLabel(item.name || "Unnamed", item.group)}
           childrenLayout="inline"
           childrenContainerWidth="max"
         >

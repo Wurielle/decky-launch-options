@@ -289,7 +289,13 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 row={row}
                 catalog={settings.store.state.launchOptions}
                 hidden={settings.store.state.hiddenLaunchOptions}
-                showGroup={acrossGroups}
+                groupPosition={
+                  activeTab === activeViewId
+                    ? "above"
+                    : term
+                      ? "inline"
+                      : undefined
+                }
                 showFullName={acrossGroups && groupName !== undefined}
                 api={api}
                 disabled={disabled}
@@ -426,19 +432,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 {api.hiddenItems.map(
                   ({ launchOption: item, hasHiddenChildren }) => (
                     <HStack {...card} key={item.id} wrap="wrap">
-                      <Text
-                        flex="1 1 9rem"
-                        fontWeight="semibold"
-                        fontSize="sm"
-                        overflowWrap="anywhere"
-                      >
-                        {item.name || "Unnamed"}
-                        {item.group && (
-                          <Box as="span" ms="2" fontSize="xs" color={muted}>
-                            {item.group}
-                          </Box>
-                        )}
-                      </Text>
+                      <Box flex="1 1 9rem" minW="0" overflowWrap="anywhere">
+                        <OptionGroup group={item.group} />
+                        <Text fontWeight="semibold" fontSize="sm">
+                          {item.name || "Unnamed"}
+                        </Text>
+                      </Box>
                       {hasHiddenChildren && (
                         <Button
                           size="sm"
@@ -1106,6 +1105,14 @@ function activateOption(event: MouseEvent<HTMLDivElement>) {
 
 const optionControlSize = "sm"
 
+function OptionGroup({ group }: { group?: string }) {
+  return group ? (
+    <Text fontSize="xs" color={muted}>
+      {group}
+    </Text>
+  ) : null
+}
+
 // The core rebuilds row objects and actions on each snapshot. Its actions
 // capture the immutable catalog, including choices outside the visible group.
 // Refresh every row when that catalog changes, otherwise only affected rows.
@@ -1115,7 +1122,7 @@ const OptionRow = memo(
     a.catalog === b.catalog &&
     a.hidden === b.hidden &&
     a.api.showCommands === b.api.showCommands &&
-    a.showGroup === b.showGroup &&
+    a.groupPosition === b.groupPosition &&
     a.showFullName === b.showFullName &&
     a.disabled === b.disabled &&
     a.onEdit === b.onEdit &&
@@ -1129,7 +1136,7 @@ const OptionRow = memo(
 )
 function OptionRowView({
   row,
-  showGroup,
+  groupPosition,
   showFullName,
   api,
   disabled,
@@ -1138,7 +1145,7 @@ function OptionRowView({
   row: Row
   catalog: Row["launchOption"][]
   hidden?: string[]
-  showGroup: boolean
+  groupPosition?: "above" | "inline"
   showFullName: boolean
   api: Api
   disabled: boolean
@@ -1169,6 +1176,7 @@ function OptionRowView({
       _checked={{ bg: "bg.active" }}
     >
       <Box flex="1" minW="0" overflowWrap="anywhere">
+        {groupPosition === "above" && <OptionGroup group={item.group} />}
         <Text fontWeight="semibold" fontSize="sm">
           {label !== displayName && (
             <Box as="span" color={muted}>
@@ -1176,7 +1184,7 @@ function OptionRowView({
             </Box>
           )}
           {displayName}
-          {showGroup && item.group && (
+          {groupPosition === "inline" && item.group && (
             <Box
               as="span"
               ms="2"
