@@ -13,8 +13,9 @@ import { createLaunchOptionActions } from "../settings/launch-option-actions.ts"
 import { createProfileActions } from "../settings/profile-actions.ts"
 import type { SetSettings } from "../settings/types.ts"
 import {
-  getEnabledLaunchOptionIds,
   launchOptionTargets,
+  launchOptionKey,
+  visibleLaunchOptions,
   ownValue,
 } from "../utils/settings.ts"
 import {
@@ -22,13 +23,15 @@ import {
   connectConfirmation,
   matchesConfirmation,
 } from "./confirmation.ts"
-import type { LaunchOption } from "../shared.ts"
+import type { LaunchOption, Settings } from "../shared.ts"
 import { notificationName } from "./notification.ts"
 import {
   effectiveLaunchOptionCommand,
   globalValueIds,
   isGlobalLaunchOption,
+  resolveLaunchOptions,
   toHierarchicalLaunchOptions,
+  launchOptionChildren,
   type LaunchOptionScope,
 } from "../utils/launch-options.ts"
 
@@ -90,6 +93,13 @@ type Schema = {
     | { type: "SETTINGS_READY" }
     | { type: "SNAPSHOT"; snapshot: StoreAppSnapshot }
     | { type: "RESET_SELECTION" }
+    | {
+        type: "VISIBILITY"
+        keys: Set<string>
+        hide: boolean
+        catalog: LaunchOption[]
+        hidden: Settings["hiddenLaunchOptions"]
+      }
     | { type: "SELECT_TAB"; tab: string }
     | {
         type: "TOGGLE_OPTION"
@@ -216,7 +226,9 @@ function controls(inputs: Inputs) {
 }
 
 export const activeViewId = "__active"
+export const hiddenViewId = "__hidden"
 const builtInTabs = new Set([
+  hiddenViewId,
   activeViewId,
   "local",
   "global",
@@ -245,17 +257,19 @@ function optionLists(inputs: Service<Schema>) {
   const { prop, send } = inputs
   const key = profileKey(inputs)
   const { store, actions } = prop("settings")
-  const options = store.state.launchOptions
+  const catalog = store.state.launchOptions
+  const hidden = store.state.hiddenLaunchOptions
+  const options = visibleLaunchOptions(store.state)
+  const hiddenKeys = new Set(hidden)
+  const children = launchOptionChildren(catalog)
   const { launchOptionSort, useHierarchy, showCommands } =
     prop("preferences").state
   const globalIds = globalValueIds(options)
-  const checkedIds = getEnabledLaunchOptionIds(
+  const { checkedIds, activeOptions } = resolveLaunchOptions(
     options,
     ownValue(store.state.profiles, key),
   )
-  const activeIds = new Set(
-    actions.getAppActiveLaunchOptions(key).map((item) => item.id),
-  )
+  const activeIds = new Set(activeOptions.map((item) => item.id))
   const groups = [
     ...new Set(options.map((item) => item.group).filter(Boolean)),
   ].sort((a, b) => a.localeCompare(b))
@@ -263,10 +277,10 @@ function optionLists(inputs: Service<Schema>) {
   const active = (item: LaunchOption) => activeIds.has(item.id)
   const count = (items: LaunchOption[]) => items.filter(active).length
 
-  function rows(items: LaunchOption[]) {
+  function rows(items: LaunchOption[], hierarchyEnabled = useHierarchy) {
     const hierarchy = toHierarchicalLaunchOptions(
       items,
-      useHierarchy,
+      hierarchyEnabled,
       launchOptionSort,
       active,
     )
@@ -291,6 +305,7 @@ function optionLists(inputs: Service<Schema>) {
       return [
         {
           ...row,
+          hasChildren: children.has(launchOptionKey(launchOption)),
           isChecked: checked(launchOption),
           isActive: active(option),
           command: active(option)
@@ -358,9 +373,40 @@ function optionLists(inputs: Service<Schema>) {
   )
     ? ["global", "local"]
     : ["local", "global"]
+  function* descendants(root: string) {
+    // Dropdowns can connect multiple branches. Visit each control once,
+    // including visible intermediates on the way to hidden descendants.
+    const keys = new Set([root])
+    for (const key of keys) {
+      if (key !== root) yield key
+      children.get(key)?.forEach((child) => keys.add(child))
+    }
+  }
+  function hasHiddenChildren(item: LaunchOption) {
+    for (const child of descendants(launchOptionKey(item)))
+      if (hiddenKeys.has(child)) return true
+    return false
+  }
+  function setHidden(item: LaunchOption, hide: boolean, withChildren: boolean) {
+    const root = launchOptionKey(item)
+    const keys = new Set([root])
+    if (withChildren) for (const child of descendants(root)) keys.add(child)
+    send({ type: "VISIBILITY", keys, hide, catalog, hidden })
+  }
   return {
     groups,
     groupTabId,
+    hiddenItems: rows(
+      catalog.filter((item) => hiddenKeys.has(launchOptionKey(item))),
+      false,
+    ).map((row) => ({
+      ...row,
+      hasHiddenChildren: hasHiddenChildren(row.launchOption),
+    })),
+    hideOption: (item: LaunchOption, withChildren = false) =>
+      setHidden(item, true, withChildren),
+    unhideOption: (item: LaunchOption, withChildren = false) =>
+      setHidden(item, false, withChildren),
     localItems: ungrouped.local,
     globalItems: ungrouped.global,
     activeItems,
@@ -374,7 +420,7 @@ function optionLists(inputs: Service<Schema>) {
         type: "RENAME_GROUP",
         group,
         nextGroup,
-        targets: options.filter((item) => item.group === group),
+        targets: catalog.filter((item) => item.group === group),
       }),
     requestDeleteGroup: (group: string) =>
       send({
@@ -392,7 +438,10 @@ function optionLists(inputs: Service<Schema>) {
       const targets = launchOptionTargets(options, id)
       return (
         targets.length > 0 &&
-        isEqual(targets, launchOptionTargets(store.state.launchOptions, id))
+        isEqual(
+          targets,
+          launchOptionTargets(visibleLaunchOptions(store.state), id),
+        )
       )
     },
     duplicateOption: (id: string) =>
@@ -475,6 +524,25 @@ function edit(params: Params<Schema>) {
   }
   const options = store.state.launchOptions
   switch (event.type) {
+    case "VISIBILITY":
+      save((draft) => {
+        // A retained menu or a replay after rollback must never target a
+        // different hierarchy, nor overwrite a newer visibility decision.
+        if (
+          !isEqual(event.catalog, draft.launchOptions) ||
+          !isEqual(event.hidden, draft.hiddenLaunchOptions)
+        )
+          throw new Error("Launch options changed. Review them and try again.")
+        const hidden = new Set(draft.hiddenLaunchOptions)
+        for (const key of event.keys) {
+          if (event.hide) hidden.add(key)
+          else hidden.delete(key)
+        }
+        // Keep [] explicit so an adapter merging opaque metadata cannot
+        // restore the last hidden key on save.
+        draft.hiddenLaunchOptions = [...hidden]
+      })
+      break
     case "TOGGLE_OPTION": {
       const rendered =
         event.rendered ?? options.find((item) => item.id === event.id)
@@ -556,7 +624,11 @@ function edit(params: Params<Schema>) {
 
 function request({ prop, context, event }: Params<Schema>) {
   context.set("confirmationId", (id) => id + 1)
-  const options = prop("settings").store.state.launchOptions
+  const settings = prop("settings").store.state
+  const options =
+    event.type === "RENAME_GROUP"
+      ? settings.launchOptions
+      : visibleLaunchOptions(settings)
   if (event.type === "RESET_SELECTION") {
     context.set("pending", { dialog: { type: "resetSelection" }, targets: [] })
   } else if (
@@ -727,6 +799,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       on: {
         SELECT_TAB: { guard: "available", actions: ["selectTab"] },
         RESET_SELECTION: { guard: "available", actions: ["request"] },
+        VISIBILITY: { guard: "available", actions: ["edit"] },
         TOGGLE_OPTION: { guard: "available", actions: ["edit"] },
         SELECT_VALUE_ID: { guard: "available", actions: ["edit"] },
         DUPLICATE_OPTION: { guard: "available", actions: ["edit"] },
@@ -819,7 +892,7 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
         let waitingForSettings = !settings.persisted()
         const stopSettings = settings.store.subscribe(({ currentVal }) => {
           const tab = context.get("tab")
-          if (validTab(tab, currentVal.launchOptions) !== tab)
+          if (validTab(tab, visibleLaunchOptions(currentVal)) !== tab)
             context.set("tab", "local")
           const pending = context.get("pending")
           if (pending && !stillReviewed(pending, currentVal.launchOptions))
@@ -866,7 +939,10 @@ export const appLaunchOptionsMachine = createMachine<Schema>({
       selectTab: ({ context, event, prop }) =>
         context.set(
           "tab",
-          validTab(event.tab, prop("settings").store.state.launchOptions),
+          validTab(
+            event.tab,
+            visibleLaunchOptions(prop("settings").store.state),
+          ),
         ),
       edit,
       request,

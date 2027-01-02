@@ -333,9 +333,12 @@ impl Library {
         let next = validate_settings(settings)?;
         let account = self.account(user, true)?;
         account.check(expected)?;
-        // An older official launcher would lose access to per-app profiles
-        // after migration. Upgrade it even on a catalog-only first edit.
-        if managed || (account.migrating()? && exists(&self.0.join("run"), false)?) {
+        // Older launchers cannot resolve migrated profiles or suppress hidden
+        // controls. Upgrade a recognized installation even on catalog edits.
+        if managed
+            || ((account.migrating()? || storage::has_hidden_options(&next))
+                && exists(&self.0.join("run"), false)?)
+        {
             self.install(account.dir())?;
         }
         self.ensure_opt_in(&next, expected, managed)?;

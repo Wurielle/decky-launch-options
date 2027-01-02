@@ -15,6 +15,7 @@ import {
 import { useMachine } from "@zag-js/react"
 import {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
   backupsMachine,
@@ -27,6 +28,7 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  EyeOff,
   Globe,
   Layers,
   Monitor,
@@ -286,7 +288,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <OptionRow
                 row={row}
                 catalog={settings.store.state.launchOptions}
-                showGroup={acrossGroups}
+                hidden={settings.store.state.hiddenLaunchOptions}
+                groupPosition={
+                  activeTab === activeViewId
+                    ? "above"
+                    : term
+                      ? "inline"
+                      : undefined
+                }
                 showFullName={acrossGroups && groupName !== undefined}
                 api={api}
                 disabled={disabled}
@@ -415,6 +424,42 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
               />
+            ) : activeTab === hiddenViewId ? (
+              <Stack gap={optionGap}>
+                {!api.hiddenItems.length && (
+                  <StateMessage>No hidden launch options.</StateMessage>
+                )}
+                {api.hiddenItems.map(
+                  ({ launchOption: item, hasHiddenChildren }) => (
+                    <HStack {...card} key={item.id} wrap="wrap">
+                      <Box flex="1 1 9rem" minW="0" overflowWrap="anywhere">
+                        <OptionGroup group={item.group} />
+                        <Text fontWeight="semibold" fontSize="sm">
+                          {item.name || "Unnamed"}
+                        </Text>
+                      </Box>
+                      {hasHiddenChildren && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={disabled}
+                          onClick={() => api.unhideOption(item, true)}
+                        >
+                          Unhide with children
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => api.unhideOption(item)}
+                      >
+                        Unhide
+                      </Button>
+                    </HStack>
+                  ),
+                )}
+              </Stack>
             ) : activeTab === "__advanced" ? (
               <>
                 {notices}
@@ -710,7 +755,13 @@ function GroupDialog({
         disabled={disabled}
         onClick={() =>
           setReview(
-            !next ? "ungroup" : api.groups.includes(next) ? "merge" : "rename",
+            !next
+              ? "ungroup"
+              : settings.store.state.launchOptions.some(
+                    (item) => item.group === next,
+                  )
+                ? "merge"
+                : "rename",
           )
         }
       >
@@ -762,7 +813,11 @@ function AppPanel({
             ? undefined
             : () => api.requestDeleteGroup(name),
       })),
-    [state.session, state.session?.settings.store.state.launchOptions],
+    [
+      state.session,
+      state.session?.settings.store.state.launchOptions,
+      state.session?.settings.store.state.hiddenLaunchOptions,
+    ],
   )
   const [groupsQuery, setGroupsQuery] = useState("")
   const [openingFolder, setOpeningFolder] = useState(false)
@@ -934,6 +989,18 @@ function AppPanel({
             <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced
           </Button>
+          <Button
+            w="full"
+            justifyContent="start"
+            variant="ghost"
+            color="fg"
+            aria-pressed={group === hiddenViewId}
+            _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
+            onClick={() => api.selectTab(hiddenViewId)}
+          >
+            <EyeOff color={group === hiddenViewId ? undefined : muted} />
+            Hidden
+          </Button>
         </Stack>
       </Stack>
     </Stack>
@@ -1038,6 +1105,14 @@ function activateOption(event: MouseEvent<HTMLDivElement>) {
 
 const optionControlSize = "sm"
 
+function OptionGroup({ group }: { group?: string }) {
+  return group ? (
+    <Text fontSize="xs" color={muted}>
+      {group}
+    </Text>
+  ) : null
+}
+
 // The core rebuilds row objects and actions on each snapshot. Its actions
 // capture the immutable catalog, including choices outside the visible group.
 // Refresh every row when that catalog changes, otherwise only affected rows.
@@ -1045,8 +1120,9 @@ const OptionRow = memo(
   OptionRowView,
   (a, b) =>
     a.catalog === b.catalog &&
+    a.hidden === b.hidden &&
     a.api.showCommands === b.api.showCommands &&
-    a.showGroup === b.showGroup &&
+    a.groupPosition === b.groupPosition &&
     a.showFullName === b.showFullName &&
     a.disabled === b.disabled &&
     a.onEdit === b.onEdit &&
@@ -1060,7 +1136,7 @@ const OptionRow = memo(
 )
 function OptionRowView({
   row,
-  showGroup,
+  groupPosition,
   showFullName,
   api,
   disabled,
@@ -1068,7 +1144,8 @@ function OptionRowView({
 }: {
   row: Row
   catalog: Row["launchOption"][]
-  showGroup: boolean
+  hidden?: string[]
+  groupPosition?: "above" | "inline"
   showFullName: boolean
   api: Api
   disabled: boolean
@@ -1099,6 +1176,7 @@ function OptionRowView({
       _checked={{ bg: "bg.active" }}
     >
       <Box flex="1" minW="0" overflowWrap="anywhere">
+        {groupPosition === "above" && <OptionGroup group={item.group} />}
         <Text fontWeight="semibold" fontSize="sm">
           {label !== displayName && (
             <Box as="span" color={muted}>
@@ -1106,7 +1184,7 @@ function OptionRowView({
             </Box>
           )}
           {displayName}
-          {showGroup && item.group && (
+          {groupPosition === "inline" && item.group && (
             <Box
               as="span"
               ms="2"
@@ -1180,6 +1258,10 @@ function OptionRowView({
             if (api.canEditOption(id)) onEdit(id)
           },
           Duplicate: () => api.duplicateOption(id),
+          Hide: () => api.hideOption(item),
+          ...(row.hasChildren && {
+            "Hide with children": () => api.hideOption(item, true),
+          }),
           Remove: () => api.requestDeleteOption(id),
         }}
       />

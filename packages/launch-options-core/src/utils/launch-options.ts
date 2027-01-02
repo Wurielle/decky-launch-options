@@ -1,4 +1,8 @@
-import { getEnabledLaunchOptionIds, ownValue } from "./settings.ts"
+import {
+  getEnabledLaunchOptionIds,
+  launchOptionKey,
+  ownValue,
+} from "./settings.ts"
 import type { LaunchOption, Profile } from "../shared.ts"
 import type { LaunchOptionSort } from "../adapters/index.ts"
 
@@ -240,6 +244,45 @@ function buildHierarchy(options: LaunchOption[]): HierarchicalLaunchOption[] {
 
   for (const option of options) visit(option, 0)
   return result
+}
+
+// Profile changes and search renders reuse the immutable catalog.
+const childIndexes = new WeakMap<LaunchOption[], Map<string, Set<string>>>()
+
+// Follow the same trees as the source tabs, even from Active, a search
+// result or a flat view. A dropdown can bridge multiple trees through its
+// siblings. Walk by control key so those edges cannot introduce cycles.
+export function launchOptionChildren(options: LaunchOption[]) {
+  const cached = childIndexes.get(options)
+  if (cached) return cached
+  const globalIds = globalValueIds(options)
+  const sections = new Map<string, LaunchOption[]>()
+  for (const item of options) {
+    const section = JSON.stringify([
+      item.group,
+      isGlobalLaunchOption(item, globalIds),
+    ])
+    const items = sections.get(section) ?? []
+    items.push(item)
+    sections.set(section, items)
+  }
+  const children = new Map<string, Set<string>>()
+  for (const items of sections.values()) {
+    const parents: string[] = []
+    for (const { launchOption, indentLevel } of buildHierarchy(
+      items.sort(compareLaunchOptionsAlphabetically),
+    )) {
+      const key = launchOptionKey(launchOption)
+      const parent = parents[indentLevel - 1]
+      parents[indentLevel] = key
+      if (!parent || parent === key) continue
+      const keys = children.get(parent) ?? new Set<string>()
+      keys.add(key)
+      children.set(parent, keys)
+    }
+  }
+  childIndexes.set(options, children)
+  return children
 }
 
 /**

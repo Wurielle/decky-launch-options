@@ -2,6 +2,8 @@ import { isEqual } from "es-toolkit"
 import type { LaunchOption, Settings } from "../shared.ts"
 import {
   clearProfileState,
+  isHidden,
+  visibleLaunchOptions,
   getLaunchOptionState,
   getOrCreateProfile,
   ownValue,
@@ -18,9 +20,11 @@ export function createProfileActions(
   setSettings: SetSettings,
 ) {
   function getAppActiveLaunchOptions(appid: string) {
-    const { launchOptions, profiles } = getSettings()
-    return resolveLaunchOptions(launchOptions, ownValue(profiles, appid))
-      .activeOptions
+    const settings = getSettings()
+    return resolveLaunchOptions(
+      visibleLaunchOptions(settings),
+      ownValue(settings.profiles, appid),
+    ).activeOptions
   }
 
   function scopedOptions(appid: string, global: boolean) {
@@ -54,7 +58,7 @@ export function createProfileActions(
           (launchOption?.valueId || !isEqual(launchOption, renderedToggle))
         )
           throw new Error("The launch option changed. Toggle it again.")
-        if (!launchOption) return
+        if (!launchOption || isHidden(draft, launchOption)) return
 
         const profile = getOrCreateProfile(draft, appid)
         if (launchOption.valueId) {
@@ -96,6 +100,7 @@ export function createProfileActions(
         // failed save causes this recipe to run again.
         if (
           !valueId ||
+          (siblings.length && isHidden(draft, siblings[0])) ||
           !siblings.some((item) => item.id === selectedLaunchOptionId) ||
           (reviewed && !isEqual(siblings, reviewed)) ||
           siblings.some((item) => item.enableGlobally) !== setAsDefault
