@@ -59,7 +59,7 @@ import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { PageHeader } from "./page-header"
-import { SearchField } from "./search-field"
+import { SearchField, searchResultTitle } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { appSourceLabel, openAppFolder } from "./steam"
@@ -328,7 +328,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         if (!trees.length && !original) return null
         return (
           <Stack as="section" gap={optionGap} key={scope}>
-            <Heading size="sm">
+            <Heading {...(term ? searchResultTitle : { size: "sm" as const })}>
               {scope === "local" ? "Local" : "Global"}
             </Heading>
             {original}
@@ -561,12 +561,6 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     )}
                   </Stack>
                 )}
-                {!!hiddenRows.length && (
-                  <Stack as="section" gap={optionGap}>
-                    <Heading size="sm">Hidden</Heading>
-                    {hiddenRows}
-                  </Stack>
-                )}
                 {term && (
                   <AppPresets
                     session={session}
@@ -574,6 +568,12 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     term={term}
                     hasOptions={!!sections?.length || !!hiddenRows.length}
                   />
+                )}
+                {!!hiddenRows.length && (
+                  <Stack as="section" gap={optionGap}>
+                    <Heading {...searchResultTitle}>Hidden</Heading>
+                    {hiddenRows}
+                  </Stack>
                 )}
               </>
             )}

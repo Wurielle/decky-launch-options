@@ -8,6 +8,7 @@ import {
   mockWindows,
 } from "@tauri-apps/api/mocks"
 import { launchOptionFactory } from "launch-options-core/shared"
+import { recipeStoresStorageKey } from "launch-options-core/recipe-store/store"
 import {
   act,
   cleanup,
@@ -3576,6 +3577,75 @@ test.each(["Local", "Hidden"])(
     }
   },
 )
+
+test("combined search puts Hidden after game and global presets from every store", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Quality limit" }),
+        launchOptionFactory({ name: "Quality overlay", enableGlobally: true }),
+        launchOptionFactory({ id: "mode", name: "Quality mode" }),
+      ],
+      hiddenLaunchOptions: ["option:mode"],
+    }),
+  )
+  localStorage.setItem(
+    recipeStoresStorageKey,
+    JSON.stringify([
+      {
+        url: "https://example.com/store.json",
+        store: {
+          name: "Extra",
+          description: "",
+          type: "github",
+          github: { repository: "example/extra", branch: "dev" },
+        },
+      },
+    ]),
+  )
+  const api = start()
+  api.read_store_json.mockImplementation(async ({ url }) => {
+    const store = url.includes("example/extra") ? "extra" : "default"
+    const scope = url.includes("%2A") ? "global" : "game"
+    return {
+      status: 200,
+      body: url.includes("api.github.com")
+        ? [{ type: "file", name: "render.json" }]
+        : {
+            id: "render",
+            name: `Quality ${store} ${scope}`,
+            author: "Sample",
+            description: "",
+            launchOptions: [{ recipeId: "renderer", launchOptionId: "mode" }],
+          },
+    }
+  })
+  await openEditor()
+  searchOptions("quality")
+  await waitFor(() =>
+    expect(screen.getAllByLabelText(/^Use Quality /)).toHaveLength(4),
+  )
+  expect(
+    screen.getAllByText(/^Quality /).map((item) => item.textContent),
+  ).toEqual([
+    "Quality overlay",
+    "Quality limit",
+    "Quality default game",
+    "Quality default global",
+    "Quality extra game",
+    "Quality extra global",
+    "Quality mode",
+  ])
+  expect(section("Hidden").getByText("Quality mode")).toBeTruthy()
+  const store = getComputedStyle(screen.getByText("Extra"))
+  expect(store.fontSize).toBe("var(--chakra-font-sizes-md)")
+  for (const name of ["Local", "Global", "Hidden"]) {
+    const heading = getComputedStyle(screen.getByRole("heading", { name }))
+    expect(heading.fontSize).toBe(store.fontSize)
+    expect(heading.fontWeight).toBe(store.fontWeight)
+  }
+})
 
 test("hidden hits remain available while presets load and prevent a false empty search", async () => {
   localStorage.setItem(

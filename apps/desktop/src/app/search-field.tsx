@@ -9,6 +9,12 @@ import {
 import { Search, X } from "lucide-react"
 import { useRef } from "react"
 
+export const searchResultTitle = {
+  textStyle: "md",
+  fontWeight: "semibold",
+  fontFamily: "inherit",
+} as const
+
 // Allow room for the placeholder even when the adjacent Add button has a label.
 const narrowField = "@container (width < 20rem)"
 const searchKey = {

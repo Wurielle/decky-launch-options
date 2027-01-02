@@ -288,8 +288,11 @@ Desktop browser previews keep store data in the current tab across reloads.
   and named groups, **Search launch options and presets** matches option
   names and display names across groups, the **Original launch options**
   label and preset names for this app. For a nonblank query show matching
-  visible options first, then hidden matches under **Hidden**, then
-  **Game presets** before **Global presets** within each saved store.
+  visible options first, then **Game presets** before **Global presets**
+  within each saved store. Show matching hidden controls under **Hidden**
+  after all stores' preset results. In combined search, match **Local**,
+  **Global** and **Hidden** to the store names in size and weight
+  (Chakra `md`, semibold). Keep the smaller preset labels within each store.
   Omit empty sections. Unfiltered option tabs exclude hidden controls.
 
   On Hidden, **Search launch options** matches only hidden controls across

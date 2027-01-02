@@ -14,7 +14,7 @@ import {
 } from "react"
 import { PageHeader } from "../page-header"
 import { Actions } from "../actions"
-import { SearchField } from "../search-field"
+import { SearchField, searchResultTitle } from "../search-field"
 import { StateMessage } from "../state-message"
 import type { DesktopCore } from "../desktop-core"
 import { Modal } from "../option-dialog"
@@ -302,7 +302,9 @@ export function AppPresets(props: Inputs & PresetView) {
             )}
           {stores.map(({ url, store, game, global, errors }) => (
             <Stack key={url} gap="2" overflowWrap="anywhere">
-              <Text fontWeight="semibold">
+              <Text
+                {...(combined ? searchResultTitle : { fontWeight: "semibold" })}
+              >
                 {store.name}{" "}
                 <Text as="span" color="brand.emphasis">
                   {store.github.branch}
