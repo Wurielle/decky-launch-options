@@ -235,8 +235,8 @@ watcher = await build({
           .replace(
             "<body>",
             `<body>
-        <style>#root>div{height:calc(100vh - 26px)!important}
-        #preview{background:#192c38;color:#c5eafb;text-align:center;font:500 12px/26px system-ui;height:26px;white-space:nowrap;overflow:hidden}</style>
+        <style>html{--preview-height:26px}
+        #preview{position:sticky;top:0;z-index:4;background:#192c38;color:#c5eafb;text-align:center;font:500 12px/26px system-ui;height:var(--preview-height);white-space:nowrap;overflow:hidden}</style>
         <div id="preview" role="status"${fixtures ? " data-fixtures" : ""}>${label} · Temporary edits only</div>`,
           ),
       writeBundle(_, bundle) {

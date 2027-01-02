@@ -514,7 +514,7 @@ test("falls back to neutral for an unknown theme and reports a failed save witho
   )
 })
 
-test("keeps a compensated hover ring gutter around grid and list cards in both libraries", async () => {
+test("keeps both library toolbars sticky above document-scrolled grid and list cards", async () => {
   start()
   await screen.findByText("Skylight")
   for (const store of ["All apps", "Steam"]) {
@@ -524,10 +524,18 @@ test("keeps a compensated hover ring gutter around grid and list cards in both l
     for (const layout of ["Grid view", "List view"]) {
       fireEvent.click(button(layout))
       const results = screen.getAllByRole("article")[0].parentElement!
-      const styles = getComputedStyle(results)
-      expect(styles.overflowY).toBe("auto")
-      expect(styles.padding).toBe("1px")
-      expect(styles.margin).toBe("-1px")
+      const header = button("Refresh library").closest("header")!
+      expect(getComputedStyle(header).position).toBe("sticky")
+      expect(header.contains(screen.getByRole("searchbox"))).toBe(true)
+      expect(header.contains(button(layout))).toBe(true)
+      expect(
+        header.contains(screen.getByRole("heading", { name: store })),
+      ).toBe(true)
+      expect(getComputedStyle(results).overflowY).not.toBe("auto")
+      expect(getComputedStyle(screen.getByRole("main")).overflow).toBe("clip")
+      expect(getComputedStyle(screen.getByRole("complementary")).position).toBe(
+        "sticky",
+      )
     }
   }
 })
@@ -1035,9 +1043,11 @@ test("runs only the chosen app and reports a failed Steam handoff", async () => 
   const api = start()
   await screen.findByText("Skylight")
   api.run_app.mockRejectedValueOnce("No handler.")
+  document.documentElement.scrollTop = 450
   fireEvent.click(button("Run Lighthouse"))
   expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: 201 })
   await screen.findByText(/Could not run Lighthouse.*No handler/)
+  expect(document.documentElement.scrollTop).toBe(0)
   expectBannerAction("Dismiss error")
   fireEvent.click(button("Dismiss error"))
   expect(screen.queryByRole("alert")).toBeNull()
@@ -1595,10 +1605,11 @@ test("native focus and visible restoration keep loaded cards interactive and coa
   api.get_library.mockClear()
   const card = button("Edit launch options for Skylight")
   const grid = card.closest("article")!.parentElement!
-  expect(getComputedStyle(grid).overflowAnchor).toBe("none")
+  const libraryPage = screen.getByRole("main").parentElement!
+  expect(getComputedStyle(libraryPage).overflowAnchor).toBe("none")
   const image = grid.querySelector("img")!
   fireEvent.load(image)
-  grid.scrollTop = 90
+  document.documentElement.scrollTop = 90
   act(() => card.focus())
   const finish = pendingScan(api)
   await act(async () => emit(TauriEvent.WINDOW_FOCUS))
@@ -1614,7 +1625,7 @@ test("native focus and visible restoration keep loaded cards interactive and coa
   await act(async () => finish(lighthouseFirst()))
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
   expect(document.activeElement).toBe(card)
-  expect(grid.scrollTop).toBe(90)
+  expect(document.documentElement.scrollTop).toBe(90)
   expect(card.closest("article")!.querySelector("img")).toBe(image)
   expect(getComputedStyle(image).opacity).toBe("1")
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
@@ -1631,11 +1642,12 @@ test("navigation cancels late scans and Back refreshes the restored list in plac
   await screen.findByText("Skylight")
   fireEvent.click(button("List view"))
   const card = button("Edit launch options for Skylight")
-  card.closest("article")!.parentElement!.scrollTop = 48
+  document.documentElement.scrollTop = 48
   const late = pendingScan(api)
   fireEvent.click(button("Refresh library"))
   fireEvent.click(card)
   await waitForOptions("-current")
+  expect(document.documentElement.scrollTop).toBe(0)
   await act(async () => late({ ...library, activeUser: 999, games: [] }))
   expect(editor().value).toBe("-current")
   const finish = pendingScan(api)
@@ -1648,7 +1660,7 @@ test("navigation cancels late scans and Back refreshes the restored list in plac
   expect(document.activeElement).toBe(restored)
   await act(async () => finish(lighthouseFirst()))
   expect(screen.getAllByRole("article")[0].textContent).toContain("Lighthouse")
-  expect(restored.closest("article")!.parentElement!.scrollTop).toBe(48)
+  expect(document.documentElement.scrollTop).toBe(48)
   expect(document.activeElement).toBe(restored)
   expect(button("List view").getAttribute("aria-pressed")).toBe("true")
   expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -3146,7 +3158,7 @@ test("shows the find shortcut only on the empty main search and respects dialogs
   expect(document.activeElement).toBe(cancel)
 })
 
-test("scrolls the full details surface with a capped options stack and an anchored command", async () => {
+test("keeps the document at the end as the anchored preview resizes and resets scrolling on tab changes", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
     JSON.stringify({
@@ -3160,58 +3172,53 @@ test("scrolls the full details surface with a capped options stack and an anchor
   const panel = disclosure.parentElement!
   const page = panel.previousElementSibling as HTMLElement
   const stack = page.firstElementChild!
-  const surface = getComputedStyle(page)
-  expect(surface.position).toBe("absolute")
-  expect(surface.inset).toMatch(/^0(px)?$/)
-  expect(surface.overflowY).toBe("auto")
+  expect(getComputedStyle(page).overflowY).not.toBe("auto")
   expect(getComputedStyle(stack).maxWidth).toBe("720px")
-  const notifyResize = async (target: Element) => {
-    observers.get(target)!()
-    await new Promise(requestAnimationFrame)
-  }
-  Object.defineProperty(page, "offsetWidth", { value: 966 })
-  for (const gutter of [0, 15, 0]) {
-    Object.defineProperty(page, "clientWidth", {
-      value: 966 - gutter,
-      configurable: true,
-    })
-    await notifyResize(page)
-    expect(panel.style.getPropertyValue("--page-gutter")).toBe(gutter + "px")
-  }
   const search = screen.getByLabelText("Search launch options and presets")
+  const header = search.closest("header")!
+  expect(getComputedStyle(header).position).toBe("sticky")
+  expect(header.contains(button("Add launch option"))).toBe(true)
+  vi.spyOn(header, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 660, 72),
+  )
+  observers.get(header)!()
+  const root = document.documentElement
+  expect(root.style.getPropertyValue("--toolbar-height")).toBe("72px")
   expect(stack.contains(search)).toBe(true)
   expect(stack.contains(screen.getByLabelText("Overlay"))).toBe(true)
   expect(page.contains(button("Run"))).toBe(false)
-  search.focus()
-  search.scrollIntoView = vi.fn()
+  root.scrollTop = 140
   fireEvent.keyDown(window, { key: "f", ctrlKey: true })
-  expect(search.scrollIntoView).toHaveBeenCalledWith({ block: "start" })
+  expect(document.activeElement).toBe(search)
+  expect(root.scrollTop).toBe(140)
   const size = vi.spyOn(panel, "getBoundingClientRect")
-  async function resize(height: number) {
+  function resize(height: number) {
     size.mockReturnValue(new DOMRect(0, 0, 660, height))
-    await notifyResize(panel)
+    observers.get(panel)!()
     expect(page.style.getPropertyValue("--command-height")).toBe(height + "px")
   }
-  await resize(42)
-  Object.defineProperties(page, {
-    clientHeight: { value: 500 },
-    scrollHeight: { value: 800, configurable: true },
-  })
-  page.scrollTop = 300
-  fireEvent.scroll(page)
+  resize(42)
+  vi.spyOn(root, "clientHeight", "get").mockReturnValue(500)
+  const scrollHeight = vi
+    .spyOn(root, "scrollHeight", "get")
+    .mockReturnValue(800)
+  root.scrollTop = 300
+  fireEvent.scroll(window)
   fireEvent.click(disclosure)
   const mode = (name: string) =>
     screen.getByRole<HTMLInputElement>("radio", { name })
   expect(mode("Pretty").checked).toBe(true)
-  Object.defineProperty(page, "scrollHeight", { value: 973 })
-  await resize(214.8)
-  expect(page.scrollTop).toBe(473)
+  scrollHeight.mockReturnValue(973)
+  resize(214.8)
+  expect(root.scrollTop).toBe(473)
   fireEvent.click(mode("Inline"))
   await waitFor(() => expect(mode("Inline").checked).toBe(true))
-  Object.defineProperty(page, "scrollHeight", { value: 896 })
-  await resize(138)
-  expect(page.scrollTop).toBe(396)
+  scrollHeight.mockReturnValue(896)
+  resize(138)
+  expect(root.scrollTop).toBe(396)
   await selectGroup("Advanced")
+  expect(root.scrollTop).toBe(0)
+  expect(root.style.getPropertyValue("--toolbar-height")).toBe("")
   expect(observers.has(panel)).toBe(false)
   expect(screen.queryByText("Current launch command")).toBeNull()
   await selectGroup("Local")
@@ -4379,11 +4386,17 @@ test("details and Presets search independently, clear on navigation and keep rec
     name: "Search presets",
   })
   expect(search.value).toBe("")
+  const header = search.closest("header")!
+  expect(getComputedStyle(header).position).toBe("sticky")
+  expect(header.contains(button("Refresh presets"))).toBe(true)
+  expect(header.contains(button("Preset actions"))).toBe(true)
+  document.documentElement.scrollTop = 140
   fireEvent.keyDown(window, { key: "f", metaKey: true })
   expect(document.activeElement).toBe(search)
   const filter = (value: string) =>
     fireEvent.change(search, { target: { value } })
   filter("limit")
+  expect(document.documentElement.scrollTop).toBe(0)
   expect(screen.getByText("No matching presets.")).toBeTruthy()
   expect(screen.queryByLabelText("Quality limit")).toBeNull()
   expect(screen.queryByText("Game presets")).toBeNull()

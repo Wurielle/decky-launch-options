@@ -56,6 +56,7 @@ import { quickSelectChoices } from "launch-options-core/machines/launch-option-e
 import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
+import { PageHeader } from "./page-header"
 import { SearchField } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
@@ -171,9 +172,10 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const page = useRef<HTMLDivElement>(null)
   const commandPanel = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const scroller = page.current
+    const scroller = document.documentElement
+    const content = page.current
     const panel = commandPanel.current
-    if (!scroller || !panel) return
+    if (!content || !panel) return
 
     // Remember the user's position before a resize changes the scroll range.
     let atEnd = false
@@ -183,34 +185,24 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 1
     }
     const measure = () => {
-      scroller.style.setProperty(
+      content.style.setProperty(
         "--command-height",
         `${panel.getBoundingClientRect().height}px`,
       )
-      panel.style.setProperty(
-        "--page-gutter",
-        `${scroller.offsetWidth - scroller.clientWidth}px`,
-      )
       if (atEnd)
         scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
-      else if (scroller.contains(document.activeElement))
+      else if (
+        content.contains(document.activeElement) &&
+        !document.activeElement?.closest("header")
+      )
         document.activeElement?.scrollIntoView?.({ block: "nearest" })
     }
-    scroller.addEventListener("scroll", trackEnd)
+    window.addEventListener("scroll", trackEnd)
     measure()
-    // Either measurement can resize the other box. Apply both outside the
-    // observer callback so a scrollbar appearing mid-update cannot loop it.
-    let frame = 0
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(measure)
-    })
-    // A classic scrollbar changes the content width without resizing the box.
-    observer.observe(scroller)
+    const observer = new ResizeObserver(measure)
     observer.observe(panel, { box: "border-box" })
     return () => {
-      cancelAnimationFrame(frame)
-      scroller.removeEventListener("scroll", trackEnd)
+      window.removeEventListener("scroll", trackEnd)
       observer.disconnect()
     }
   }, [activeTab])
@@ -326,14 +318,52 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       })
       .filter(Boolean)
   const error = state.notice || runError
-  // Advanced actions such as selection reset can sit well below the banner.
-  useEffect(() => {
-    if (!error || activeTab !== "__advanced") return
-    const frame = requestAnimationFrame(() =>
-      page.current?.scrollTo?.({ top: 0 }),
-    )
-    return () => cancelAnimationFrame(frame)
-  }, [activeTab, error])
+  // A new tab, filter or failed action should reveal its first row or banner.
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = 0
+  }, [activeTab, query, error, folderError])
+  const notices = (
+    <>
+      {folderError && (
+        <ErrorBanner message={folderError}>
+          <Button size="xs" onClick={() => setFolderError(undefined)}>
+            Dismiss
+          </Button>
+        </ErrorBanner>
+      )}
+      {error && (
+        <ErrorBanner
+          message={
+            draft === undefined
+              ? error
+              : error + " Reload discards the unsaved Original."
+          }
+        >
+          {draft !== undefined && (
+            <Button
+              size="xs"
+              disabled={disabled}
+              onClick={session.retryOriginal}
+            >
+              Retry
+            </Button>
+          )}
+          {state.notice && (
+            <Button size="xs" onClick={state.reload}>
+              Reload
+            </Button>
+          )}
+        </ErrorBanner>
+      )}
+      {!state.editable && (
+        <Alert.Root status="warning">
+          <Alert.Description>
+            {state.game?.readOnlyReason ?? state.library?.ipcStatus}
+          </Alert.Description>
+        </Alert.Root>
+      )}
+    </>
+  )
   return (
     <>
       <Box
@@ -356,68 +386,34 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         <Box
           key={activeTab}
           ref={page}
-          position="absolute"
-          inset="0"
-          px="inherit"
-          overflowY="auto"
+          data-page-content=""
           className={styles.page}
           data-command={showCommand ? "" : undefined}
           onFocus={(event) => {
-            if (event.target.matches(":focus-visible"))
+            if (
+              event.target.matches(":focus-visible") &&
+              !event.target.closest("header")
+            )
               event.target.scrollIntoView?.({ block: "nearest" })
           }}
         >
-          <Stack gap="6" maxW="720px" pb="var(--clearance, 0px)">
-            {folderError && (
-              <ErrorBanner message={folderError}>
-                <Button size="xs" onClick={() => setFolderError(undefined)}>
-                  Dismiss
-                </Button>
-              </ErrorBanner>
-            )}
-            {error && (
-              <ErrorBanner
-                message={
-                  draft === undefined
-                    ? error
-                    : error + " Reload discards the unsaved Original."
-                }
-              >
-                {draft !== undefined && (
-                  <Button
-                    size="xs"
-                    disabled={disabled}
-                    onClick={session.retryOriginal}
-                  >
-                    Retry
-                  </Button>
-                )}
-                {state.notice && (
-                  <Button size="xs" onClick={state.reload}>
-                    Reload
-                  </Button>
-                )}
-              </ErrorBanner>
-            )}
-            {!state.editable && (
-              <Alert.Root status="warning">
-                <Alert.Description>
-                  {state.game?.readOnlyReason ?? state.library?.ipcStatus}
-                </Alert.Description>
-              </Alert.Root>
-            )}
+          <Stack gap="6" maxW="720px" pb="var(--focus-bottom, 0px)">
             {activeTab === "__presets" ? (
               <AppPresets
                 session={session}
                 disabled={disabled}
+                notices={notices}
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
               />
             ) : activeTab === "__advanced" ? (
-              <Advanced api={api} session={session} disabled={disabled} />
+              <>
+                {notices}
+                <Advanced api={api} session={session} disabled={disabled} />
+              </>
             ) : (
               <>
-                <HStack gap="3">
+                <PageHeader gap="3">
                   <SearchField
                     shortcut
                     label="Search launch options and presets"
@@ -436,7 +432,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                       Add launch option
                     </Box>
                   </Button>
-                </HStack>
+                </PageHeader>
+                {notices}
                 {api.showInactiveAutoManageWarning && (
                   <Alert.Root status="warning" flexWrap="wrap">
                     <Alert.Content
@@ -783,9 +780,7 @@ function AppPanel({
   )
   return (
     <Stack
-      position="absolute"
-      insetInlineStart="var(--page-x)"
-      insetY="var(--page-y)"
+      className={styles.panel}
       w="var(--panel-width)"
       zIndex="1"
       bg="bg.panel"
@@ -849,7 +844,7 @@ function AppPanel({
           </HStack>
         </Box>
       </HStack>
-      <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
+      <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap} overflowY="auto">
         <DesktopTooltip label={`Run ${game.name}`}>
           <Button
             w="full"
@@ -876,7 +871,7 @@ function AppPanel({
             update={setGroupsQuery}
           />
         </HStack>
-        <Stack gap={panelGap} overflowY="auto" flex="1" minH="0">
+        <Stack gap={panelGap} className={styles.groups}>
           {matches.map(({ id, ...row }) => (
             <GroupRow
               key={id}
