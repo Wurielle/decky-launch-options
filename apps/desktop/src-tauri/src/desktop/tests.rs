@@ -43,6 +43,22 @@ fn fresh_launch_uses_the_start_preference_and_tray_availability() {
 }
 
 #[test]
+fn failed_tray_creation_retries_until_recovery_or_exhaustion() {
+    let mut retries = TRAY_RETRIES;
+    for _ in 0..TRAY_RETRIES {
+        assert!(take_tray_retry(&mut retries, false, WindowState::Open));
+    }
+    assert!(!take_tray_retry(&mut retries, false, WindowState::Open));
+
+    let mut retries = TRAY_RETRIES;
+    assert!(!take_tray_retry(&mut retries, false, WindowState::Quitting));
+    assert!(take_tray_retry(&mut retries, false, WindowState::Open));
+    // Keep an existing tray service even while the panel is unavailable.
+    assert!(!take_tray_retry(&mut retries, true, WindowState::Open));
+    assert_eq!(retries, 0);
+}
+
+#[test]
 fn losing_the_tray_only_reveals_a_hidden_window() {
     assert!(stranded(WindowState::Hidden, false));
     assert!(!stranded(WindowState::Hidden, true));

@@ -16,6 +16,7 @@ const SAVE: &str = "Unable to save preferences.";
 const TRAY_ERROR: &str =
     "The system tray is unavailable. Closing the window will quit Launch Options.";
 const CHANGED: &str = "desktop-preferences-changed";
+const TRAY_RETRIES: u8 = 5;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -473,12 +474,42 @@ pub fn setup(app: &tauri::App) -> InitialWindow {
     initial
 }
 
+fn take_tray_retry(remaining: &mut u8, has_tray: bool, window: WindowState) -> bool {
+    // An existing service follows panel availability itself, even without a host.
+    if has_tray {
+        *remaining = 0;
+    }
+    if *remaining == 0 || window == WindowState::Quitting {
+        return false;
+    }
+    *remaining -= 1;
+    true
+}
+
 pub fn watch(app: &AppHandle) {
     updates::watch(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut retries = TRAY_RETRIES;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            let state = app.state::<Mutex<Desktop>>();
+            if cfg!(any(windows, target_os = "linux"))
+                && retries > 0
+                && state.try_lock().is_ok_and(|desktop| {
+                    take_tray_retry(&mut retries, desktop.tray.is_some(), desktop.window)
+                })
+            {
+                // Linux D-Bus setup may time out. Keep the fallback window
+                // responsive and the desktop lock free while creating the tray.
+                let handle = app.clone();
+                if let Ok(Some(tray)) =
+                    tauri::async_runtime::spawn_blocking(move || tray::Tray::create(&handle)).await
+                    && let Ok(mut desktop) = state.lock()
+                {
+                    desktop.tray = Some(tray);
+                }
+            }
             let handle = app.clone();
             if app
                 .run_on_main_thread(move || {
