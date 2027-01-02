@@ -28,6 +28,17 @@ equivalent labels, descriptions, hints, validation, confirmations, errors and
 empty states. Adapt controls and integrations to each host. Record newly
 approved exceptions in the guide.
 
+## Desktop development
+
+- For interactive desktop development, run `npm run dev` or `npm run dev:desktop`
+  from the root of the working checkout after installing workspace dependencies.
+  The pnpm equivalents are `pnpm dev` and `pnpm dev:desktop`.
+  Keep Vite hot reload and Tauri's Rust watcher enabled. If the user asks
+  to leave the app running, keep both processes alive.
+- Launch a standalone debug, release or installed executable only when the
+  user explicitly requests a packaged build test. If hot reload is blocked,
+  report the blocker.
+
 ## Desktop behavior and design
 
 - Use `origin/with-store` as the reference for Recipe store and Presets,

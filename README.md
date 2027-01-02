@@ -941,7 +941,7 @@ Sign in to the intended account, exit Steam fully and refresh the library.
 
 #### Run the app
 
-Install Node.js 24, pnpm 10.34.4, stable Rust via rustup and the
+Install Node.js 24, stable Rust via rustup and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 - **Windows x64** requires the MSVC Rust toolchain, Visual Studio Build Tools with **Desktop development with C++**,
@@ -956,14 +956,21 @@ Install Node.js 24, pnpm 10.34.4, stable Rust via rustup and the
     libayatana-appindicator3-dev librsvg2-dev libxdo-dev bash python3 coreutils curl util-linux
   ```
 
-From the repository root in PowerShell or a Linux shell, run
+From the repository root, install the workspace dependencies with pnpm 10.34.4
+and start the desktop app. You can use Corepack to run the pinned pnpm version.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm exec nx run desktop:tauri-dev
+corepack pnpm install --frozen-lockfile
+npm run dev
 ```
 
-The native app starts Vite on port 1420.
+`npm run dev` is a shortcut for `npm run dev:desktop`. Both use the local
+Tauri and Vite tools and work without pnpm on your PATH after installation.
+The pnpm equivalents are `pnpm dev` and `pnpm dev:desktop`.
+
+Keep the command running while you develop. Vite serves the frontend on
+port 1420 with hot module replacement, and Tauri rebuilds and restarts the
+app when Rust files change.
 
 On Linux, the development app registers a hidden, per-user launcher so GNOME
 can identify its windows as **Launch Options** and display the app icon.
