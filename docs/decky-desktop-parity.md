@@ -221,6 +221,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   at the top. **Back to apps** restores the library position and focus.
   Refreshing a loaded library preserves both.
 
+  Keep the artwork and dot pattern fixed to the viewport. Give the sticky
+  header 8px of padding on all sides and a transparent background at the
+  top of the page. Fade the 24px backdrop blur, theme tint and dots in
+  together over 300ms when scrolling down and out when returning to the
+  top. Skip the transition when reduced motion is enabled.
+
   Keep the app name and **Back to apps** visible while scrolling details.
   Pin **Search launch options and presets** with **Add launch option**, or
   **Search presets** with **Refresh presets** and **Preset actions**.

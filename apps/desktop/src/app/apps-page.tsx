@@ -60,6 +60,7 @@ import type { LibraryState, Destination } from "./use-library"
 
 const dots =
   "radial-gradient(circle at .5px .5px, #ffffff29 .55px, transparent .6px) 0 0 / 2px 2px"
+const sidebarWidth = { base: "208px", lg: "248px" }
 const sectionLabel = {
   fontSize: "xs",
   fontWeight: "semibold",
@@ -410,7 +411,7 @@ export function AppsPage({
         top="var(--page-top)"
         h="var(--page-height)"
         isolation="isolate"
-        w={{ base: "208px", lg: "248px" }}
+        w={sidebarWidth}
         flexShrink="0"
         direction="column"
         px="3"
@@ -544,29 +545,41 @@ export function AppsPage({
         isolation="isolate"
         overflow={manager ? "hidden" : "clip"}
         px={game ? "0" : { base: "4", lg: "8" }}
-        css={{ "--page-y": { base: "1rem", lg: "1.5rem" } }}
+        css={{
+          "--page-y": { base: "1rem", lg: "1.5rem" },
+          "--dlo-dots": dots,
+        }}
         py={game ? "0" : "var(--page-y)"}
-        background="var(--dlo-backdrop)"
       >
         <Box
-          position="absolute"
-          insetX="-10%"
-          top="calc(-0.22 * var(--page-height))"
-          h="calc(0.66 * var(--page-height))"
-          zIndex="-3"
-          filter="blur(40px)"
-          opacity={loading ? 0 : 0.55}
+          aria-hidden
+          position="fixed"
+          insetInlineStart={sidebarWidth}
+          insetInlineEnd="0"
+          top="var(--page-top)"
+          bottom="0"
+          overflow="hidden"
+          background="var(--dlo-backdrop)"
+          zIndex="-1"
           pointerEvents="none"
         >
-          <Backdrop src={artwork} />
+          <Box
+            position="absolute"
+            insetX="-10%"
+            top="-22%"
+            h="66%"
+            filter="blur(40px)"
+            opacity={loading ? 0 : 0.55}
+          >
+            <Backdrop src={artwork} />
+          </Box>
+          <Box
+            position="absolute"
+            inset="0"
+            background="var(--dlo-backdrop-fade)"
+          />
+          <Box position="absolute" inset="0" background="var(--dlo-dots)" />
         </Box>
-        <Box
-          position="absolute"
-          inset="0"
-          zIndex="-2"
-          background="var(--dlo-backdrop-fade)"
-        />
-        <Box position="absolute" inset="0" zIndex="-1" background={dots} />
         {loading ? (
           <Center flex="1">
             <Spinner

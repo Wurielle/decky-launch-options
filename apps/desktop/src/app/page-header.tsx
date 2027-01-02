@@ -1,5 +1,5 @@
-import { Flex, type FlexProps } from "@chakra-ui/react"
-import { useLayoutEffect, useRef } from "react"
+import { Box, Flex, type FlexProps } from "@chakra-ui/react"
+import { useLayoutEffect, useRef, useState } from "react"
 
 // Keep keyboard targets clear of wrapped controls and multi-line errors.
 export function usePageInset(property: string) {
@@ -20,26 +20,45 @@ export function usePageInset(property: string) {
   return ref
 }
 
-export function PageHeader(props: FlexProps) {
+export function PageHeader({ children, ...props }: FlexProps) {
   const ref = usePageInset("--toolbar-height")
+  const [scrolled, setScrolled] = useState(false)
+  useLayoutEffect(() => {
+    const update = () => setScrolled(document.documentElement.scrollTop > 0)
+    update()
+    window.addEventListener("scroll", update)
+    return () => window.removeEventListener("scroll", update)
+  }, [])
   return (
     <Flex
       as="header"
       ref={ref}
       position="sticky"
-      top="var(--page-top)"
+      top="calc(var(--page-top) + var(--page-y) - var(--chakra-spacing-2))"
       zIndex="2"
-      bg="bg"
-      pt="var(--page-y)"
-      mt="calc(-1 * var(--page-y))"
-      pb="2"
-      mb="-2"
-      px="2"
-      mx="-2"
-      roundedBottom="md"
+      p="2"
+      m="-2"
+      rounded="md"
       align="center"
       gap="2"
       {...props}
-    />
+    >
+      {children}
+      {/* Fade the whole layer. Animating the blur radius over the dots flashes
+          dark as the filter approaches zero. */}
+      <Box
+        aria-hidden
+        position="absolute"
+        inset="0"
+        zIndex="-1"
+        rounded="inherit"
+        pointerEvents="none"
+        background="var(--dlo-dots), color-mix(in srgb, var(--dlo-canvas) 45%, transparent)"
+        backdropFilter="blur(24px)"
+        opacity={scrolled ? 1 : 0}
+        transition="opacity 300ms ease"
+        _motionReduce={{ transition: "none" }}
+      />
+    </Flex>
   )
 }

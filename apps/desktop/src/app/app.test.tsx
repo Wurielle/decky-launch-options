@@ -540,6 +540,32 @@ test("keeps both library toolbars sticky above document-scrolled grid and list c
   }
 })
 
+test("keeps the artwork fixed and tints the inset header only while scrolled", async () => {
+  start()
+  await screen.findByText("Skylight")
+  const main = screen.getByRole("main")
+  const backdrop = main.firstElementChild!
+  expect(getComputedStyle(backdrop).position).toBe("fixed")
+
+  function checkHeader() {
+    const header = main.querySelector("header")!
+    const layer = () => getComputedStyle(header.lastElementChild!)
+    expect(getComputedStyle(header).padding).toBe("var(--chakra-spacing-2)")
+    expect(layer().opacity).toBe("0")
+    expect(layer().transition).toBe("opacity 300ms ease")
+    document.documentElement.scrollTop = 100
+    fireEvent.scroll(window)
+    expect(layer().opacity).toBe("1")
+    document.documentElement.scrollTop = 0
+    fireEvent.scroll(window)
+    expect(layer().opacity).toBe("0")
+  }
+  checkHeader()
+  await openEditor()
+  expect(main.firstElementChild).toBe(backdrop)
+  checkHeader()
+})
+
 test("shows the store on unplayed apps and in details without changing headings or user content", async () => {
   const name = "Steam-powered train"
   const command = "SteamDeck=1 %command% -steam"

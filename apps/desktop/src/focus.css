@@ -16,7 +16,10 @@ html {
 }
 
 [data-page-content] {
-  --focus-top: calc(var(--page-top) + var(--toolbar-height, 0px));
+  --focus-top: calc(
+    var(--page-top) + var(--page-y) - var(--chakra-spacing-2) +
+      var(--toolbar-height, var(--chakra-spacing-2))
+  );
 }
 
 /* Popup focus stays on the container. Mark only the active descendant.
