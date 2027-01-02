@@ -40,9 +40,14 @@ Back up the entire `~/.dlo` directory, including hidden files. Upgrade
 Decky Launch Options and desktop together before either writes the new
 format. Sign in to the intended Steam account first. Until migration,
 the old unversioned `settings.json` has no account boundary.
-Starting either client, viewing settings, listing backups or launching
-a game does not assign that data. Decky can initiate an automatic edit
-from an app page or menu.
+Starting either client, viewing settings, listing backups or reading the
+library from the game launcher does not assign that data. Decky can
+initiate an automatic edit from an app page or menu. Both hosts check for a
+missing launcher when you turn off the per-app **Disable** switch with
+automatic management enabled for that app type. On desktop, opening
+or reloading app details, changing launch options or choosing **Run** can
+trigger [automatic Apply](decky-desktop-parity.md#desktop-automatic-apply)
+for a game or opted-in shortcut that needs the launcher.
 
 The first authenticated edit assigns the old profiles and history to
 one account. This includes a catalog-only save, a required backup before
@@ -84,10 +89,11 @@ to check their identity. A game needs no checkout, plugin, running desktop
 app or network to apply local options.
 
 - Decky prepares the bundle at plugin startup. A packaged Linux desktop
-  provisions once at startup after single-instance arbitration. A managed
-  edit or one-time **Apply** also checks and provisions it when required.
-  Development startup and page reads never provision. Browser preview
-  cannot install into the real home. Provisioning does not edit Steam.
+  provisions once at startup after single-instance arbitration. Managed
+  edits and automatic or explicit **Apply** also check and provision it
+  when required. Development startup and plain reads never provision.
+  Browser preview cannot install into the real home. Provisioning does
+  not edit Steam.
 - Both apps lock the same `.dlo` directory for installation and settings
   saves. Stale settings and contended saves fail so the user can refresh.
   The installer checks ownership, permissions and file type before

@@ -37,7 +37,12 @@ import { ModalWrapper } from "../../components/modal-wrapper"
 type AppApi = ReturnType<typeof connectAppLaunchOptions>
 
 function applyDisabled(api: AppApi) {
-  return api.state !== "ready" || api.readOnly || !!api.pendingConfirmation
+  return (
+    api.state !== "ready" ||
+    api.readOnly ||
+    api.automaticApplyPending ||
+    !!api.pendingConfirmation
+  )
 }
 
 // Keep badge styling local: Steam beta no longer exports its TabCount CSS map.
@@ -151,9 +156,9 @@ function OptionsTab({
       key={focusTarget?.version ?? 0}
       style={{ height: "100%" }}
     >
-      {api.showInactiveAutoManageWarning && api.scopeLabel && (
+      {api.showInactiveAutoManageWarning && (
         <InactiveAutoManageWarning
-          scopeLabel={api.scopeLabel}
+          message={api.inactiveMessage}
           onApply={api.showApply ? api.apply : undefined}
           disabled={applyDisabled(api)}
         />

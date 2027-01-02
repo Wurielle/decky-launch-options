@@ -1,5 +1,6 @@
 // Keep only normal bounds and maximization. Physical pixels from a previous
 // session (or a saved minimized/hidden flag) are unsafe on a different display.
+use crate::desktop::InitialWindow;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, sync::Mutex};
 use tauri::{
@@ -157,11 +158,6 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let can_position = {
         use gtk::prelude::*;
         gtk::gdk::set_program_class(crate::DESKTOP_ID);
-        // Otherwise GTK activates the surface with the primary launch token
-        // on first map, undoing minimization. Explicit Open uses its own token.
-        if gtk::gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkWaylandDisplay") {
-            gtk::Window::set_auto_startup_notification(false);
-        }
         // Wayland compositors own global placement.
         gtk::gdk::Display::default()
             .is_some_and(|display| display.type_().name() == "GdkX11Display")
@@ -194,7 +190,16 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = crate::dev_launcher::register(crate::DESKTOP_ID) {
         eprintln!("Cannot register Launch Options development launcher: {error}");
     }
-    let quiet = crate::desktop::setup(app);
+    let startup = crate::desktop::setup(app);
+    #[cfg(target_os = "linux")]
+    if startup != InitialWindow::Normal {
+        use gtk::prelude::*;
+        // Avoid activating a minimized surface with the primary Wayland
+        // launch token. Explicit Open uses its own token.
+        if gtk::gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkWaylandDisplay") {
+            gtk::Window::set_auto_startup_notification(false);
+        }
+    }
     // Build offscreen. Showing a normal window and minimizing it afterward
     // can briefly take focus or expose its contents.
     config.visible = false;
@@ -203,10 +208,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let first_restore = {
         // Start from the saved normal rectangle. Apply maximization when the
         // user restores from the taskbar, the tray or a second launch.
-        if !quiet {
+        if startup == InitialWindow::Minimized {
             config.maximized = false;
         }
-        std::sync::atomic::AtomicBool::new(!quiet)
+        std::sync::atomic::AtomicBool::new(startup == InitialWindow::Minimized)
     };
     #[cfg(windows)]
     let restore_maximized = state.maximized;
@@ -267,8 +272,12 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     if let Some(token) = crate::desktop::finish_startup(app.handle()) {
         crate::desktop::open(app.handle(), Some(token));
-    } else if !quiet {
-        start_minimized(&window)?;
+    } else {
+        match startup {
+            InitialWindow::Normal => crate::desktop::show(app.handle()),
+            InitialWindow::Minimized => start_minimized(&window)?,
+            InitialWindow::Hidden => (),
+        }
     }
     crate::desktop::watch(app.handle());
     Ok(())

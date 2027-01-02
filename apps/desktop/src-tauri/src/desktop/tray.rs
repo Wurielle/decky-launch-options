@@ -159,7 +159,7 @@ mod platform {
         }
     }
 
-    // Register the menu callback just once, even across icon toggles.
+    // Register the menu callback once for the lifetime of the app.
     pub fn menus(app: &AppHandle) {
         app.on_menu_event(|app, event| match event.id().as_ref() {
             "launch-options-show" => show(app),

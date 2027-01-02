@@ -77,6 +77,9 @@ async function openPage(t, fixture, id = appId) {
       },
       "../../../../components/launch-option-focus": {},
       "../../components/add-launch-option-row": { AddLaunchOptionRow: "add" },
+      "../../components/inactive-auto-manage-warning": {
+        InactiveAutoManageWarning: "inactive",
+      },
       "../../components/launch-option-list": { LaunchOptionList: "list" },
     },
   )
@@ -118,6 +121,11 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
     assert.equal(current.activeTab, active.id)
     const { content } = current.tabs[1]
     const children = content.type(content.props).props.children
+    assert.equal(children[0].type, "inactive")
+    assert.equal(
+      children[0].props.message,
+      "The DLO command is missing from this app's launch options.",
+    )
     assert.equal(children[1].type, "add")
     assert.equal(children[1].props.actions, undefined)
     return children

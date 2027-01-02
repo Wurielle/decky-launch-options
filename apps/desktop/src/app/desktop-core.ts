@@ -34,7 +34,7 @@ import {
   pickFile,
 } from "./desktop-platform"
 import { matchesWindowsDirectCommand, steamCommand } from "./options"
-import { saveOptions, type InstalledGame } from "./steam"
+import { readOptions, saveOptions, type InstalledGame } from "./steam"
 
 export const autoManageLabel = "Auto-manage launch options"
 export const shortcutManageLabel = "Auto-manage Non-Steam App Launch Options"
@@ -64,6 +64,12 @@ const preferences = (account?: number) =>
   )
 export const libraryPreferences = (account?: number) =>
   createPreferencesStore({ preferences: preferences(account) }, scopes)
+
+export function launcherEnabled(account: number, shortcutId?: string) {
+  return libraryPreferences(account).state.autoManageByScope[
+    scopeFor(shortcutId)
+  ]
+}
 const appliedCommandKey = (account: number, id: string) =>
   settingsKey(account) + ".applied." + id
 function stored(account: number): Settings {
@@ -316,6 +322,7 @@ export async function openCore(
     autoManageScopes: scopes,
     capabilities: {
       autoManage: true,
+      directCommand: !launcher,
       originalLaunchOptions: true,
       manualApply: true,
       revert: true,
@@ -333,10 +340,11 @@ export async function openCore(
       listener(snapshot())
       return () => listeners.delete(listener)
     },
-    async writeAppCommand(app, value, applied = false) {
+    async writeAppCommand(app, value, applied = false, verify?: () => void) {
       if (!writable || app !== id)
         throw new Error("Launch options are read-only.")
       await serialize(async () => {
+        verify?.()
         if (
           windows &&
           shared &&
@@ -495,6 +503,27 @@ export async function openCore(
     )
   }
   let wasDisabled = !automatic(data)
+  // The optimistic switch changes before native persistence. Cover each
+  // opt-in until schedule() takes over, or its own save fails.
+  const optIns = new Set<() => void>()
+  const stopOptIns = core.settings.store.subscribe(
+    ({ prevVal, currentVal }) => {
+      if (
+        !launcher ||
+        !writable ||
+        automatic(prevVal) ||
+        !automatic(currentVal)
+      )
+        return
+      const finish = core.sync.beginAutomaticApply(id)
+      optIns.add(finish)
+      const release = () => {
+        if (optIns.delete(finish)) finish()
+      }
+      void core.settings.flush().then(release, release)
+    },
+  )
+  let finishAutomaticApply: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
   let disposed = false
@@ -532,6 +561,10 @@ export async function openCore(
   }
   function schedule(typing = false) {
     if (disposed || !writable) return
+    // Include the typing debounce. Superseding edits share the same pending
+    // interval until the latest job completes or fails.
+    if (launcher && automatic(data))
+      finishAutomaticApply ??= core.sync.beginAutomaticApply(id)
     clearTimeout(timer)
     const job = ++revision
     // A discrete edit includes any typed draft and can enter the profile
@@ -589,6 +622,11 @@ export async function openCore(
           body: failure.message,
         })
       })
+      .finally(() => {
+        if (job !== revision) return
+        finishAutomaticApply?.()
+        finishAutomaticApply = undefined
+      })
     return pending
   }
   const stopErrors = core.settings.saveError.subscribe(({ currentVal }) => {
@@ -605,16 +643,21 @@ export async function openCore(
     )
       schedule()
   })
+  const superseded = new Error("Launcher preparation superseded")
   // Desktop already captured Original when opening this profile. Preserve any
   // edits to it. Installing the runner and writing a direct command both
   // require a durable profile before the native compare-and-set.
-  function applyManagedCommand(reviewed: StoreAppSnapshot) {
+  function applyManagedCommand(
+    reviewed: StoreAppSnapshot,
+    eligible?: () => boolean,
+  ) {
     return core.sync.runForProfile(id, async () => {
       await core.settings.flush()
       if (rejectedOriginal) throw rejectedOriginal.error
       const live = snapshot()
       if (
         disposed ||
+        (eligible && !eligible()) ||
         !writable ||
         !reviewed.isAuthoritative ||
         reviewed.appId !== id ||
@@ -629,10 +672,19 @@ export async function openCore(
         throw new Error("Launch options changed or could not be verified")
       const original = current
       let version = revision
+      let saved = core.settings.flush()
       if (original.trim()) await core.settings.saveBackup(id, original)
       function verifyApply() {
+        // Only a newer local edit can replace automatic preparation. Never
+        // turn a rejected backup, stale manual Apply or failed write into a skip.
+        if (
+          eligible &&
+          (saved !== core.settings.flush() || version !== revision)
+        )
+          throw superseded
         if (
           disposed ||
+          (eligible && !eligible()) ||
           version !== revision ||
           current !== original ||
           core.settings.isWritePending()
@@ -651,6 +703,7 @@ export async function openCore(
         })
         // Only the Original update above may advance the scheduled revision.
         version += 1
+        saved = core.settings.flush()
         verifyApply()
       }
       if (shared)
@@ -661,7 +714,7 @@ export async function openCore(
       else localStorage.setItem(key, JSON.stringify(data))
       verifyApply()
       const value = launcher?.command ?? compose(data)
-      await store.writeAppCommand(id, value, true)
+      await store.writeAppCommand(id, value, true, verifyApply)
       failure = undefined
       events.synced()
       return {
@@ -673,9 +726,63 @@ export async function openCore(
       }
     })
   }
+  // Opening a core for inspection is read-only. Only a deliberate visit or
+  // Run requests this operation. Use the same backup and checked setter as
+  // explicit Apply, without turning a failed visit into a failed edit.
+  let preparing: Promise<boolean | "superseded"> | undefined
+  function ensureLauncher(isCurrent: () => boolean, refresh = false) {
+    if (preparing) return preparing
+    if (!launcher || !writable || !automatic(core.settings.store.state))
+      return Promise.resolve(false)
+    const eligible = () =>
+      !disposed &&
+      isCurrent() &&
+      automatic(core.settings.store.state) &&
+      launcherEnabled(account, shortcutId)
+    const finish = core.sync.beginAutomaticApply(id)
+    preparing = (async () => {
+      if (refresh) {
+        const before = current
+        const live = await readOptions(appId, account, true, shortcutId)
+        if (!eligible() || before !== current)
+          throw new Error("Launch options changed or could not be verified")
+        if (live !== current) {
+          // A removed launcher can be reinstalled without replacing Original.
+          // Never absorb a different custom field into an open editor.
+          if (live && launcher.status(live) !== "managed")
+            throw new Error(
+              "App launch options changed. Review them before applying.",
+            )
+          current = live
+          events.updated(live)
+          for (const listener of listeners) listener(snapshot())
+        }
+      }
+      if (!eligible())
+        throw new Error("Launch options changed or could not be verified")
+      const reviewed = snapshot()
+      if (reviewed.status === "unmanaged")
+        await applyManagedCommand(reviewed, eligible)
+      return true
+    })()
+      .catch((error) => {
+        if (error === superseded) return "superseded" as const
+        throw error
+      })
+      .finally(() => {
+        preparing = undefined
+        finish()
+      })
+    return preparing
+  }
   return {
     ...core,
     sync: { ...core.sync, applyManagedCommand },
+    automaticEnabled: () => automatic(core.settings.store.state),
+    ensureLauncher,
+    get preparing() {
+      return preparing
+    },
     appId: id,
     windowsCommands: windows || !shared,
     windowsShortcut,
@@ -741,6 +848,11 @@ export async function openCore(
     dispose() {
       disposed = true
       clearTimeout(timer)
+      finishAutomaticApply?.()
+      finishAutomaticApply = undefined
+      stopOptIns()
+      for (const finish of optIns) finish()
+      optIns.clear()
       stop()
       stopErrors()
       core.settings.dispose()

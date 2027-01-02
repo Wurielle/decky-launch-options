@@ -98,9 +98,11 @@ fn visibility(w: HWND, visible: bool) {
     });
 }
 
-fn minimized(w: HWND) {
-    visibility(w, true);
-    assert_ne!(unsafe { IsIconic(w) }, 0);
+fn started_minimized(w: HWND, shell: bool) {
+    visibility(w, !shell);
+    if !shell {
+        assert_ne!(unsafe { IsIconic(w) }, 0);
+    }
     assert_ne!(unsafe { GetForegroundWindow() }, w);
 }
 
@@ -259,9 +261,9 @@ fn installed_desktop() {
             .success()
     );
     assert!(exe.is_file());
-    let launch = |quiet| {
+    let launch = |login| {
         let mut cmd = Command::new(&exe);
-        if quiet {
+        if login {
             cmd.arg("--autostart");
         }
         App(cmd
@@ -270,11 +272,12 @@ fn installed_desktop() {
             .spawn()
             .unwrap())
     };
+    let shell = !unsafe { GetShellWindow() }.is_null();
     let mut app = launch(false);
-    let main = app.main(true);
-    minimized(main);
+    let main = app.main(!shell);
+    started_minimized(main, shell);
     launch(true).exit();
-    minimized(main);
+    started_minimized(main, shell);
     launch(false).exit();
     restored(main, false);
     let run = user
@@ -291,7 +294,6 @@ fn installed_desktop() {
         (unsafe { IsZoomed(main) } != 0).then_some(())
     });
     post(main, WM_CLOSE, 0, 0);
-    let shell = !unsafe { GetShellWindow() }.is_null();
     if shell {
         visibility(main, false);
         launch(true).exit();
@@ -315,33 +317,44 @@ fn installed_desktop() {
     assert_eq!(saved["maximized"], true);
     assert!(saved["width"].as_f64().unwrap() > 0. && saved["height"].as_f64().unwrap() > 0.);
 
+    // The old icon opt-out must neither suppress the tray nor opt out of
+    // hidden startup. A missing shell still needs an accessible taskbar.
+    let preferences = config.join("desktop-preferences.json");
+    fs::write(
+        &preferences,
+        br#"{"showTrayIcon":false,"closeToTray":true}"#,
+    )
+    .unwrap();
+    let mut quiet = launch(true);
+    let hidden = quiet.main(!shell);
+    started_minimized(hidden, shell);
     if shell {
-        let mut quiet = launch(true);
-        let hidden = quiet.main(false);
         let tray = quiet.window("tray_icon_app");
         post(tray, TRAY_EVENT, 0, WM_LBUTTONUP as isize);
         restored(hidden, true);
         post(hidden, WM_CLOSE, 0, 0);
         visibility(hidden, false);
         tray_action(&quiet, tray, "Quit");
-        quiet.exit();
+    } else {
+        unsafe {
+            ShowWindowAsync(hidden, SW_RESTORE);
+        }
+        restored(hidden, true);
+        post(hidden, WM_CLOSE, 0, 0);
     }
+    quiet.exit();
 
-    // Emulate an external startup opt-out and an explicitly disabled tray.
+    // The startup preference applies to login and ordinary launches alike.
+    // Disabling it must preserve the tray and an external login opt-out.
     assert_eq!(run.get_value::<String, _>(ID).unwrap(), expected);
     run.delete_value(ID).unwrap();
     fs::write(
-        config.join("desktop-preferences.json"),
-        br#"{"showTrayIcon":false,"closeToTray":true}"#,
+        &preferences,
+        br#"{"startMinimized":false,"closeToTray":false}"#,
     )
     .unwrap();
-    let mut fallback = launch(true);
-    let visible = fallback.main(true);
-    minimized(visible);
-    // Exercise taskbar restore directly, without a tray or app callback.
-    unsafe {
-        ShowWindowAsync(visible, SW_RESTORE);
-    }
+    let mut login = launch(true);
+    let visible = login.main(true);
     restored(visible, true);
     unsafe {
         ShowWindowAsync(visible, SW_RESTORE);
@@ -351,7 +364,25 @@ fn installed_desktop() {
     });
     absent(run.get_raw_value(ID));
     post(visible, WM_CLOSE, 0, 0);
-    fallback.exit();
+    login.exit();
+
+    let mut manual = launch(false);
+    let main = manual.main(true);
+    restored(main, false);
+    assert_eq!(client(main), normal);
+    if shell {
+        let tray = manual.window("tray_icon_app");
+        unsafe {
+            ShowWindowAsync(main, SW_MINIMIZE);
+        }
+        wait_for("taskbar minimization", || {
+            (unsafe { IsIconic(main) } != 0).then_some(())
+        });
+        post(tray, TRAY_EVENT, 0, WM_LBUTTONUP as isize);
+        restored(main, false);
+    }
+    post(main, WM_CLOSE, 0, 0);
+    manual.exit();
     assert!(
         Command::new(dir.join("uninstall.exe"))
             .arg("/S")
