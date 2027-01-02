@@ -1,8 +1,15 @@
 import { createMachine, type Service } from "@zag-js/core"
 import type { SettingsService } from "../settings-service.ts"
 import type { Settings } from "../shared.ts"
+import { visibleLaunchOptions } from "../utils/settings.ts"
 
 type Collection = "launchOptions" | "environmentVariableMerges"
+
+function collectionItems(settings: Settings, collection: Collection) {
+  return collection === "launchOptions"
+    ? visibleLaunchOptions(settings)
+    : settings[collection]
+}
 
 interface MasterDetailSchema {
   props: { settings: SettingsService; collection: Collection }
@@ -25,7 +32,10 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
       sync: true,
     })),
     items: bindable(() => ({
-      defaultValue: prop("settings").store.state[prop("collection")],
+      defaultValue: collectionItems(
+        prop("settings").store.state,
+        prop("collection"),
+      ),
     })),
   }),
   effects: ["subscribe"],
@@ -37,9 +47,10 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
   implementations: {
     actions: {
       select({ context, event, prop }) {
-        const exists = prop("settings").store.state[prop("collection")].some(
-          ({ id }) => id === event.id,
-        )
+        const exists = collectionItems(
+          prop("settings").store.state,
+          prop("collection"),
+        ).some(({ id }) => id === event.id)
         context.set("selectedId", exists ? event.id : null)
       },
     },
@@ -48,10 +59,14 @@ export const masterDetailMachine = createMachine<MasterDetailSchema>({
         const settings = prop("settings")
         const collection = prop("collection")
         // Settings may have loaded between creating this machine and starting it.
-        context.set("items", settings.store.state[collection])
+        context.set("items", collectionItems(settings.store.state, collection))
         return settings.store.subscribe(({ currentVal, prevVal }) => {
-          if (currentVal[collection] === prevVal[collection]) return
-          const items = currentVal[collection]
+          if (
+            currentVal[collection] === prevVal[collection] &&
+            currentVal.hiddenLaunchOptions === prevVal.hiddenLaunchOptions
+          )
+            return
+          const items = collectionItems(currentVal, collection)
           context.set("items", items)
           const selected = context.get("selectedId")
           if (selected !== null && !items.some(({ id }) => id === selected)) {

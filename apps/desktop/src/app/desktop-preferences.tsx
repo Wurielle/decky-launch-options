@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react"
 import { ErrorBanner, StateMessage } from "./state-message"
 
 const options = [
-  ["showTrayIcon", "Show tray icon"],
+  ["startMinimized", "Start minimized"],
   ["closeToTray", "Close to tray"],
   ["startAtLogin", "Start at login"],
   ["automaticUpdates", "Check for updates automatically"],
@@ -182,11 +182,11 @@ export type DesktopPreferences = ReturnType<typeof useDesktopPreferences>
 
 export function DesktopSwitches({ desktop }: { desktop: DesktopPreferences }) {
   const { values, failure, loadError, saving } = desktop
-  const tray = useRef<HTMLInputElement>(null)
+  const startMinimized = useRef<HTMLInputElement>(null)
   const retrying = useRef(false)
   useEffect(() => {
     if (retrying.current && !loadError && values) {
-      tray.current?.focus()
+      startMinimized.current?.focus()
       retrying.current = false
     }
   }, [loadError, values])
@@ -211,33 +211,33 @@ export function DesktopSwitches({ desktop }: { desktop: DesktopPreferences }) {
         if (key === "automaticUpdates" && !values.updates) return null
         const disabled =
           key === "closeToTray"
-            ? !values.showTrayIcon || !values.trayAvailable
+            ? !values.trayAvailable
             : key === "startAtLogin" && !values.loginAvailable
         const hint =
-          key === "showTrayIcon"
+          key === "startMinimized"
             ? values.trayError
             : key === "startAtLogin"
               ? values.loginError
               : null
         const error = failure?.key === key ? failure.text : undefined
+        const checked =
+          key === "automaticUpdates" ? !!values.updates?.automatic : values[key]
         return (
           <Stack key={key} gap="1">
             <Switch.Root
               justifyContent="space-between"
-              checked={
-                key === "automaticUpdates"
-                  ? values.updates?.automatic
-                  : values[key]
-              }
+              checked={checked}
               disabled={disabled}
               readOnly={saving}
               onCheckedChange={({ checked }) => void desktop.save(key, checked)}
             >
-              {/* Let the host response update the hidden checkbox as well as
-                  the thumb. A rejected write leaves both at their old value. */}
+              {/* Keep the checkbox at the confirmed value until the host
+                  responds. Cancelling the click can undo a fast response. */}
               <Switch.HiddenInput
-                ref={key === "showTrayIcon" ? tray : undefined}
-                onClick={(event) => event.preventDefault()}
+                ref={key === "startMinimized" ? startMinimized : undefined}
+                onChange={(event) => {
+                  event.currentTarget.checked = checked
+                }}
                 aria-disabled={disabled || saving || undefined}
                 aria-describedby={error || hint ? key + "-message" : undefined}
               />

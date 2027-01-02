@@ -15,6 +15,7 @@ import {
 import { useMachine } from "@zag-js/react"
 import {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
   backupsMachine,
@@ -27,6 +28,7 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  EyeOff,
   Globe,
   Layers,
   Monitor,
@@ -56,7 +58,8 @@ import { quickSelectChoices } from "launch-options-core/machines/launch-option-e
 import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
-import { SearchField } from "./search-field"
+import { PageHeader } from "./page-header"
+import { SearchField, searchResultTitle } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { appSourceLabel, openAppFolder } from "./steam"
@@ -136,13 +139,20 @@ export function Editor(props: EditorProps) {
           Back to apps
         </Button>
         <StateMessage flex="1" role="alert">
-          {notice}
+          {notice?.message}
         </StateMessage>
         <Button onClick={reload}>Reload</Button>
       </HStack>
     )
   return <Details {...props} session={session} />
 }
+
+function useRevealError(error: string | LibraryState["notice"]) {
+  useLayoutEffect(() => {
+    if (error) document.documentElement.scrollTop = 0
+  }, [error])
+}
+
 function Details(props: EditorProps & { session: DesktopCore }) {
   const { session, state, runError } = props
   const { settings, preferences, store, platform, sync, appId, onNotify } =
@@ -171,9 +181,10 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const page = useRef<HTMLDivElement>(null)
   const commandPanel = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const scroller = page.current
+    const scroller = document.documentElement
+    const content = page.current
     const panel = commandPanel.current
-    if (!scroller || !panel) return
+    if (!content || !panel) return
 
     // Remember the user's position before a resize changes the scroll range.
     let atEnd = false
@@ -183,34 +194,24 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 1
     }
     const measure = () => {
-      scroller.style.setProperty(
+      content.style.setProperty(
         "--command-height",
         `${panel.getBoundingClientRect().height}px`,
       )
-      panel.style.setProperty(
-        "--page-gutter",
-        `${scroller.offsetWidth - scroller.clientWidth}px`,
-      )
       if (atEnd)
         scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
-      else if (scroller.contains(document.activeElement))
+      else if (
+        content.contains(document.activeElement) &&
+        !document.activeElement?.closest("header")
+      )
         document.activeElement?.scrollIntoView?.({ block: "nearest" })
     }
-    scroller.addEventListener("scroll", trackEnd)
+    window.addEventListener("scroll", trackEnd)
     measure()
-    // Either measurement can resize the other box. Apply both outside the
-    // observer callback so a scrollbar appearing mid-update cannot loop it.
-    let frame = 0
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(measure)
-    })
-    // A classic scrollbar changes the content width without resizing the box.
-    observer.observe(scroller)
+    const observer = new ResizeObserver(measure)
     observer.observe(panel, { box: "border-box" })
     return () => {
-      cancelAnimationFrame(frame)
-      scroller.removeEventListener("scroll", trackEnd)
+      window.removeEventListener("scroll", trackEnd)
       observer.disconnect()
     }
   }, [activeTab])
@@ -246,11 +247,15 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const ungrouped = { local: api.localItems, global: api.globalItems }
   const draft = session.rejectedOriginal
   const original = draft ?? api.originalLaunchOptions
-  const sectionGroups = term
-    ? ["", ...api.groups]
-    : activeOnly || group
-      ? [group ?? ""]
-      : null
+  const hiddenOnly = activeTab === hiddenViewId
+  const hiddenItems =
+    hiddenOnly || term ? api.hiddenItems.filter(includeRow) : []
+  const sectionGroups =
+    term && !hiddenOnly
+      ? ["", ...api.groups]
+      : activeOnly || group
+        ? [group ?? ""]
+        : null
   const originalField = (term
     ? matches("Original launch options")
     : activeTab === "local" ||
@@ -287,7 +292,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <OptionRow
                 row={row}
                 catalog={settings.store.state.launchOptions}
-                showGroup={acrossGroups}
+                hidden={settings.store.state.hiddenLaunchOptions}
+                groupPosition={
+                  activeTab === activeViewId
+                    ? "above"
+                    : term
+                      ? "inline"
+                      : undefined
+                }
                 showFullName={acrossGroups && groupName !== undefined}
                 api={api}
                 disabled={disabled}
@@ -300,15 +312,110 @@ function Details(props: EditorProps & { session: DesktopCore }) {
       </ul>
     )
   }
-  const error = state.notice || runError
-  // Advanced actions such as selection reset can sit well below the banner.
-  useEffect(() => {
-    if (!error || activeTab !== "__advanced") return
-    const frame = requestAnimationFrame(() =>
-      page.current?.scrollTo?.({ top: 0 }),
-    )
-    return () => cancelAnimationFrame(frame)
-  }, [activeTab, error])
+  const sections =
+    sectionGroups &&
+    api.groupSectionOrder
+      .map((scope) => {
+        // Each group owns its hierarchy, sort order and dropdown IDs.
+        const trees = sectionGroups.flatMap((name) => {
+          const items = activeOnly
+            ? api.activeItems(scope)
+            : (name ? api.groupedItems[name] : ungrouped)[scope]
+          const nodes = optionTree(items, includeRow)
+          return nodes.length ? [renderTree(nodes, name)] : []
+        })
+        const original = scope === "local" && originalField
+        if (!trees.length && !original) return null
+        return (
+          <Stack as="section" gap={optionGap} key={scope}>
+            <Heading {...(term ? searchResultTitle : { size: "sm" as const })}>
+              {scope === "local" ? "Local" : "Global"}
+            </Heading>
+            {original}
+            {trees}
+          </Stack>
+        )
+      })
+      .filter(Boolean)
+  const hiddenRows = hiddenItems.map(
+    ({ launchOption: item, hasHiddenChildren }) => (
+      <HStack {...card} key={item.id} wrap="wrap">
+        <Box flex="1 1 9rem" minW="0" overflowWrap="anywhere">
+          <OptionGroup group={item.group} />
+          <Text fontWeight="semibold" fontSize="sm">
+            {item.name || "Unnamed"}
+          </Text>
+        </Box>
+        {hasHiddenChildren && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => api.unhideOption(item, true)}
+          >
+            Unhide with children
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => api.unhideOption(item)}
+        >
+          Unhide
+        </Button>
+      </HStack>
+    ),
+  )
+  const error = state.notice?.message || runError
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = 0
+  }, [activeTab, query])
+  useRevealError(state.notice)
+  useRevealError(runError)
+  useRevealError(folderError)
+  const notices = (
+    <>
+      {folderError && (
+        <ErrorBanner message={folderError}>
+          <Button size="xs" onClick={() => setFolderError(undefined)}>
+            Dismiss
+          </Button>
+        </ErrorBanner>
+      )}
+      {error && (
+        <ErrorBanner
+          message={
+            draft === undefined
+              ? error
+              : error + " Reload discards the unsaved Original."
+          }
+        >
+          {draft !== undefined && (
+            <Button
+              size="xs"
+              disabled={disabled}
+              onClick={session.retryOriginal}
+            >
+              Retry
+            </Button>
+          )}
+          {state.notice && (
+            <Button size="xs" onClick={state.reload}>
+              Reload
+            </Button>
+          )}
+        </ErrorBanner>
+      )}
+      {!state.editable && (
+        <Alert.Root status="warning">
+          <Alert.Description>
+            {state.game?.readOnlyReason ?? state.library?.ipcStatus}
+          </Alert.Description>
+        </Alert.Root>
+      )}
+    </>
+  )
   return (
     <>
       <Box
@@ -331,71 +438,60 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         <Box
           key={activeTab}
           ref={page}
-          position="absolute"
-          inset="0"
-          px="inherit"
-          overflowY="auto"
+          data-page-content=""
           className={styles.page}
           data-command={showCommand ? "" : undefined}
           onFocus={(event) => {
-            if (event.target.matches(":focus-visible"))
+            if (
+              event.target.matches(":focus-visible") &&
+              !event.target.closest("header")
+            )
               event.target.scrollIntoView?.({ block: "nearest" })
           }}
         >
-          <Stack gap="6" maxW="720px" pb="var(--clearance, 0px)">
-            {folderError && (
-              <ErrorBanner message={folderError}>
-                <Button size="xs" onClick={() => setFolderError(undefined)}>
-                  Dismiss
-                </Button>
-              </ErrorBanner>
-            )}
-            {error && (
-              <ErrorBanner
-                message={
-                  draft === undefined
-                    ? error
-                    : error + " Reload discards the unsaved Original."
-                }
-              >
-                {draft !== undefined && (
-                  <Button
-                    size="xs"
-                    disabled={disabled}
-                    onClick={session.retryOriginal}
-                  >
-                    Retry
-                  </Button>
-                )}
-                {state.notice && (
-                  <Button size="xs" onClick={state.reload}>
-                    Reload
-                  </Button>
-                )}
-              </ErrorBanner>
-            )}
-            {!state.editable && (
-              <Alert.Root status="warning">
-                <Alert.Description>
-                  {state.game?.readOnlyReason ?? state.library?.ipcStatus}
-                </Alert.Description>
-              </Alert.Root>
-            )}
+          <Stack gap="6" maxW="720px" pb="var(--focus-bottom, 0px)">
             {activeTab === "__presets" ? (
               <AppPresets
                 session={session}
                 disabled={disabled}
+                notices={notices}
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
               />
-            ) : activeTab === "__advanced" ? (
-              <Advanced api={api} session={session} disabled={disabled} />
-            ) : (
+            ) : hiddenOnly ? (
               <>
-                <HStack gap="3">
+                <PageHeader>
                   <SearchField
                     shortcut
                     label="Search launch options"
+                    value={query}
+                    update={setQuery}
+                  />
+                </PageHeader>
+                {notices}
+                <Stack gap={optionGap}>
+                  {hiddenRows.length ? (
+                    hiddenRows
+                  ) : (
+                    <StateMessage>
+                      {api.hiddenItems.length
+                        ? "No matching hidden launch options."
+                        : "No hidden launch options."}
+                    </StateMessage>
+                  )}
+                </Stack>
+              </>
+            ) : activeTab === "__advanced" ? (
+              <>
+                {notices}
+                <Advanced api={api} session={session} disabled={disabled} />
+              </>
+            ) : (
+              <>
+                <PageHeader gap="3">
+                  <SearchField
+                    shortcut
+                    label="Search launch options and presets"
                     value={query}
                     update={setQuery}
                   />
@@ -411,7 +507,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                       Add launch option
                     </Box>
                   </Button>
-                </HStack>
+                </PageHeader>
+                {notices}
                 {api.showInactiveAutoManageWarning && (
                   <Alert.Root status="warning" flexWrap="wrap">
                     <Alert.Content
@@ -421,8 +518,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     >
                       <Alert.Title>Inactive</Alert.Title>
                       <Alert.Description>
-                        {api.scopeLabel} is off and the DLO command is not
-                        present in the app&apos;s launch options.
+                        {api.inactiveMessage}
                       </Alert.Description>
                     </Alert.Content>
                     {api.showApply && (
@@ -430,7 +526,11 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                         ref={inactiveApply}
                         size="xs"
                         ms="auto"
-                        disabled={disabled || !!prompt}
+                        disabled={
+                          disabled ||
+                          !!prompt ||
+                          session.sync.isAutomaticApplyPending(appId)
+                        }
                         onClick={(event) => {
                           restoreApplyFocus.current =
                             document.activeElement === event.currentTarget
@@ -442,45 +542,39 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     )}
                   </Alert.Root>
                 )}
-                <Stack gap={optionGap}>
-                  {sectionGroups ? (
+                {sections ? (
+                  !!sections.length && (
                     <Stack gap="6" flexShrink="0">
-                      {api.groupSectionOrder.map((scope) => {
-                        // Each group owns its hierarchy, sort order and dropdown IDs.
-                        const trees = sectionGroups.flatMap((name) => {
-                          const items = activeOnly
-                            ? api.activeItems(scope)
-                            : (name ? api.groupedItems[name] : ungrouped)[scope]
-                          const nodes = optionTree(items, includeRow)
-                          return nodes.length ? [renderTree(nodes, name)] : []
-                        })
-                        const original = scope === "local" && originalField
-                        if (!trees.length && !original) return null
-                        return (
-                          <Stack as="section" gap={optionGap} key={scope}>
-                            <Heading size="sm">
-                              {scope === "local" ? "Local" : "Global"}
-                            </Heading>
-                            {original}
-                            {trees}
-                          </Stack>
-                        )
-                      })}
+                      {sections}
                     </Stack>
-                  ) : (
-                    <>
-                      {originalField}
-                      {renderTree(
-                        optionTree(
-                          activeTab === "local"
-                            ? api.localItems
-                            : api.globalItems,
-                          includeRow,
-                        ),
-                      )}
-                    </>
-                  )}
-                </Stack>
+                  )
+                ) : (
+                  <Stack gap={optionGap}>
+                    {originalField}
+                    {renderTree(
+                      optionTree(
+                        activeTab === "local"
+                          ? api.localItems
+                          : api.globalItems,
+                        includeRow,
+                      ),
+                    )}
+                  </Stack>
+                )}
+                {term && (
+                  <AppPresets
+                    session={session}
+                    disabled={disabled}
+                    term={term}
+                    hasOptions={!!sections?.length || !!hiddenRows.length}
+                  />
+                )}
+                {!!hiddenRows.length && (
+                  <Stack as="section" gap={optionGap}>
+                    <Heading {...searchResultTitle}>Hidden</Heading>
+                    {hiddenRows}
+                  </Stack>
+                )}
               </>
             )}
           </Stack>
@@ -688,7 +782,13 @@ function GroupDialog({
         disabled={disabled}
         onClick={() =>
           setReview(
-            !next ? "ungroup" : api.groups.includes(next) ? "merge" : "rename",
+            !next
+              ? "ungroup"
+              : settings.store.state.launchOptions.some(
+                    (item) => item.group === next,
+                  )
+                ? "merge"
+                : "rename",
           )
         }
       >
@@ -729,18 +829,18 @@ function AppPanel({
           name,
           id: api.groupTabId(name),
           Icon: Layers,
+          remove: () => api.requestDeleteGroup(name),
         })),
-      ].map(({ name, id, Icon }) => ({
-        name,
-        id,
-        Icon,
-        select: () => api.selectTab(id),
-        remove:
-          id === activeViewId || id === "local" || id === "global"
-            ? undefined
-            : () => api.requestDeleteGroup(name),
+        { name: "Hidden", id: hiddenViewId, Icon: EyeOff },
+      ].map((row) => ({
+        ...row,
+        select: () => api.selectTab(row.id),
       })),
-    [state.session, state.session?.settings.store.state.launchOptions],
+    [
+      state.session,
+      state.session?.settings.store.state.launchOptions,
+      state.session?.settings.store.state.hiddenLaunchOptions,
+    ],
   )
   const [groupsQuery, setGroupsQuery] = useState("")
   const [openingFolder, setOpeningFolder] = useState(false)
@@ -770,9 +870,7 @@ function AppPanel({
   )
   return (
     <Stack
-      position="absolute"
-      insetInlineStart="var(--page-x)"
-      insetY="var(--page-y)"
+      className={styles.panel}
       w="var(--panel-width)"
       zIndex="1"
       bg="bg.panel"
@@ -836,11 +934,16 @@ function AppPanel({
           </HStack>
         </Box>
       </HStack>
-      <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap}>
+      <Stack px="3" pb="3" flex="1" minH="0" gap={panelGap} overflowY="auto">
         <DesktopTooltip label={`Run ${game.name}`}>
           <Button
             w="full"
-            disabled={locked || running || !!state.libraryError}
+            disabled={
+              locked ||
+              running ||
+              api.state === "applying" ||
+              !!state.libraryError
+            }
             loading={running}
             onClick={onRun}
           >
@@ -863,12 +966,14 @@ function AppPanel({
             update={setGroupsQuery}
           />
         </HStack>
-        <Stack gap={panelGap} overflowY="auto" flex="1" minH="0">
+        <Stack gap={panelGap} className={styles.groups}>
           {matches.map(({ id, ...row }) => (
             <GroupRow
               key={id}
               {...row}
-              count={api.tabCounts[id]}
+              count={
+                id === hiddenViewId ? api.hiddenItems.length : api.tabCounts[id]
+              }
               selected={group === id}
               disabled={disabled}
               onRenameGroup={onRenameGroup}
@@ -958,7 +1063,9 @@ const GroupRow = memo(function GroupRow({
           data-group-tab=""
           aria-pressed={selected}
           aria-label={
-            remove && name === "Active" ? `Active group ${count}` : undefined
+            remove && (name === "Active" || name === "Hidden")
+              ? `${name} group ${count}`
+              : undefined
           }
           onClick={select}
         >
@@ -1013,6 +1120,14 @@ function activateOption(event: MouseEvent<HTMLDivElement>) {
 
 const optionControlSize = "sm"
 
+function OptionGroup({ group }: { group?: string }) {
+  return group ? (
+    <Text fontSize="xs" color={muted}>
+      {group}
+    </Text>
+  ) : null
+}
+
 // The core rebuilds row objects and actions on each snapshot. Its actions
 // capture the immutable catalog, including choices outside the visible group.
 // Refresh every row when that catalog changes, otherwise only affected rows.
@@ -1020,8 +1135,9 @@ const OptionRow = memo(
   OptionRowView,
   (a, b) =>
     a.catalog === b.catalog &&
+    a.hidden === b.hidden &&
     a.api.showCommands === b.api.showCommands &&
-    a.showGroup === b.showGroup &&
+    a.groupPosition === b.groupPosition &&
     a.showFullName === b.showFullName &&
     a.disabled === b.disabled &&
     a.onEdit === b.onEdit &&
@@ -1035,7 +1151,7 @@ const OptionRow = memo(
 )
 function OptionRowView({
   row,
-  showGroup,
+  groupPosition,
   showFullName,
   api,
   disabled,
@@ -1043,7 +1159,8 @@ function OptionRowView({
 }: {
   row: Row
   catalog: Row["launchOption"][]
-  showGroup: boolean
+  hidden?: string[]
+  groupPosition?: "above" | "inline"
   showFullName: boolean
   api: Api
   disabled: boolean
@@ -1074,6 +1191,7 @@ function OptionRowView({
       _checked={{ bg: "bg.active" }}
     >
       <Box flex="1" minW="0" overflowWrap="anywhere">
+        {groupPosition === "above" && <OptionGroup group={item.group} />}
         <Text fontWeight="semibold" fontSize="sm">
           {label !== displayName && (
             <Box as="span" color={muted}>
@@ -1081,7 +1199,7 @@ function OptionRowView({
             </Box>
           )}
           {displayName}
-          {showGroup && item.group && (
+          {groupPosition === "inline" && item.group && (
             <Box
               as="span"
               ms="2"
@@ -1155,6 +1273,10 @@ function OptionRowView({
             if (api.canEditOption(id)) onEdit(id)
           },
           Duplicate: () => api.duplicateOption(id),
+          Hide: () => api.hideOption(item),
+          ...(row.hasChildren && {
+            "Hide with children": () => api.hideOption(item, true),
+          }),
           Remove: () => api.requestDeleteOption(id),
         }}
       />
@@ -1255,7 +1377,10 @@ function Advanced({
                       />
                       <Button
                         alignSelf="end"
-                        disabled={disabled}
+                        disabled={
+                          disabled ||
+                          session.sync.isAutomaticApplyPending(session.appId)
+                        }
                         onClick={api.apply}
                       >
                         Apply

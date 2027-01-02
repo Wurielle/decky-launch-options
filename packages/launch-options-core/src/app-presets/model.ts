@@ -2,7 +2,7 @@ import { isEqual } from "es-toolkit"
 import { launchOptionFactory, profileFactory } from "../shared.ts"
 import { parseRecipes } from "../recipe-store/recipes.ts"
 import type { LaunchOption, Recipe, Settings } from "../shared.ts"
-import { getLaunchOptionState, ownValue } from "../utils/settings.ts"
+import { getLaunchOptionState, isHidden, ownValue } from "../utils/settings.ts"
 import type { SavedStore } from "../recipe-store/store.ts"
 
 export interface PresetReference {
@@ -10,7 +10,9 @@ export interface PresetReference {
   launchOptionId: string
 }
 
-export type PresetSkip = PresetReference & { reason?: "global-preference" }
+export type PresetSkip = PresetReference & {
+  reason?: "global-preference" | "hidden"
+}
 
 export interface PresetDefinition {
   id: string
@@ -196,6 +198,7 @@ export function resolvePreset(
   )
   const selected: LaunchOption[] = []
   const missing: PresetReference[] = []
+  const hidden: PresetReference[] = []
   const protectedOptions: {
     reference: PresetReference
     option: LaunchOption
@@ -214,6 +217,10 @@ export function resolvePreset(
     const option =
       imported ?? previews.find((item) => item.id === reference.launchOptionId)
     if (option) {
+      if (isHidden(settings, option)) {
+        hidden.push(reference)
+        continue
+      }
       if (option.valueId && dropdowns.has(option.valueId))
         throw new Error(
           `Conflicting preset choices for ${option.name || option.valueId}.`,
@@ -226,7 +233,7 @@ export function resolvePreset(
       else if (!globalOption) missing.push(reference)
     } else missing.push(reference)
   }
-  return { selected, missing, protectedOptions }
+  return { selected, missing, protectedOptions, hidden }
 }
 
 export function isPresetSelected(
@@ -234,9 +241,10 @@ export function isPresetSelected(
   settings: Settings,
   profileKey = preset.appid,
 ): boolean {
-  const { selected, missing } = resolvePreset(preset, settings)
+  const { selected, missing, hidden } = resolvePreset(preset, settings)
   return (
     !missing.length &&
+    !hidden.length &&
     selected.every((option) =>
       getLaunchOptionState(settings, profileKey, option.id),
     )
@@ -305,6 +313,10 @@ export function applyPreset(
   const { selected, missing, protectedOptions } = current
   const skipped: PresetSkip[] = [
     ...missing,
+    ...current.hidden.map((reference) => ({
+      ...reference,
+      reason: "hidden" as const,
+    })),
     ...protectedOptions
       .filter(
         ({ option }) => !getLaunchOptionState(settings, profileKey, option.id),

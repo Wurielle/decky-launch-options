@@ -109,6 +109,11 @@ export function normalizeSettings(
     (nextSettings?.profiles != null &&
       (!isRecord(nextSettings.profiles) ||
         !Object.values(nextSettings.profiles).every(validProfile))) ||
+    (nextSettings?.hiddenLaunchOptions !== undefined &&
+      (!Array.isArray(nextSettings.hiddenLaunchOptions) ||
+        !nextSettings.hiddenLaunchOptions.every(
+          (key) => typeof key === "string",
+        ))) ||
     !Array.isArray(nextSettings?.launchOptions ?? []) ||
     !Array.isArray(environmentVariableMerges)
   )
@@ -140,6 +145,9 @@ export function normalizeSettings(
   }
   return {
     profiles,
+    ...(nextSettings?.hiddenLaunchOptions && {
+      hiddenLaunchOptions: nextSettings.hiddenLaunchOptions,
+    }),
     launchOptions: launchOptions.map((item) => ({
       ...item,
       name: item.name ?? "",
@@ -166,6 +174,10 @@ export function mergeAccountSettings(
 ) {
   const { profiles, ...catalog } = normalizeSettings(current)
   const { profiles: imported, ...previous } = normalizeSettings(legacy)
+  // Older desktop copies have no visibility decision. Inherit only a missing
+  // field, keeping explicit lists (including []) subject to conflict checks.
+  if (previous.hiddenLaunchOptions === undefined && catalog.hiddenLaunchOptions)
+    previous.hiddenLaunchOptions = catalog.hiddenLaunchOptions
   const conflict = (
     existing: Record<string, unknown>,
     incoming: Record<string, unknown>,
@@ -194,6 +206,24 @@ export function mergeAccountSettings(
     ...catalog,
     profiles: { ...imported, ...profiles },
   }
+}
+
+// Opaque IDs may be identical across the two namespaces. Keep these keys
+// in sync with run.py. Reimporting definitions never rewrites this list.
+export function launchOptionKey(item: Pick<LaunchOption, "id" | "valueId">) {
+  return item.valueId ? "value:" + item.valueId : "option:" + item.id
+}
+
+export function isHidden(settings: Settings, item: LaunchOption) {
+  return !!settings.hiddenLaunchOptions?.includes(launchOptionKey(item))
+}
+
+export function visibleLaunchOptions(settings: Settings) {
+  if (!settings.hiddenLaunchOptions?.length) return settings.launchOptions
+  const hidden = new Set(settings.hiddenLaunchOptions)
+  return settings.launchOptions.filter(
+    (item) => !hidden.has(launchOptionKey(item)),
+  )
 }
 
 // A row represents either a single toggle or the entire dropdown. Resolve
@@ -291,6 +321,17 @@ export function getSelectedValueIdLaunchOptionId(
   appid: string,
   valueId: string,
 ): string | null {
+  if (settings.hiddenLaunchOptions?.includes("value:" + valueId)) return null
+  return underlyingDropdownChoice(settings, appid, valueId)
+}
+
+// Import reconciliation needs the choice that Unhide would restore, even
+// though the dropdown currently contributes no selection or command.
+export function underlyingDropdownChoice(
+  settings: Settings,
+  appid: string,
+  valueId: string,
+): string | null {
   const siblings = settings.launchOptions.filter(
     (item) => item.valueId === valueId,
   )
@@ -331,7 +372,7 @@ export function getLaunchOptionState(
   const launchOption = settings.launchOptions.find(
     (item) => item.id === launchOptionId,
   )
-  if (!launchOption) return false
+  if (!launchOption || isHidden(settings, launchOption)) return false
 
   if (launchOption.valueId) {
     return (

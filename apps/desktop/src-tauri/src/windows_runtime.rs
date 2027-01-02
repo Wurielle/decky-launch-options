@@ -17,6 +17,7 @@ pub(crate) const ASSETS: &[(&str, &[u8])] =
 // Retain prior hashes from windows-assets.sha256 here
 // on upgrades. Never trust a version number or manifest in the user's profile.
 const PREVIOUS: &str = "\
+09bb5939b7180ef4a9b2685611eb3a1943cc5e6772b0ef699b930f4eafc60c9c  .dlo/run.py
 755f44d0e1029b72e536b41804b3ce0e2ec844f2d3ef7466cf4cc24dad56b72b  .dlo/run.py
 ae4e9bbd5ec31b0eb96c4878dc8682a8bcb0bd01d7e85ad5e1609615cc6cfa36  .dlo/run.py
 0868176f00c1e5d5da0df34845b1550158b526c62b982871471b1f09c97e2c39  .dlo/run.py

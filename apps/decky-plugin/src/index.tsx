@@ -165,8 +165,9 @@ export default definePlugin(() => {
       // left in the reload handoff with the bare launcher.
       const appids = Object.keys(settings.profiles).filter(isSteamProfileKey)
       void Promise.allSettled(
-        appids.map((appid) =>
-          launchOptionsSyncService.runForProfile(appid, async () => {
+        appids.map((appid) => {
+          const finish = launchOptionsSyncService.beginAutomaticApply(appid)
+          const recover = async () => {
             if (!launchOptionsLifecycle.active || retiredHandoffs.has(appid))
               return
             if (legacy?.has(appid)) return legacy.recover(appid)
@@ -198,8 +199,11 @@ export default definePlugin(() => {
             // profile is still waiting for its turn in the queue.
             if (confirmed && launchOptionsLifecycle.active && restored?.[appid])
               retiredHandoffs.add(appid)
-          }),
-        ),
+          }
+          return launchOptionsSyncService
+            .runForProfile(appid, recover)
+            .finally(finish)
+        }),
       )
     })
     .catch((error) => {

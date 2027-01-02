@@ -14,10 +14,10 @@ import {
   clearProfileState,
   getCopyLabel,
   getCopyValueId,
-  getSelectedValueIdLaunchOptionId,
   launchOptionTargets,
   normalizeFallbackValues,
   ownValue,
+  underlyingDropdownChoice,
 } from "../utils/settings.ts"
 import type { SetSettings } from "./types.ts"
 
@@ -287,7 +287,7 @@ function preserveOff(
         delete profile.state[item.id]
         const valueId = destinations?.get(item.id)?.valueId
         if (!valueId) continue
-        const selected = getSelectedValueIdLaunchOptionId(draft, key, valueId)
+        const selected = underlyingDropdownChoice(draft, key, valueId)
         if (selected && !leaving.has(selected))
           selections.push({ key, valueId, selected, id: item.id })
       }
@@ -297,7 +297,7 @@ function preserveOff(
   // Preserve it only for affected apps, without reordering other users' lists.
   return () => {
     for (const { key, valueId, selected, id } of selections) {
-      const current = getSelectedValueIdLaunchOptionId(draft, key, valueId)
+      const current = underlyingDropdownChoice(draft, key, valueId)
       const profile = draft.profiles[key]
       // Keep the opt-out if this global is detached again. The explicit
       // destination choice takes precedence while they share a dropdown.

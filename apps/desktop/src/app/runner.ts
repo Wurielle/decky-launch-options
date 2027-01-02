@@ -9,6 +9,7 @@ import { profileFactory, type Settings } from "launch-options-core/shared"
 import {
   mergeAccountSettings,
   normalizeSettings,
+  visibleLaunchOptions,
 } from "launch-options-core/utils"
 import { isSteamAccount } from "launch-options-core/account-preferences"
 import { matchesWindowsDirectCommand, steamCommand } from "./options"
@@ -51,7 +52,7 @@ export function previewRunnerCommand(id: string, draft: Settings) {
     appId: Number(id),
     settings: {
       profiles: profile ? { [id]: profile } : {},
-      launchOptions: draft.launchOptions,
+      launchOptions: visibleLaunchOptions(draft),
       environmentVariableMerges: draft.environmentVariableMerges,
     },
   })

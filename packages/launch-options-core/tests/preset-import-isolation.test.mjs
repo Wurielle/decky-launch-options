@@ -116,6 +116,25 @@ function runtime(settings, appid) {
   return JSON.parse(result.stdout)
 }
 
+test("preset imports and apply skip an entire hidden dropdown even with old selections", async () => {
+  const input = original()
+  input.hiddenLaunchOptions = ["value:render"]
+  input.profiles[1903340] = { state: { low: true }, originalLaunchOptions: "" }
+  const f = fixture(input)
+  await f.import()
+  const before = structuredClone(f.settings.profiles)
+  assert.equal(isPresetSelected(preset, f.settings), false)
+  const result = await f.actions.applyAppPreset(preset)
+  assert.equal(result.selected, 0)
+  assert.equal(result.skipped[0].reason, "hidden")
+  assert.deepEqual(f.settings.profiles, before)
+  assert.equal(
+    getSelectedValueIdLaunchOptionId(f.settings, "1903340", "render"),
+    null,
+  )
+  assert.equal(runtime(f.settings, "1903340")[1].QUALITY, undefined)
+})
+
 test("catalog imports update existing IDs across stores and branches while preserving global and app selections", async () => {
   const { produce } = await import("immer")
   const input = {

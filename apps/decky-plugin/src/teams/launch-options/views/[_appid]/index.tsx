@@ -25,19 +25,28 @@ import { UpdateLaunchOptionForm } from "../../../../components/update-launch-opt
 import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launch-option-group-form"
 import {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
 } from "launch-options-core/machines"
 import { AddLaunchOptionRow } from "../../components/add-launch-option-row"
 import { InactiveAutoManageWarning } from "../../components/inactive-auto-manage-warning"
-import { LaunchOptionList } from "../../components/launch-option-list"
+import {
+  LaunchOptionList,
+  optionLabel,
+} from "../../components/launch-option-list"
 import { LaunchOptionsBackupsModal } from "../../components/launch-options-backups-modal"
 import { ModalWrapper } from "../../components/modal-wrapper"
 
 type AppApi = ReturnType<typeof connectAppLaunchOptions>
 
 function applyDisabled(api: AppApi) {
-  return api.state !== "ready" || api.readOnly || !!api.pendingConfirmation
+  return (
+    api.state !== "ready" ||
+    api.readOnly ||
+    api.automaticApplyPending ||
+    !!api.pendingConfirmation
+  )
 }
 
 // Keep badge styling local: Steam beta no longer exports its TabCount CSS map.
@@ -151,9 +160,9 @@ function OptionsTab({
       key={focusTarget?.version ?? 0}
       style={{ height: "100%" }}
     >
-      {api.showInactiveAutoManageWarning && api.scopeLabel && (
+      {api.showInactiveAutoManageWarning && (
         <InactiveAutoManageWarning
-          scopeLabel={api.scopeLabel}
+          message={api.inactiveMessage}
           onApply={api.showApply ? api.apply : undefined}
           disabled={applyDisabled(api)}
         />
@@ -227,6 +236,44 @@ function OptionsTab({
           items={id === "local" ? api.localItems : api.globalItems}
         />
       )}
+    </LaunchOptionFocusList>
+  )
+}
+
+function HiddenTab({ api }: { api: AppApi }) {
+  if (!api.hiddenItems.length)
+    return <div style={{ textAlign: "center" }}>No hidden launch options.</div>
+  return (
+    <LaunchOptionFocusList style={{ height: "100%" }}>
+      {api.hiddenItems.map(({ launchOption: item, hasHiddenChildren }) => (
+        <Field
+          key={item.id}
+          label={optionLabel(item.name || "Unnamed", item.group)}
+          childrenLayout="inline"
+          childrenContainerWidth="max"
+        >
+          <Focusable
+            style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
+          >
+            {hasHiddenChildren && (
+              <DialogButton
+                style={{ minWidth: "initial", width: "auto" }}
+                disabled={applyDisabled(api)}
+                onClick={() => api.unhideOption(item, true)}
+              >
+                Unhide with children
+              </DialogButton>
+            )}
+            <DialogButton
+              style={{ minWidth: "initial", width: "auto" }}
+              disabled={applyDisabled(api)}
+              onClick={() => api.unhideOption(item)}
+            >
+              Unhide
+            </DialogButton>
+          </Focusable>
+        </Field>
+      ))}
     </LaunchOptionFocusList>
   )
 }
@@ -470,6 +517,11 @@ function AppLaunchOptions({ appId }: { appId: string }) {
             ...api.groups.map((group) =>
               optionsTab(api.groupTabId(group), group, group),
             ),
+            {
+              id: hiddenViewId,
+              title: "Hidden",
+              content: readyToShow && <HiddenTab api={api} />,
+            },
           ]}
         />
       </div>

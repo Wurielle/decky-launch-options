@@ -128,12 +128,15 @@ async function shortcutPage(t) {
   const render = appPage(id, { api })
   const warning = (tab = "Local") => {
     const [row] = render(tab)
-    if (!row?.scopeLabel) return
+    if (!row?.message) return
     const [title, body, controls] = row.type(row).children
     assert.equal(title.children.children, "Inactive")
     assert.equal(
-      body.children.join(""),
-      "Auto-manage Non-Steam App Launch Options is off and the DLO command is not present in the app's launch options.",
+      body.children,
+      app.prefs.state.autoManageByScope["steam-non-steam"] &&
+        !api().disableAutoManage
+        ? "The DLO command is missing from this app's launch options."
+        : "Auto-manage Non-Steam App Launch Options is off and the DLO command is not present in the app's launch options.",
     )
     if (!controls) return {}
     const list = controls.type(controls)
@@ -224,6 +227,29 @@ test("Inactive Apply respects unavailable actions, pending dialogs and stale com
   actor.stop()
 })
 
+test("Inactive waits for verified shortcut data even after a skipped automatic Apply", async (t) => {
+  const { actor, warning, changeField, writes, prefs, sync } =
+    await shortcutPage(t)
+  prefs.setState((state) => {
+    state.autoManageByScope["steam-non-steam"] = true
+  })
+  await settle()
+  assert.equal(warning().button.disabled, false)
+  changeField(undefined)
+  await settle()
+  await sync.autoApplyIfEligible(id)
+  assert.equal(warning(), undefined)
+  changeField(original)
+  await settle()
+  assert.deepEqual(writes, [])
+  warning().button.onClick()
+  await settle()
+  assert.deepEqual(writes, [info.COMMAND])
+  assert.equal(warning(), undefined)
+  assert.equal(prefs.state.autoManageByScope["steam-non-steam"], true)
+  actor.stop()
+})
+
 test("Inactive Apply preserves a shortcut on backup denial and allows retry", async (t) => {
   const { actor, warning, platform, writes, notes, api, prefs } =
     await shortcutPage(t)
@@ -231,7 +257,7 @@ test("Inactive Apply preserves a shortcut on backup denial and allows retry", as
     state.autoManageByScope["steam-non-steam"] = true
   })
   await settle()
-  assert.equal(warning(), undefined)
+  assert.equal(warning().button.disabled, false)
   api().setDisableAutoManage(true)
   await settle()
   const before = structuredClone(platform.data)
