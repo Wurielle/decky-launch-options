@@ -59,7 +59,7 @@ import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { PageHeader } from "./page-header"
-import { SearchField } from "./search-field"
+import { SearchField, searchResultTitle } from "./search-field"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { appSourceLabel, openAppFolder } from "./steam"
@@ -247,11 +247,15 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const ungrouped = { local: api.localItems, global: api.globalItems }
   const draft = session.rejectedOriginal
   const original = draft ?? api.originalLaunchOptions
-  const sectionGroups = term
-    ? ["", ...api.groups]
-    : activeOnly || group
-      ? [group ?? ""]
-      : null
+  const hiddenOnly = activeTab === hiddenViewId
+  const hiddenItems =
+    hiddenOnly || term ? api.hiddenItems.filter(includeRow) : []
+  const sectionGroups =
+    term && !hiddenOnly
+      ? ["", ...api.groups]
+      : activeOnly || group
+        ? [group ?? ""]
+        : null
   const originalField = (term
     ? matches("Original launch options")
     : activeTab === "local" ||
@@ -324,7 +328,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         if (!trees.length && !original) return null
         return (
           <Stack as="section" gap={optionGap} key={scope}>
-            <Heading size="sm">
+            <Heading {...(term ? searchResultTitle : { size: "sm" as const })}>
               {scope === "local" ? "Local" : "Global"}
             </Heading>
             {original}
@@ -333,6 +337,36 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         )
       })
       .filter(Boolean)
+  const hiddenRows = hiddenItems.map(
+    ({ launchOption: item, hasHiddenChildren }) => (
+      <HStack {...card} key={item.id} wrap="wrap">
+        <Box flex="1 1 9rem" minW="0" overflowWrap="anywhere">
+          <OptionGroup group={item.group} />
+          <Text fontWeight="semibold" fontSize="sm">
+            {item.name || "Unnamed"}
+          </Text>
+        </Box>
+        {hasHiddenChildren && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => api.unhideOption(item, true)}
+          >
+            Unhide with children
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => api.unhideOption(item)}
+        >
+          Unhide
+        </Button>
+      </HStack>
+    ),
+  )
   const error = state.notice?.message || runError
   useLayoutEffect(() => {
     document.documentElement.scrollTop = 0
@@ -424,42 +458,29 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
               />
-            ) : activeTab === hiddenViewId ? (
-              <Stack gap={optionGap}>
-                {!api.hiddenItems.length && (
-                  <StateMessage>No hidden launch options.</StateMessage>
-                )}
-                {api.hiddenItems.map(
-                  ({ launchOption: item, hasHiddenChildren }) => (
-                    <HStack {...card} key={item.id} wrap="wrap">
-                      <Box flex="1 1 9rem" minW="0" overflowWrap="anywhere">
-                        <OptionGroup group={item.group} />
-                        <Text fontWeight="semibold" fontSize="sm">
-                          {item.name || "Unnamed"}
-                        </Text>
-                      </Box>
-                      {hasHiddenChildren && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={disabled}
-                          onClick={() => api.unhideOption(item, true)}
-                        >
-                          Unhide with children
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={disabled}
-                        onClick={() => api.unhideOption(item)}
-                      >
-                        Unhide
-                      </Button>
-                    </HStack>
-                  ),
-                )}
-              </Stack>
+            ) : hiddenOnly ? (
+              <>
+                <PageHeader>
+                  <SearchField
+                    shortcut
+                    label="Search launch options"
+                    value={query}
+                    update={setQuery}
+                  />
+                </PageHeader>
+                {notices}
+                <Stack gap={optionGap}>
+                  {hiddenRows.length ? (
+                    hiddenRows
+                  ) : (
+                    <StateMessage>
+                      {api.hiddenItems.length
+                        ? "No matching hidden launch options."
+                        : "No hidden launch options."}
+                    </StateMessage>
+                  )}
+                </Stack>
+              </>
             ) : activeTab === "__advanced" ? (
               <>
                 {notices}
@@ -545,8 +566,14 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     session={session}
                     disabled={disabled}
                     term={term}
-                    hasOptions={!!sections?.length}
+                    hasOptions={!!sections?.length || !!hiddenRows.length}
                   />
+                )}
+                {!!hiddenRows.length && (
+                  <Stack as="section" gap={optionGap}>
+                    <Heading {...searchResultTitle}>Hidden</Heading>
+                    {hiddenRows}
+                  </Stack>
                 )}
               </>
             )}
@@ -802,16 +829,12 @@ function AppPanel({
           name,
           id: api.groupTabId(name),
           Icon: Layers,
+          remove: () => api.requestDeleteGroup(name),
         })),
-      ].map(({ name, id, Icon }) => ({
-        name,
-        id,
-        Icon,
-        select: () => api.selectTab(id),
-        remove:
-          id === activeViewId || id === "local" || id === "global"
-            ? undefined
-            : () => api.requestDeleteGroup(name),
+        { name: "Hidden", id: hiddenViewId, Icon: EyeOff },
+      ].map((row) => ({
+        ...row,
+        select: () => api.selectTab(row.id),
       })),
     [
       state.session,
@@ -948,7 +971,9 @@ function AppPanel({
             <GroupRow
               key={id}
               {...row}
-              count={api.tabCounts[id]}
+              count={
+                id === hiddenViewId ? api.hiddenItems.length : api.tabCounts[id]
+              }
               selected={group === id}
               disabled={disabled}
               onRenameGroup={onRenameGroup}
@@ -988,18 +1013,6 @@ function AppPanel({
           >
             <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced
-          </Button>
-          <Button
-            w="full"
-            justifyContent="start"
-            variant="ghost"
-            color="fg"
-            aria-pressed={group === hiddenViewId}
-            _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
-            onClick={() => api.selectTab(hiddenViewId)}
-          >
-            <EyeOff color={group === hiddenViewId ? undefined : muted} />
-            Hidden
           </Button>
         </Stack>
       </Stack>
@@ -1050,7 +1063,9 @@ const GroupRow = memo(function GroupRow({
           data-group-tab=""
           aria-pressed={selected}
           aria-label={
-            remove && name === "Active" ? `Active group ${count}` : undefined
+            remove && (name === "Active" || name === "Hidden")
+              ? `${name} group ${count}`
+              : undefined
           }
           onClick={select}
         >

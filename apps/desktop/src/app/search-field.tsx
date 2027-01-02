@@ -1,11 +1,19 @@
 import {
   HStack,
+  IconButton,
   Input,
   InputGroup,
   Kbd,
   type InputProps,
 } from "@chakra-ui/react"
-import { Search } from "lucide-react"
+import { Search, X } from "lucide-react"
+import { useRef } from "react"
+
+export const searchResultTitle = {
+  textStyle: "md",
+  fontWeight: "semibold",
+  fontFamily: "inherit",
+} as const
 
 // Allow room for the placeholder even when the adjacent Add button has a label.
 const narrowField = "@container (width < 20rem)"
@@ -33,6 +41,7 @@ export function SearchField({
   shortcut,
   ...props
 }: SearchFieldProps) {
+  const input = useRef<HTMLInputElement>(null)
   const showHint = shortcut && !value
   return (
     <InputGroup
@@ -40,26 +49,44 @@ export function SearchField({
       minW="0"
       containerType="inline-size"
       startElement={<Search size={16} color="var(--dlo-muted)" />}
-      endElementProps={{ pointerEvents: "none" }}
+      endElementProps={value ? { px: "1" } : { pointerEvents: "none" }}
       endElement={
-        showHint && (
-          <HStack
-            as="span"
-            aria-hidden="true"
-            hideBelow="lg"
-            css={{ [narrowField]: { display: "none" } }}
-            gap="1"
+        value ? (
+          <IconButton
+            type="button"
+            aria-label="Clear search"
+            aria-description={label}
+            variant="ghost"
+            size="xs"
             color="fg.muted"
-            fontSize="sm"
+            onClick={() => {
+              update("")
+              input.current?.focus({ preventScroll: true })
+            }}
           >
-            <Kbd {...searchKey}>Ctrl</Kbd>
-            <span>+</span>
-            <Kbd {...searchKey}>F</Kbd>
-          </HStack>
+            <X />
+          </IconButton>
+        ) : (
+          showHint && (
+            <HStack
+              as="span"
+              aria-hidden="true"
+              hideBelow="lg"
+              css={{ [narrowField]: { display: "none" } }}
+              gap="1"
+              color="fg.muted"
+              fontSize="sm"
+            >
+              <Kbd {...searchKey}>Ctrl</Kbd>
+              <span>+</span>
+              <Kbd {...searchKey}>F</Kbd>
+            </HStack>
+          )
         )
       }
     >
       <Input
+        ref={input}
         type="search"
         autoComplete="off"
         bg="bg.control"
@@ -71,10 +98,11 @@ export function SearchField({
         aria-label={label}
         placeholder={label}
         _placeholder={{ color: "fg.muted" }}
-        pe={showHint ? { lg: "6rem" } : undefined}
-        css={
-          showHint ? { [narrowField]: { paddingInlineEnd: "3" } } : undefined
-        }
+        pe={value ? "10" : showHint ? { lg: "6rem" } : undefined}
+        css={{
+          "&::-webkit-search-cancel-button": { display: "none" },
+          ...(showHint && { [narrowField]: { paddingInlineEnd: "3" } }),
+        }}
         value={value}
         onChange={(event) => update(event.target.value)}
         {...props}

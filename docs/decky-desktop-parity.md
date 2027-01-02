@@ -50,7 +50,8 @@ the option name. Ungrouped options have no extra line.
 - **Hide** in a row's action menu hides the whole control. Show **Hide with children**
   for parents. Use the full source hierarchy even when the view is flat or filtered.
   Save immediately, leaving profiles and hierarchy preferences intact.
-- Keep **Hidden** last after all other tabs. Show one row per hidden control,
+- Keep **Hidden** last on Decky. Follow the [desktop group order](#accepted-differences)
+  on desktop. Show one row per hidden control,
   with **Unhide** for just that row. When a hidden control has hidden descendants,
   place **Unhide with children** before **Unhide** so **Unhide** stays at the
   right edge of every row. **Unhide with children** restores the whole tree in
@@ -255,7 +256,12 @@ Desktop browser previews keep store data in the current tab across reloads.
   and allow one delayed recheck if Steam's **Last played** is unchanged.
   Keep the platform tab orders. The
   audited plugin puts Advanced and Presets before Local, Global and groups.
-  Desktop lists Active, Local, Global and groups above Presets and Advanced.
+  Desktop lists **Active**, **Local**, **Global**, all named groups, then
+  **Hidden** in the scrollable group list. Keep **Presets** and **Advanced**
+  separately below it. **Search groups** filters the list including **Hidden**.
+  The built-in **Hidden** row counts hidden controls once per switch or
+  dropdown and has no group actions. A named group called Hidden keeps its
+  own selections, active count and actions.
 - **Desktop scrolling.** Scroll the document in both library views and on
   every app details tab. Keep the sidebar visible and **Settings** pinned.
   Keep **All apps** or the current store heading, count, **Refresh library**,
@@ -270,8 +276,9 @@ Desktop browser previews keep store data in the current tab across reloads.
   top. Skip the transition when reduced motion is enabled.
 
   Keep the app name and **Back to apps** visible while scrolling details.
-  Pin **Search launch options and presets** with **Add launch option**, or
-  **Search presets** with **Refresh presets** and **Preset actions**.
+  Pin **Search launch options and presets** with **Add launch option**,
+  **Search launch options** alone on Hidden, or **Search presets** with
+  **Refresh presets** and **Preset actions**.
   Switching tabs or editing a search shows the first result. Keep the last
   result and keyboard focus clear of **Current launch command**. Anchor it
   below the options or beside them in wide windows. Long command output,
@@ -280,18 +287,40 @@ Desktop browser previews keep store data in the current tab across reloads.
 - **Desktop search.** Keep group search separate. On Active, Local, Global
   and named groups, **Search launch options and presets** matches option
   names and display names across groups, the **Original launch options**
-  label and preset names for this app. Show matching options first, then
-  **Game presets** before **Global presets** within each saved store.
-  **Search presets** on Presets matches only preset names. Both fields
-  ignore surrounding whitespace and case. Ctrl+F or Meta+F focuses the
-  field outside dialogs. Clearing restores the current tab. Switching tabs
-  or apps clears the query. **Use** opens the same preset review from
-  either field. Import and apply remain separate actions.
+  label and preset names for this app. For a nonblank query show matching
+  visible options first, then **Game presets** before **Global presets**
+  within each saved store. Show matching hidden controls under **Hidden**
+  after all stores' preset results. In combined search, match **Local**,
+  **Global** and **Hidden** to the store names in size and weight
+  (Chakra `md`, semibold). Keep the smaller preset labels within each store.
+  Omit empty sections. Unfiltered option tabs exclude hidden controls.
+
+  On Hidden, **Search launch options** matches only hidden controls across
+  groups. In both searches show each hidden control once with its group
+  above the name when present. Offer only **Unhide** and, where applicable,
+  **Unhide with children**. Include descendants outside the results. After
+  recovery keep the query and refresh results. Restored matches move into
+  the visible sections in combined search. Hidden controls never contribute
+  to active counts or commands.
+
+  **Search presets** on Presets matches only preset names. All three details
+  searches ignore surrounding whitespace and case. Ctrl+F or Meta+F focuses
+  the main field outside dialogs. Switching tabs or apps clears the query.
+  **Use** opens the same preset review from either preset search. Import
+  and apply remain separate actions.
+
+  Show **Clear search** for every nonempty search field, including
+  **Search apps by name or ID**, **Search groups** and **Search recipes**.
+  Clicking it or pressing Enter or Space on the button clears only that
+  field, returns focus to it and restores the current view's results.
+  Show the shortcut hint only on empty fields that support it.
 
   | Trigger | Message | Action |
   | --- | --- | --- |
-  | Waiting for preset results without a preset match | `Loading presets` (spinner label) | Keep matching launch options available. |
-  | Neither an option nor a preset matches on details | `No matching launch options or presets.` | Change or clear the search. |
+  | Waiting for preset results without a preset match | `Loading presets` (spinner label) | Keep visible and hidden matches available. |
+  | No visible option, hidden control or preset matches in combined search | `No matching launch options or presets.` | Change or clear the search. |
+  | Hidden controls exist but none matches on Hidden | `No matching hidden launch options.` | Change or clear the search. |
+  | No controls are hidden, even if a query remains after recovery | `No hidden launch options.` | Hide an option from its action menu to list it here. |
   | Presets exist but the Presets filter excludes all of them | `No matching presets.` | Change or clear the search. |
   | Presets has no definitions for this app | `No presets found for this app.` | Retry with **Refresh presets**. |
   | **Search recipes** in Recipe store excludes all recipes | `No matching recipes.` | Change or clear the recipe search. |
