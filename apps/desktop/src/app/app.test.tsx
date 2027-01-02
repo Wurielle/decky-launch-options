@@ -1159,7 +1159,8 @@ test("opens only the selected app folder from search and Advanced without runnin
   expect(api.open_app_folder).toHaveBeenCalledExactlyOnceWith({ appId: 100 })
   await waitFor(() => expect(folder.disabled).toBe(false))
   expect(
-    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+    screen.getByLabelText<HTMLInputElement>("Search launch options and presets")
+      .value,
   ).toBe("Original")
 
   fireEvent.click(button("Back to apps"))
@@ -2265,6 +2266,9 @@ test("opens only the clicked picker from named and cross-group rows", async () =
   expect(searchPicker.getAttribute("aria-expanded")).toBe("true")
   expect(searchPicker.textContent).toBe("Low")
   fireEvent.click(searchPicker)
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { hidden: true })).toBeNull(),
+  )
   fireEvent.click(button("Video mode actions"))
   const menu = await screen.findByRole("menu")
   expect(getComputedStyle(menu).fontFamily).toContain("Inter Variable")
@@ -3122,7 +3126,7 @@ test("previews saved opt-outs without duplicating the original and uses Steam wh
 test("shows the find shortcut only on the empty main search and respects dialogs", async () => {
   start()
   await openEditor()
-  const search = screen.getByLabelText("Search launch options")
+  const search = screen.getByLabelText("Search launch options and presets")
   const groups = screen.getByLabelText("Search groups")
   expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+f Meta+f")
   expect(groups.hasAttribute("aria-keyshortcuts")).toBe(false)
@@ -3174,7 +3178,7 @@ test("scrolls the full details surface with a capped options stack and an anchor
     await notifyResize(page)
     expect(panel.style.getPropertyValue("--page-gutter")).toBe(gutter + "px")
   }
-  const search = screen.getByLabelText("Search launch options")
+  const search = screen.getByLabelText("Search launch options and presets")
   expect(stack.contains(search)).toBe(true)
   expect(stack.contains(screen.getByLabelText("Overlay"))).toBe(true)
   expect(page.contains(button("Run"))).toBe(false)
@@ -3263,7 +3267,7 @@ test("keeps nested siblings together and removes disconnected branches when filt
   expect(row("Temperature").parentElement?.closest("li")).toBe(row("CPU"))
   expect(row("CPU").parentElement?.closest("li")).toBe(row("Tools"))
   expect(row("Tools").contains(row("Other"))).toBe(false)
-  fireEvent.change(screen.getByLabelText("Search launch options"), {
+  fireEvent.change(screen.getByLabelText("Search launch options and presets"), {
     target: { value: "Temperature" },
   })
   expect(row("Temperature").parentElement?.closest("li")).toBeNull()
@@ -3277,7 +3281,7 @@ async function selectGroup(name: string) {
   return tab
 }
 const searchOptions = (value: string) =>
-  fireEvent.change(screen.getByLabelText("Search launch options"), {
+  fireEvent.change(screen.getByLabelText("Search launch options and presets"), {
     target: { value },
   })
 const scopeHeadings = () =>
@@ -3683,7 +3687,8 @@ test("places group actions beside named tabs and edits the clicked group during 
   expect(selected.getAttribute("aria-pressed")).toBe("true")
   expect(target.getAttribute("aria-pressed")).toBe("false")
   expect(
-    screen.getByLabelText<HTMLInputElement>("Search launch options").value,
+    screen.getByLabelText<HTMLInputElement>("Search launch options and presets")
+      .value,
   ).toBe("FPS")
   expect(
     screen.getByText(
@@ -4214,6 +4219,8 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
   ).toBeTruthy()
   fillCatalog("Search recipes", "NDER")
   expect(screen.queryByText("Alpha")).toBeNull()
+  fillCatalog("Search recipes", "")
+  expect(button("Alpha")).toBeTruthy()
   fireEvent.click(button("Renderer pack"))
   const review = await recipeReview()
   await screen.findByText("-off")
@@ -4338,6 +4345,76 @@ function mockQualityPreset(api: ReturnType<typeof start>, ids = ["renderer"]) {
   }))
 }
 
+test("details and Presets search independently, clear on navigation and keep recipe results separate", async () => {
+  const api = start()
+  mockQualityPreset(api)
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Quality limit", group: "Graphics" }),
+      ],
+    }),
+  )
+  await openEditor()
+  searchOptions("   ")
+  expect(api.read_store_json).not.toHaveBeenCalled()
+  searchOptions("  uALi  ")
+  expect(section("Local").getByLabelText("Quality limit")).toBeTruthy()
+  await screen.findByLabelText("Use Quality")
+  expect(screen.queryByLabelText("Preset actions")).toBeNull()
+  searchOptions("limit")
+  expect(screen.queryByText("Game presets")).toBeNull()
+  expect(screen.queryByText(/No matching/)).toBeNull()
+  searchOptions("Renderer pack")
+  expect(
+    screen.getByText("No matching launch options or presets."),
+  ).toBeTruthy()
+  expect(screen.queryByText("Renderer pack")).toBeNull()
+  searchOptions("")
+  expect(editor().value).toBe("-current")
+  searchOptions("Quality")
+  await selectGroup("Presets")
+  const search = screen.getByRole<HTMLInputElement>("searchbox", {
+    name: "Search presets",
+  })
+  expect(search.value).toBe("")
+  fireEvent.keyDown(window, { key: "f", metaKey: true })
+  expect(document.activeElement).toBe(search)
+  const filter = (value: string) =>
+    fireEvent.change(search, { target: { value } })
+  filter("limit")
+  expect(screen.getByText("No matching presets.")).toBeTruthy()
+  expect(screen.queryByLabelText("Quality limit")).toBeNull()
+  expect(screen.queryByText("Game presets")).toBeNull()
+  filter("  ALi ")
+  expect(button("Use Quality")).toBeTruthy()
+  filter("zzz")
+  filter("")
+  expect(button("Use Quality")).toBeTruthy()
+  expect(api.read_store_json).toHaveBeenCalledTimes(3)
+  filter("zzz")
+  await selectGroup("Local")
+  expect(editor().value).toBe("-current")
+  await selectGroup("Presets")
+  expect(button("Use Quality")).toBeTruthy()
+  filter("zzz")
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByLabelText("Edit launch options for Lighthouse"),
+  )
+  await waitForOptions("-current")
+  api.read_store_json.mockResolvedValue({ status: 404 })
+  searchOptions("Quality")
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Loading presets")).toBeNull(),
+  )
+  expect(screen.getByLabelText("Quality limit")).toBeTruthy()
+  expect(screen.queryByText(/No matching/)).toBeNull()
+  expect(screen.queryByText("Use")).toBeNull()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+}, 20000)
+
 test("game presets recover missing recipes without selecting them and reset only the current app after applying", async () => {
   // jsdom has no layout. Chakra checks button dimensions before moving focus.
   vi.spyOn(HTMLButtonElement.prototype, "offsetWidth", "get").mockReturnValue(
@@ -4357,7 +4434,7 @@ test("game presets recover missing recipes without selecting them and reset only
     }),
   )
   await openEditor()
-  fireEvent.click(button("Presets"))
+  searchOptions("Quality")
   fireEvent.click(await screen.findByText("Use"))
   await screen.findByText("Read first")
   const heading = within(screen.getByRole("dialog")).getByRole("heading")
@@ -4388,6 +4465,10 @@ test("game presets recover missing recipes without selecting them and reset only
   await expectSuccessToast("Applied Quality preset", "1 launch option applied")
   await screen.findByLabelText("Preset selected")
   await waitFor(() => expect(read().profiles["100"].state.renderer).toBe(true))
+  await selectGroup("Presets")
+  fireEvent.change(screen.getByLabelText("Search presets"), {
+    target: { value: "qual" },
+  })
   async function openPresetReset() {
     fireEvent.click(button("Preset actions"))
     fireEvent.click(

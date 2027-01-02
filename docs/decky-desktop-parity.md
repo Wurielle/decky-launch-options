@@ -214,8 +214,27 @@ Desktop browser previews keep store data in the current tab across reloads.
   Keep the platform tab orders. The
   audited plugin puts Advanced and Presets before Local, Global and groups.
   Desktop lists Active, Local, Global and groups above Presets and Advanced.
-- **Desktop tools.** Keep Active, group search, cross-group launch option
-  search and the **Current launch command** preview. When expanded, use
+- **Desktop search.** Keep group search separate. On Active, Local, Global
+  and named groups, **Search launch options and presets** matches option
+  names and display names across groups, the **Original launch options**
+  label and preset names for this app. Show matching options first, then
+  **Game presets** before **Global presets** within each saved store.
+  **Search presets** on Presets matches only preset names. Both fields
+  ignore surrounding whitespace and case. Ctrl+F or Meta+F focuses the
+  field outside dialogs. Clearing restores the current tab. Switching tabs
+  or apps clears the query. **Use** opens the same preset review from
+  either field. Import and apply remain separate actions.
+
+  | Trigger | Message | Action |
+  | --- | --- | --- |
+  | Waiting for preset results without a preset match | `Loading presets` (spinner label) | Keep matching launch options available. |
+  | Neither an option nor a preset matches on details | `No matching launch options or presets.` | Change or clear the search. |
+  | Presets exist but the Presets filter excludes all of them | `No matching presets.` | Change or clear the search. |
+  | Presets has no definitions for this app | `No presets found for this app.` | Retry with **Refresh presets**. |
+  | **Search recipes** in Recipe store excludes all recipes | `No matching recipes.` | Change or clear the recipe search. |
+
+- **Desktop tools.** Keep Active and the **Current launch command** preview.
+  When expanded, use
   [Python composition](../run.py) if automatic management is on for this
   app or its field already contains the managed launcher. Otherwise show
   the current manual field. Windows shortcuts always preview the direct
