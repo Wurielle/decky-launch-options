@@ -503,6 +503,26 @@ export async function openCore(
     )
   }
   let wasDisabled = !automatic(data)
+  // The optimistic switch changes before native persistence. Cover each
+  // opt-in until schedule() takes over, or its own save fails.
+  const optIns = new Set<() => void>()
+  const stopOptIns = core.settings.store.subscribe(
+    ({ prevVal, currentVal }) => {
+      if (
+        !launcher ||
+        !writable ||
+        automatic(prevVal) ||
+        !automatic(currentVal)
+      )
+        return
+      const finish = core.sync.beginAutomaticApply(id)
+      optIns.add(finish)
+      const release = () => {
+        if (optIns.delete(finish)) finish()
+      }
+      void core.settings.flush().then(release, release)
+    },
+  )
   let finishAutomaticApply: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
@@ -623,6 +643,7 @@ export async function openCore(
     )
       schedule()
   })
+  const superseded = new Error("Launcher preparation superseded")
   // Desktop already captured Original when opening this profile. Preserve any
   // edits to it. Installing the runner and writing a direct command both
   // require a durable profile before the native compare-and-set.
@@ -654,9 +675,16 @@ export async function openCore(
       let saved = core.settings.flush()
       if (original.trim()) await core.settings.saveBackup(id, original)
       function verifyApply() {
+        // Only a newer local edit can replace automatic preparation. Never
+        // turn a rejected backup, stale manual Apply or failed write into a skip.
+        if (
+          eligible &&
+          (saved !== core.settings.flush() || version !== revision)
+        )
+          throw superseded
         if (
           disposed ||
-          (eligible && (!eligible() || saved !== core.settings.flush())) ||
+          (eligible && !eligible()) ||
           version !== revision ||
           current !== original ||
           core.settings.isWritePending()
@@ -701,7 +729,7 @@ export async function openCore(
   // Opening a core for inspection is read-only. Only a deliberate visit or
   // Run requests this operation. Use the same backup and checked setter as
   // explicit Apply, without turning a failed visit into a failed edit.
-  let preparing: Promise<boolean> | undefined
+  let preparing: Promise<boolean | "superseded"> | undefined
   function ensureLauncher(isCurrent: () => boolean, refresh = false) {
     if (preparing) return preparing
     if (!launcher || !writable || !automatic(core.settings.store.state))
@@ -736,10 +764,15 @@ export async function openCore(
       if (reviewed.status === "unmanaged")
         await applyManagedCommand(reviewed, eligible)
       return true
-    })().finally(() => {
-      preparing = undefined
-      finish()
-    })
+    })()
+      .catch((error) => {
+        if (error === superseded) return "superseded" as const
+        throw error
+      })
+      .finally(() => {
+        preparing = undefined
+        finish()
+      })
     return preparing
   }
   return {
@@ -817,6 +850,9 @@ export async function openCore(
       clearTimeout(timer)
       finishAutomaticApply?.()
       finishAutomaticApply = undefined
+      stopOptIns()
+      for (const finish of optIns) finish()
+      optIns.clear()
       stop()
       stopErrors()
       core.settings.dispose()

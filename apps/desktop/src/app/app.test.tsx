@@ -5603,30 +5603,71 @@ test("details Run protects an outside edit after a successful visit", async () =
   await waitForOptions("-current")
 })
 
-test("an Original edit while the automatic backup is pending survives and installs the launcher once", async () => {
+test.each(["Run", "close", "Run retry"])(
+  "%s drains the Original edit that supersedes automatic Apply and installs the launcher once",
+  async (action) => {
+    const api = startLauncher("-current", linuxRunner)
+    const { pending, resume } = pauseWrite()
+    const retry = action === "Run retry"
+    if (retry) api.runner_history.mockRejectedValueOnce("Backup unavailable")
+    api.runner_history.mockReturnValueOnce(pending)
+    await openEditor()
+    if (retry) {
+      await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
+      fireEvent.click(button("Run"))
+    }
+    await waitFor(() =>
+      expect(api.runner_history).toHaveBeenCalledTimes(retry ? 2 : 1),
+    )
+    expect(editor().readOnly).toBe(false)
+    change("-edited")
+    await waitForOptions("-edited")
+    if (action === "Run") fireEvent.click(button("Run"))
+    if (action === "close") await requestClose()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => resume())
+    const finish = action === "close" ? api.finish_window_close : api.run_app
+    await waitFor(() => expect(finish).toHaveBeenCalledOnce())
+    if (action !== "close") {
+      expect(api.get_live_launch_options).toHaveBeenCalledTimes(retry ? 3 : 2)
+      expect(api.run_app).toHaveBeenCalledWith(gameIdentity)
+    } else expect(api.cancel_window_close).not.toHaveBeenCalled()
+    expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+      finish.mock.invocationCallOrder[0],
+    )
+    const { change: saved } = api.save_runner_settings.mock.lastCall![0]
+    expect(
+      JSON.parse(saved.settings).profiles[game.appId].originalLaunchOptions,
+    ).toBe("-edited")
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: "-current",
+      expectedSettings: saved.settings,
+      launchOptions: "~/.dlo/run %command%",
+    })
+    await waitForOptions("-edited")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText(/Failed to apply DLO command/)).toBeNull()
+  },
+)
+
+test("a real backup failure still stops Run when an edit supersedes the visit", async () => {
   const api = startLauncher("-current", linuxRunner)
   const { pending, resume } = pauseWrite()
-  api.runner_history.mockReturnValueOnce(pending)
+  api.runner_history.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Backup unavailable")
+  })
   await openEditor()
   await waitFor(() => expect(api.runner_history).toHaveBeenCalledOnce())
-  expect(editor().readOnly).toBe(false)
   change("-edited")
   await waitForOptions("-edited")
+  fireEvent.click(button("Run"))
   await act(async () => resume())
+  await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
   await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
-  const { change: saved } = api.save_runner_settings.mock.lastCall![0]
-  expect(
-    JSON.parse(saved.settings).profiles[game.appId].originalLaunchOptions,
-  ).toBe("-edited")
-  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
-    ...gameIdentity,
-    expectedValue: "-current",
-    expectedSettings: saved.settings,
-    launchOptions: "~/.dlo/run %command%",
-  })
-  await waitForOptions("-edited")
-  expect(screen.queryByText("Inactive")).toBeNull()
-  expect(screen.queryByText(/Failed to apply DLO command/)).toBeNull()
+  expect(api.run_app).not.toHaveBeenCalled()
 })
 
 test("close waits for the automatic backup and checked writes but cancels a joined details Run", async () => {
@@ -5950,8 +5991,12 @@ test.each(["rejected", "switched back"])(
     fireEvent.click(toggle)
     await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledOnce())
     expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(false)
+    expect(button("Apply").disabled).toBe(true)
     expect(api.save_launch_options).not.toHaveBeenCalled()
     if (reason === "switched back") fireEvent.click(toggle)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
     await act(async () => resume())
     if (reason === "rejected") await screen.findByText(/Settings refused/)
     else {
@@ -5962,10 +6007,13 @@ test.each(["rejected", "switched back"])(
           .disableAutoManageLaunchOptions,
       ).toBe(true)
     }
-    expect(toggle.checked).toBe(true)
-    await selectGroup("Local")
     await screen.findByText("Inactive")
     await waitForOptions("--saved")
+    await selectGroup("Advanced")
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/Disable "Auto-manage/).checked,
+    ).toBe(true)
+    expect(button("Apply").disabled).toBe(false)
     expect(api.save_launch_options).not.toHaveBeenCalled()
   },
 )

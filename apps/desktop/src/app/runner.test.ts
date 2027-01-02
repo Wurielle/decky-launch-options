@@ -373,6 +373,19 @@ test("only resets an exact managed Steam value after opting out and with no Orig
   expect(core.previewSource()).toBe("")
 })
 
+test("Linux tracks an optimistic opt-in immediately and releases it on disposal", async () => {
+  const { core, apply } = await setup("", {
+    profiles: { "7": { disableAutoManageLaunchOptions: true } },
+  })
+  core.settings.actions.setAppDisableAutoManageLaunchOptions("7", false)
+  expect(core.sync.isAutomaticApplyPending("7")).toBe(true)
+  core.dispose()
+  expect(core.sync.isAutomaticApplyPending("7")).toBe(false)
+  await expect(core.settings.flush()).rejects.toThrow("disposed")
+  expect(core.sync.isAutomaticApplyPending("7")).toBe(false)
+  expect(apply).not.toHaveBeenCalled()
+})
+
 test("reverts the saved Original without losing profile state or capturing the runner", async () => {
   const { core, snapshot, apply, file } = await setup(command, {
     ...catalog,

@@ -174,11 +174,9 @@ function controls(inputs: Inputs) {
     !!scope &&
     !!prop("settings").persisted() &&
     unmanaged &&
+    !automaticApplyPending &&
     (automatic
-      ? canApply &&
-        !readOnly &&
-        !capabilities.directCommand &&
-        !automaticApplyPending
+      ? canApply && !readOnly && !capabilities.directCommand
       : canManuallyChange)
   return {
     capabilities,

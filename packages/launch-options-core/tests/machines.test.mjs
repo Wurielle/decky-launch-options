@@ -175,6 +175,24 @@ for (const reason of [
   )
 }
 
+test("opting back out keeps Inactive hidden until launcher readiness settles", async (t) => {
+  const { api, sync, store, events } = await disabledApp(t)
+  const gate = Promise.withResolvers()
+  store.isLauncherReady = () => gate.promise
+  api().setDisableAutoManage(false)
+  await settle()
+  api().setDisableAutoManage(true)
+  await settle()
+  assert.equal(api().disableAutoManage, true)
+  assert.equal(sync.isAutomaticApplyPending(profileKey), true)
+  assert.equal(api().showInactiveAutoManageWarning, false)
+  gate.resolve(true)
+  await settle()
+  assert.equal(sync.isAutomaticApplyPending(profileKey), false)
+  assert.equal(api().showInactiveAutoManageWarning, true)
+  assert.deepEqual(events, ["save", "save"])
+})
+
 test("a failed opt-out cannot turn a replayed no-op into an opt-in", async (t) => {
   const { api, store, events, platform, messages } = await disabledApp(t)
   store.capabilities.applyOnEnable = false

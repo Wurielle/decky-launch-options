@@ -52,7 +52,7 @@ export function useLibrary() {
   const active = useRef<DesktopCore | Catalog>()
   const opening = useRef<Promise<void>>()
   const launch = useRef(0)
-  const preparingRun = useRef<Promise<boolean>>()
+  const preparingRun = useRef<ReturnType<DesktopCore["ensureLauncher"]>>()
   const latestLibrary = useRef<LibrarySnapshot>()
   const request = useRef(0)
   const refreshList = useRef<() => void>()
@@ -374,11 +374,17 @@ export function useLibrary() {
         if (game && session) {
           const visit = session.preparing
           if (visit) await visit
-          drainingEdits = true
-          await session.flush()
-          if (!current() || attempt !== launch.current) return
-          drainingEdits = false
-          managed = await session.ensureLauncher(current, true)
+          // A local edit may replace either the visit or Run's own Apply.
+          // Drain that edit before checking the live field again.
+          let result
+          do {
+            drainingEdits = true
+            await session.flush()
+            if (!current() || attempt !== launch.current) return
+            drainingEdits = false
+            result = await session.ensureLauncher(current, true)
+          } while (result === "superseded")
+          managed = result
           drainingEdits = true
           await session.flush()
         } else if (
@@ -399,7 +405,9 @@ export function useLibrary() {
             )
           preparingRun.current = prepareListRun(app, library.activeUser, valid)
           try {
-            managed = await preparingRun.current
+            const result = await preparingRun.current
+            if (result === "superseded") return
+            managed = result
           } finally {
             preparingRun.current = undefined
           }
