@@ -15,6 +15,7 @@ import {
 import { useMachine } from "@zag-js/react"
 import {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
   backupsMachine,
@@ -27,6 +28,7 @@ import {
   ChevronDown,
   ChevronUp,
   FolderOpen,
+  EyeOff,
   Globe,
   Layers,
   Monitor,
@@ -287,6 +289,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <OptionRow
                 row={row}
                 catalog={settings.store.state.launchOptions}
+                hidden={settings.store.state.hiddenLaunchOptions}
                 showGroup={acrossGroups}
                 showFullName={acrossGroups && groupName !== undefined}
                 api={api}
@@ -388,6 +391,37 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
               />
+            ) : activeTab === hiddenViewId ? (
+              <Stack gap={optionGap}>
+                {!api.hiddenItems.length && (
+                  <StateMessage>No hidden launch options.</StateMessage>
+                )}
+                {api.hiddenItems.map(({ launchOption: item }) => (
+                  <HStack {...card} key={item.id}>
+                    <Text
+                      flex="1"
+                      fontWeight="semibold"
+                      fontSize="sm"
+                      overflowWrap="anywhere"
+                    >
+                      {item.name || "Unnamed"}
+                      {item.group && (
+                        <Box as="span" ms="2" fontSize="xs" color={muted}>
+                          {item.group}
+                        </Box>
+                      )}
+                    </Text>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      onClick={() => api.unhideOption(item)}
+                    >
+                      Unhide
+                    </Button>
+                  </HStack>
+                ))}
+              </Stack>
             ) : activeTab === "__advanced" ? (
               <Advanced api={api} session={session} disabled={disabled} />
             ) : (
@@ -688,7 +722,13 @@ function GroupDialog({
         disabled={disabled}
         onClick={() =>
           setReview(
-            !next ? "ungroup" : api.groups.includes(next) ? "merge" : "rename",
+            !next
+              ? "ungroup"
+              : settings.store.state.launchOptions.some(
+                    (item) => item.group === next,
+                  )
+                ? "merge"
+                : "rename",
           )
         }
       >
@@ -740,7 +780,11 @@ function AppPanel({
             ? undefined
             : () => api.requestDeleteGroup(name),
       })),
-    [state.session, state.session?.settings.store.state.launchOptions],
+    [
+      state.session,
+      state.session?.settings.store.state.launchOptions,
+      state.session?.settings.store.state.hiddenLaunchOptions,
+    ],
   )
   const [groupsQuery, setGroupsQuery] = useState("")
   const [openingFolder, setOpeningFolder] = useState(false)
@@ -909,6 +953,18 @@ function AppPanel({
             <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced
           </Button>
+          <Button
+            w="full"
+            justifyContent="start"
+            variant="ghost"
+            color="fg"
+            aria-pressed={group === hiddenViewId}
+            _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
+            onClick={() => api.selectTab(hiddenViewId)}
+          >
+            <EyeOff color={group === hiddenViewId ? undefined : muted} />
+            Hidden
+          </Button>
         </Stack>
       </Stack>
     </Stack>
@@ -1020,6 +1076,7 @@ const OptionRow = memo(
   OptionRowView,
   (a, b) =>
     a.catalog === b.catalog &&
+    a.hidden === b.hidden &&
     a.api.showCommands === b.api.showCommands &&
     a.showGroup === b.showGroup &&
     a.showFullName === b.showFullName &&
@@ -1043,6 +1100,7 @@ function OptionRowView({
 }: {
   row: Row
   catalog: Row["launchOption"][]
+  hidden?: string[]
   showGroup: boolean
   showFullName: boolean
   api: Api
@@ -1155,6 +1213,10 @@ function OptionRowView({
             if (api.canEditOption(id)) onEdit(id)
           },
           Duplicate: () => api.duplicateOption(id),
+          Hide: () => api.hideOption(item),
+          ...(row.hasChildren && {
+            "Hide with children": () => api.hideOption(item, true),
+          }),
           Remove: () => api.requestDeleteOption(id),
         }}
       />

@@ -4,10 +4,14 @@ import { FaEllipsisV } from "react-icons/fa"
 export function LaunchOptionActionButton({
   onEdit,
   onDuplicate,
+  onHide,
+  onHideWithChildren,
   onDelete,
 }: {
   onEdit: () => void
   onDuplicate: () => void
+  onHide?: () => void
+  onHideWithChildren?: () => void
   onDelete: () => void
 }) {
   const showActions = (event: any) => {
@@ -21,6 +25,12 @@ export function LaunchOptionActionButton({
       <Menu label="Launch option actions" onCancel={() => menu.Hide()}>
         <MenuItem onSelected={runAction(onEdit)}>Edit</MenuItem>
         <MenuItem onSelected={runAction(onDuplicate)}>Duplicate</MenuItem>
+        {onHide && <MenuItem onSelected={runAction(onHide)}>Hide</MenuItem>}
+        {onHideWithChildren && (
+          <MenuItem onSelected={runAction(onHideWithChildren)}>
+            Hide with children
+          </MenuItem>
+        )}
         <MenuItem tone="destructive" onSelected={runAction(onDelete)}>
           Remove
         </MenuItem>

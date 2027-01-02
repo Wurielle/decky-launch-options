@@ -17,6 +17,7 @@ FILES = ("run.py", "shared.py", "dlor-run.sh", "dlo-run.sh")
 # Byte identities of released sources, not a version supplied by another file.
 # When changing a runtime file, retain its previous digest here.
 OLD_PYTHON = {
+    "09bb5939b7180ef4a9b2685611eb3a1943cc5e6772b0ef699b930f4eafc60c9c",  # b232ed2
     "755f44d0e1029b72e536b41804b3ce0e2ec844f2d3ef7466cf4cc24dad56b72b",  # 0c3c3a3
     "ae4e9bbd5ec31b0eb96c4878dc8682a8bcb0bd01d7e85ad5e1609615cc6cfa36",  # 208fea9
     "0868176f00c1e5d5da0df34845b1550158b526c62b982871471b1f09c97e2c39",  # 25eb976

@@ -42,6 +42,20 @@ separate patch to that revision. Verify upstream and deployed builds separately.
   `Do you want to remove 2 launch options?` with the actual name or count
   and correct singular or plural.
 
+#### Hidden launch options
+
+- **Hide** in a row's action menu hides the whole control. Show **Hide with children**
+  for parents. Use the full source hierarchy even when the view is flat or filtered.
+  Save immediately, leaving profiles and hierarchy preferences intact.
+- Keep **Hidden** last after all other tabs. Show one row per hidden control,
+  with **Unhide** for just that row. Show `No hidden launch options.` when empty.
+  A failed change uses **Failed to save launch options** and restores the previous list.
+  A stale menu reports `Launch options changed. Review them and try again.`
+- In the shared catalog, `hiddenLaunchOptions` holds `option:<id>` for switches and
+  `value:<valueId>` for dropdowns. Imports update definitions without changing these
+  keys. Skip hidden choices in preset review and application, selection APIs,
+  activity counts, previews and launcher composition, including Off commands.
+
 #### Editor feedback
 
 Use the saved name or the confirmed removal count in each success toast.

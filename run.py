@@ -215,6 +215,9 @@ def validate_settings(settings, *, catalog=False):
         entries = settings.get(key, [])
         if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
             raise ValueError("Invalid launch options library.")
+    hidden = settings.get("hiddenLaunchOptions", [])
+    if not isinstance(hidden, list) or not all(isinstance(key, str) for key in hidden):
+        raise ValueError("Invalid hidden launch options.")
     profiles = settings.get("profiles", {})
     if not isinstance(profiles, dict):
         raise ValueError("Invalid launch options profiles.")
@@ -730,9 +733,17 @@ def _compose_command(settings, appid, *, is_runner):
             if parsed['suffix']:
                 all_suffix_groups.append(parsed['suffix'])
 
+    # Catalog-level control keys match launchOptionKey in the shared core.
+    # Exclude hidden switches entirely, including their Off commands.
+    hidden = set(settings.get("hiddenLaunchOptions", []))
+    visible = [
+        opt for opt in settings["launchOptions"]
+        if ("value:" + str(opt["valueId"]) if opt.get("valueId") else "option:" + str(opt["id"])) not in hidden
+    ]
+
     # Resolve selected option per valueId group.
     value_id_groups = {}
-    for opt in settings["launchOptions"]:
+    for opt in visible:
         value_id = opt.get("valueId", "")
         if value_id:
             value_id_groups.setdefault(value_id, []).append(opt)
@@ -768,7 +779,7 @@ def _compose_command(settings, appid, *, is_runner):
 
     # Parse each enabled launch option, collecting with priority for sorting
     launch_option_parts = []
-    for opt in settings["launchOptions"]:
+    for opt in visible:
         opt_id = opt["id"]
         value_id = opt.get("valueId", "")
         enable_globally = opt.get("enableGlobally", False)

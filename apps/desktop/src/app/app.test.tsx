@@ -3270,6 +3270,36 @@ test("keeps nested siblings together and removes disconnected branches when filt
   expect(screen.getAllByRole("listitem")).toHaveLength(1)
 })
 
+test("Hidden is last and restores one option without exposing its children in search", async () => {
+  const key = "dlo.desktop.steam.1234"
+  const launchOptions = ["Tools", "Tools CPU", "Tools CPU Temperature"].map(
+    (name) => launchOptionFactory({ id: name, name, off: "-flag" }),
+  )
+  localStorage.setItem(key, JSON.stringify({ launchOptions }))
+  start()
+  await openEditor()
+  fireEvent.click(button("Tools actions"))
+  fireEvent.click(await screen.findByText("Hide with children"))
+  await waitFor(() =>
+    expect(
+      JSON.parse(localStorage.getItem(key)!).hiddenLaunchOptions,
+    ).toHaveLength(3),
+  )
+  searchOptions("Tools")
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0)
+  expect(button("Advanced").nextElementSibling).toBe(button("Hidden"))
+  await selectGroup("Hidden")
+  const rows = await screen.findAllByText("Unhide")
+  expect(rows).toHaveLength(3)
+  expect(screen.queryByLabelText("Search launch options")).toBeNull()
+  fireEvent.click(rows[0])
+  await waitFor(() => expect(screen.getAllByText("Unhide")).toHaveLength(2))
+  await selectGroup("Local")
+  expect(await screen.findByText("Tools")).toBeTruthy()
+  expect(screen.queryByText("CPU")).toBeNull()
+  expect(screen.queryByText("Temperature")).toBeNull()
+})
+
 async function selectGroup(name: string) {
   const tab = screen.getByText(name).closest("button")!
   fireEvent.click(tab)

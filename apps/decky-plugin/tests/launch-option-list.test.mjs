@@ -106,7 +106,7 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   assert.equal(autoFocusContents, true)
   assert.deepEqual(
     tabs.map((tab) => tab.title),
-    ["Advanced", "Active", "Local", "Global", "Graphics"],
+    ["Advanced", "Active", "Local", "Global", "Graphics", "Hidden"],
   )
   const active = tabs[1]
   assert.equal(active.renderTabAddon().props.children, 2)
@@ -147,6 +147,35 @@ test("Decky opens Local with a live Active tab on its left and omits empty scope
   onShowTab("local")
   await settle()
   assert.equal(page().activeTab, "local")
+})
+
+test("Decky row actions hide a tree and the last tab restores one row", async (t) => {
+  const fixture = setup(t)
+  fixture.platform.data.launchOptions = [
+    { id: "a", name: "Video", off: "--video" },
+    { id: "b", name: "Video FPS", off: "--fps" },
+  ]
+  await fixture.settings.load()
+  const { api, page } = await openPage(t, fixture)
+  const { menu } = renderList(api(), undefined, {
+    items: [api().localItems[0]],
+  })
+  menu.onHideWithChildren()
+  await settle()
+  assert.equal(api().localItems.length, 0)
+  const hidden = () => page().tabs.at(-1)
+  assert.equal(hidden().title, "Hidden")
+  page().onShowTab(hidden().id)
+  await settle()
+  const { content } = hidden()
+  const rows = content.type(content.props).props.children
+  assert.equal(rows.length, 2)
+  const button = rows[0].props.children.props
+  assert.equal(button.children, "Unhide")
+  button.onClick()
+  await settle()
+  assert.equal(api().localItems[0].launchOption.id, "a")
+  assert.equal(api().hiddenItems[0].launchOption.id, "b")
 })
 
 test("Decky opens the saved home tab and keeps manual tab changes local to the page", async (t) => {

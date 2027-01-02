@@ -140,6 +140,12 @@ export function LaunchOptionList({
                 if (api.canEditOption(actionTargetId)) onEdit(actionTargetId)
               }}
               onDuplicate={() => api.duplicateOption(actionTargetId)}
+              onHide={() => api.hideOption(launchOption)}
+              onHideWithChildren={
+                row.hasChildren
+                  ? () => api.hideOption(launchOption, true)
+                  : undefined
+              }
               onDelete={() => api.requestDeleteOption(actionTargetId)}
             />
           </LaunchOptionControl>

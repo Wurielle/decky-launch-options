@@ -25,6 +25,7 @@ import { UpdateLaunchOptionForm } from "../../../../components/update-launch-opt
 import { UpdateLaunchOptionGroupForm } from "../../../../components/update-launch-option-group-form"
 import {
   activeViewId,
+  hiddenViewId,
   appLaunchOptionsMachine,
   connectAppLaunchOptions,
 } from "launch-options-core/machines"
@@ -227,6 +228,31 @@ function OptionsTab({
           items={id === "local" ? api.localItems : api.globalItems}
         />
       )}
+    </LaunchOptionFocusList>
+  )
+}
+
+function HiddenTab({ api }: { api: AppApi }) {
+  if (!api.hiddenItems.length)
+    return <div style={{ textAlign: "center" }}>No hidden launch options.</div>
+  return (
+    <LaunchOptionFocusList style={{ height: "100%" }}>
+      {api.hiddenItems.map(({ launchOption: item }) => (
+        <Field
+          key={item.id}
+          label={item.name || "Unnamed"}
+          description={item.group || undefined}
+          childrenLayout="inline"
+          childrenContainerWidth="max"
+        >
+          <DialogButton
+            disabled={applyDisabled(api)}
+            onClick={() => api.unhideOption(item)}
+          >
+            Unhide
+          </DialogButton>
+        </Field>
+      ))}
     </LaunchOptionFocusList>
   )
 }
@@ -470,6 +496,11 @@ function AppLaunchOptions({ appId }: { appId: string }) {
             ...api.groups.map((group) =>
               optionsTab(api.groupTabId(group), group, group),
             ),
+            {
+              id: hiddenViewId,
+              title: "Hidden",
+              content: readyToShow && <HiddenTab api={api} />,
+            },
           ]}
         />
       </div>

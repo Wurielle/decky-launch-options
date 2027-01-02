@@ -20,6 +20,7 @@ import {
 import {
   normalizeSettings,
   resolveLaunchOptions,
+  visibleLaunchOptions,
 } from "launch-options-core/utils"
 import {
   runnerLibrary,
@@ -101,8 +102,9 @@ export function optionCounts(
     const shared = runner && runnerLibrary(runner, account)
     const settings = shared?.settings ?? stored(account)
     const enabled = libraryPreferences(account).state.autoManageByScope
+    const visible = visibleLaunchOptions(settings)
     const count = (profile?: Profile) =>
-      resolveLaunchOptions(settings.launchOptions, profile).activeOptions.length
+      resolveLaunchOptions(visible, profile).activeOptions.length
     // All untouched apps share the same defaults, including dropdown choices.
     const inherited = count()
     for (const app of apps) {

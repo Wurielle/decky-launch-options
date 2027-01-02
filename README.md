@@ -207,6 +207,16 @@ When you turn it off, the **Off command** is used instead.
   executed normally. It is recommended to remove the original launch options once you have configured all your launch
   options with the plugin.
 
+### Hide launch options
+
+Choose **Hide** from a launch option's menu to hide that control across apps and accounts
+using this catalog. **Hide with children** also hides its descendants, even when hierarchy
+display is off. A dropdown includes all values with the same Value ID, including future imports.
+Hidden controls contribute neither On nor Off commands. Their saved selections stay intact.
+
+Open **Hidden** at the end of the tabs and choose **Unhide** on each control you want to restore.
+Restoring a parent leaves its hidden children alone. Reimporting a recipe keeps your choices.
+
 ### Add a new tab
 
 - Use the same `Group` name for every launch option that should appear in the same tab
@@ -585,7 +595,7 @@ Results reflect saved settings. If Set saves the selection but cannot confirm th
 `settingsSaved: true` and `managed: null`. The selection may already affect launches. Read the app again to check
 Steam's status before retrying.
 
-To list all launch options configured in Decky Launch Options (both active and inactive), dispatch
+To list visible launch options in Decky Launch Options (both active and inactive), dispatch
 `dlo-get-launch-options` with `onResult`:
 
 ```typescript
@@ -603,7 +613,7 @@ type LaunchOptionsResult =
     | { ok: false, error: string }
 ```
 
-* Only existing launch options can be switched. If any ID is unknown, nothing changes and `onResult` receives an
+* Only visible launch options can be switched. If any ID is unknown or hidden, nothing changes and `onResult` receives an
   error. New commands always go through `dlo-add-launch-options` or `dlo-add-recipe`, where the user reviews them.
 * Switching a dropdown value on selects it; switching it off disables the whole dropdown for that app. A globally
   enabled launch option outside a dropdown, switched back on, follows the global default again.
@@ -615,7 +625,7 @@ type LaunchOptionsResult =
   confirmed settings without waiting for pending edits.
 * Decky Launch Options does not track which plugin added which launch option: a plugin switches the IDs it chose
   itself. Prefix them with your plugin's name (e.g. `my-plugin:mangohud`) so they cannot clash with other plugins.
-  `dlo-get-launch-options` returns every configured option's `on` and `off` commands, so you can find an equivalent
+  `dlo-get-launch-options` returns every visible option's `on` and `off` commands, so you can find an equivalent
   option the user created by hand and switch it instead of adding a duplicate.
 
 Check `window.deckyLaunchOptionsApiVersion` (currently `1`) before using these events. Versions without them do not set

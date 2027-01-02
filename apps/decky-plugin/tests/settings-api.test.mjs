@@ -86,6 +86,19 @@ async function start(t) {
   }
 }
 
+test("hidden controls cannot be listed or activated through plugin events", async (t) => {
+  const { platform, get, getAll, set } = await start(t)
+  platform.data.hiddenLaunchOptions = ["option:one"]
+  platform.data.launchOptions[0].enableGlobally = true
+  assert.deepEqual((await getAll()).launchOptions, [])
+  assert.deepEqual((await get(1)).launchOptions, [])
+  assert.deepEqual(await set(), {
+    ok: false,
+    error: "unknown launch option ids: one",
+  })
+  assert.equal(platform.data.profiles, undefined)
+})
+
 test("a hung auto-apply refresh releases the API queues and reports the saved selection", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const { platform, settings, set, get, getAll } = await start(t)
