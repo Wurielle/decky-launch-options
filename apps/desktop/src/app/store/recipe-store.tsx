@@ -25,6 +25,7 @@ import { Actions } from "../actions"
 import { ErrorBanner, StateMessage } from "../state-message"
 import type { Catalog } from "../desktop-core"
 import { Modal } from "../option-dialog"
+import { SearchField } from "../search-field"
 import { fetchNoCors, readClipboardText } from "../store-platform"
 import type { LibraryState } from "../use-library"
 import {
@@ -234,12 +235,11 @@ function Recipes({
   return (
     <>
       <HStack>
-        <Input
-          bg="bg.control"
-          aria-label="Search recipes"
+        <SearchField
+          label="Search recipes"
           placeholder="Search recipes…"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          update={setSearch}
         />
         <IconButton
           variant="outline"

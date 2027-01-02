@@ -168,6 +168,19 @@ const requestClose = () =>
 const button = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name })
 
+function clearSearch(input: HTMLElement) {
+  const field = within(input.parentElement!)
+  const clear = field.getByRole("button", { name: "Clear search" })
+  expect(clear.getAttribute("aria-description")).toBe(
+    input.getAttribute("aria-label"),
+  )
+  clear.focus()
+  fireEvent.click(clear)
+  expect(document.activeElement).toBe(input)
+  expect((input as HTMLInputElement).value).toBe("")
+  expect(field.queryByRole("button", { name: "Clear search" })).toBeNull()
+}
+
 // jsdom reports a zero-size viewport, so Floating UI may mark an open
 // popup as detached even though the trigger has aria-expanded="true".
 const openListbox = () => screen.findByRole("listbox", { hidden: true })
@@ -242,6 +255,9 @@ test("starts in All apps and filters, sorts and refreshes without opening the ed
   expect(
     getComputedStyle(screen.getByText("No apps match this search.")).textAlign,
   ).toBe("center")
+  clearSearch(search)
+  expect(cards()).toHaveLength(2)
+  expect(screen.getByText("Ctrl")).toBeTruthy()
   fireEvent.click(button("All apps"))
   fireEvent.click(button("Refresh library"))
   await waitFor(() => expect(button("Refresh library").disabled).toBe(false))
@@ -3384,27 +3400,235 @@ test("keeps nested siblings together and removes disconnected branches when filt
   expect(screen.getAllByRole("listitem")).toHaveLength(1)
 })
 
-test("Hidden shows the group above the option name only for grouped rows", async () => {
+test("keeps the built-in Hidden last in filtered groups and distinct from a named Hidden group", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ name: "Overlay", group: "Hidden" }),
+        launchOptionFactory({ name: "Zoom", group: "Video" }),
+      ],
+    }),
+  )
+  start()
+  await openEditor()
+  const groups = screen.getByLabelText("Search groups")
+  const tabs = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("[data-group-tab]"))
+  expect(tabs().map((tab) => tab.querySelector("span")?.textContent)).toEqual([
+    "Active",
+    "Local",
+    "Global",
+    "Hidden",
+    "Video",
+    "Hidden",
+  ])
+  const named = button("Hidden group 0")
+  const hidden = button("Hidden0")
+  expect(named.nextElementSibling).toBe(button("Group actions for Hidden"))
+  expect(hidden.querySelector(".lucide-eye-off")).toBeTruthy()
+  expect(hidden.parentElement?.parentElement?.lastElementChild).toBe(
+    hidden.parentElement,
+  )
+  expect(
+    hidden.parentElement?.parentElement?.nextElementSibling?.firstElementChild,
+  ).toBe(button("Presets"))
+  fireEvent.change(groups, { target: { value: "video" } })
+  expect(tabs()).toEqual([button("Video0")])
+  clearSearch(groups)
+  fireEvent.change(groups, { target: { value: " hiDD " } })
+  expect(tabs()).toEqual([button("Hidden group 0"), button("Hidden0")])
+  fireEvent.click(button("Hidden group 0"))
+  await screen.findByLabelText("Overlay")
+  expect(tabs()).toHaveLength(6)
+  const builtIn = button("Hidden0")
+  builtIn.focus()
+  fireEvent.click(builtIn)
+  await screen.findByText("No hidden launch options.")
+  expect(document.activeElement).toBe(builtIn)
+  expect(screen.queryByLabelText("Overlay")).toBeNull()
+  expect(button("Hidden group 0").getAttribute("aria-pressed")).toBe("false")
+})
+
+test("Hidden searches only hidden options across groups and resets on clear, tab and app changes", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
     JSON.stringify({
       launchOptions: [
         launchOptionFactory({ id: "fps", name: "FPS", group: "Graphics" }),
         launchOptionFactory({ id: "log", name: "Log" }),
+        launchOptionFactory({ name: "Quality" }),
       ],
       hiddenLaunchOptions: ["option:fps", "option:log"],
     }),
   )
-  start()
+  const api = start()
+  mockQualityPreset(api)
   await openEditor()
   await selectGroup("Hidden")
   expect(screen.getByText("FPS").previousElementSibling?.textContent).toBe(
     "Graphics",
   )
   expect(screen.getByText("Log").previousElementSibling).toBeNull()
+  const field = () =>
+    screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search launch options",
+    })
+  const search = field()
+  expect(getComputedStyle(search.closest("header")!).position).toBe("sticky")
+  expect(search.getAttribute("aria-keyshortcuts")).toBe("Control+f Meta+f")
+  fireEvent.keyDown(window, { key: "f", metaKey: true })
+  expect(document.activeElement).toBe(search)
+  document.documentElement.scrollTop = 100
+  fireEvent.change(search, { target: { value: "  fPs " } })
+  expect(document.documentElement.scrollTop).toBe(0)
+  expect(screen.queryByText("Log")).toBeNull()
+  expect(screen.getByText("FPS").previousElementSibling?.textContent).toBe(
+    "Graphics",
+  )
+  fireEvent.change(search, { target: { value: "Quality" } })
+  expect(screen.getByText("No matching hidden launch options.")).toBeTruthy()
+  expect(screen.queryByText("Quality")).toBeNull()
+  expect(api.read_store_json).not.toHaveBeenCalled()
+  clearSearch(search)
+  expect(screen.getAllByText("Unhide")).toHaveLength(2)
+  fireEvent.change(search, { target: { value: "Log" } })
+  await selectGroup("Local")
+  expect(editor().value).toBe("-current")
+  await selectGroup("Hidden")
+  expect(field().value).toBe("")
+  fireEvent.change(field(), { target: { value: "Log" } })
+  fireEvent.click(button("Back to apps"))
+  fireEvent.click(
+    await screen.findByLabelText("Edit launch options for Lighthouse"),
+  )
+  await waitForOptions("-current")
+  await selectGroup("Hidden")
+  expect(field().value).toBe("")
 })
 
-test("Hidden is last and restores one option without exposing its children in search", async () => {
+test.each(["Local", "Hidden"])(
+  "%s search restores a hidden dropdown and filtered descendants through the full catalog",
+  async (tab) => {
+    const key = "dlo.desktop.steam.1234"
+    const mode = { valueId: "mode", group: "Graphics" }
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        launchOptions: [
+          launchOptionFactory({
+            ...mode,
+            id: "a",
+            name: "Display",
+            valueName: "Auto",
+          }),
+          launchOptionFactory({
+            ...mode,
+            id: "b",
+            name: "Video",
+            valueName: "Manual",
+          }),
+          launchOptionFactory({
+            id: "bridge",
+            name: "Video CPU",
+            group: "Graphics",
+          }),
+          launchOptionFactory({
+            id: "child",
+            name: "Video CPU Log",
+            group: "Graphics",
+          }),
+          launchOptionFactory({ id: "other", name: "Overlay", group: "Other" }),
+        ],
+        hiddenLaunchOptions: ["value:mode", "option:child", "option:other"],
+      }),
+    )
+    start()
+    await openEditor()
+    await selectGroup(tab)
+    const search = screen.getByLabelText(
+      tab === "Local"
+        ? "Search launch options and presets"
+        : "Search launch options",
+    )
+    fireEvent.change(search, { target: { value: "  dISplay " } })
+    expect(
+      screen.getByText("Display").previousElementSibling?.textContent,
+    ).toBe("Graphics")
+    expect(screen.queryByText("Video CPU Log")).toBeNull()
+    expect(screen.queryByRole("combobox")).toBeNull()
+    expect(screen.getAllByText("Unhide")).toHaveLength(1)
+    fireEvent.click(button("Unhide with children"))
+    await waitFor(() =>
+      expect(
+        JSON.parse(localStorage.getItem(key)!).hiddenLaunchOptions,
+      ).toEqual(["option:other"]),
+    )
+    if (tab === "Local") {
+      expect(await screen.findByRole("combobox")).toBeTruthy()
+      expect(screen.queryByRole("heading", { name: "Hidden" })).toBeNull()
+    } else {
+      expect(
+        await screen.findByText("No matching hidden launch options."),
+      ).toBeTruthy()
+      clearSearch(search)
+      expect(screen.getByText("Overlay")).toBeTruthy()
+    }
+  },
+)
+
+test("hidden hits remain available while presets load and prevent a false empty search", async () => {
+  localStorage.setItem(
+    "dlo.desktop.steam.1234",
+    JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({
+          id: "limit",
+          name: "Quality limit",
+          group: "Graphics",
+          off: "-skip",
+        }),
+        launchOptionFactory({ id: "other", name: "Other", group: "Video" }),
+      ],
+      hiddenLaunchOptions: ["option:limit"],
+    }),
+  )
+  const api = start()
+  let resolve!: () => void
+  const pending = new Promise<void>((done) => {
+    resolve = done
+  })
+  api.read_store_json.mockImplementation(async () => {
+    await pending
+    return { status: 404 }
+  })
+  await openEditor()
+  for (const tab of ["Active", "Global", "Video", "Local"]) {
+    await selectGroup(tab)
+    searchOptions("   ")
+    expect(screen.queryByText("Unhide")).toBeNull()
+    searchOptions("quality")
+    expect(section("Hidden").getByText("Quality limit")).toBeTruthy()
+    expect(screen.queryByLabelText("Quality limit")).toBeNull()
+    expect(screen.getByLabelText("Loading presets")).toBeTruthy()
+    expect(screen.queryByText(/No matching/)).toBeNull()
+  }
+  resolve()
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Loading presets")).toBeNull(),
+  )
+  expect(screen.queryByText(/No matching/)).toBeNull()
+  expect(button("Active1")).toBeTruthy()
+  await selectGroup("Presets")
+  fireEvent.change(screen.getByLabelText("Search presets"), {
+    target: { value: "quality" },
+  })
+  expect(screen.queryByText("Unhide")).toBeNull()
+  expect(screen.queryByText("Quality limit")).toBeNull()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("combined search keeps hidden descendants separate and restores a single option in place", async () => {
   const key = "dlo.desktop.steam.1234"
   const launchOptions = ["Tools", "Tools CPU", "Tools CPU Temperature"].map(
     (name) => launchOptionFactory({ id: name, name, off: "-flag" }),
@@ -3421,8 +3645,7 @@ test("Hidden is last and restores one option without exposing its children in se
   )
   searchOptions("Tools")
   expect(screen.queryAllByRole("listitem")).toHaveLength(0)
-  expect(button("Advanced").nextElementSibling).toBe(button("Hidden"))
-  await selectGroup("Hidden")
+  expect(section("Hidden").getAllByText("Unhide")).toHaveLength(3)
   const rows = await screen.findAllByText("Unhide")
   expect(rows).toHaveLength(3)
   const subtreeButtons = screen.getAllByText("Unhide with children")
@@ -3433,6 +3656,10 @@ test("Hidden is last and restores one option without exposing its children in se
   expect(screen.queryByLabelText("Search launch options")).toBeNull()
   fireEvent.click(rows[0])
   await waitFor(() => expect(screen.getAllByText("Unhide")).toHaveLength(2))
+  expect(section("Local").getByLabelText("Tools")).toBeTruthy()
+  expect(section("Hidden").queryByText("Tools")).toBeNull()
+  clearSearch(screen.getByLabelText("Search launch options and presets"))
+  expect(screen.queryByRole("heading", { name: "Hidden" })).toBeNull()
   await selectGroup("Local")
   expect(await screen.findByText("Tools")).toBeTruthy()
   expect(screen.queryByText("CPU")).toBeNull()
@@ -3838,7 +4065,7 @@ test("chooses a group separately from free text and preserves signed priority ac
 
 test("places group actions beside named tabs and edits the clicked group during search", async () => {
   await openGroupedEditor()
-  for (const name of ["Active", "Local", "Global"]) {
+  for (const name of ["Active", "Local", "Global", "Hidden"]) {
     const tab = screen.getByText(name).closest("button")!
     const spacer = tab.nextElementSibling as HTMLElement
     expect(spacer.getAttribute("aria-hidden")).toBe("true")
@@ -4232,10 +4459,14 @@ test("recipe store can search and refetch public recipes after the initial libra
   fireEvent.click(button("Refetch recipes"))
   await screen.findByText("Renderer pack")
   expect(button("Renderer pack").disabled).toBe(true)
-  fillCatalog("Search recipes", "no matches")
+  fireEvent.change(screen.getByLabelText("Search recipes"), {
+    target: { value: "no matches" },
+  })
   expect(
     getComputedStyle(await screen.findByText("No matching recipes.")).textAlign,
   ).toBe("center")
+  clearSearch(screen.getByLabelText("Search recipes"))
+  expect(await screen.findByText("Renderer pack")).toBeTruthy()
   expect(api.read_store_json).toHaveBeenCalledTimes(2)
   expect(api.read_runner).toHaveBeenCalledTimes(1)
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
@@ -4392,9 +4623,10 @@ test("recipe store reviews a sorted catalog, confirms skipping, retries failures
     button("Alpha").compareDocumentPosition(button("Renderer pack")) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy()
-  fillCatalog("Search recipes", "NDER")
+  const recipes = screen.getByLabelText("Search recipes")
+  fireEvent.change(recipes, { target: { value: "NDER" } })
   expect(screen.queryByText("Alpha")).toBeNull()
-  fillCatalog("Search recipes", "")
+  clearSearch(recipes)
   expect(button("Alpha")).toBeTruthy()
   fireEvent.click(button("Renderer pack"))
   const review = await recipeReview()
@@ -4570,7 +4802,7 @@ test("details and Presets search independently, clear on navigation and keep rec
   filter("  ALi ")
   expect(button("Use Quality")).toBeTruthy()
   filter("zzz")
-  filter("")
+  clearSearch(search())
   expect(button("Use Quality")).toBeTruthy()
   expect(api.read_store_json).toHaveBeenCalledTimes(3)
   filter("zzz")
