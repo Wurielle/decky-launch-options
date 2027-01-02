@@ -59,7 +59,8 @@ import { DesktopSelect, EditableChoice } from "./desktop-select"
 import { DesktopTooltip } from "./desktop-tooltip"
 import { Actions } from "./actions"
 import { PageHeader } from "./page-header"
-import { SearchField, searchResultTitle } from "./search-field"
+import { SearchField } from "./search-field"
+import { detailsSectionTitle } from "./theme"
 import { CurrentCommandContent } from "./current-command-content"
 import { autoManageLabel, type DesktopCore } from "./desktop-core"
 import { appSourceLabel, openAppFolder } from "./steam"
@@ -173,6 +174,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
   const showCommand = activeTab !== "__advanced" && activeTab !== "__presets"
   const group = api.groups.find((name) => api.groupTabId(name) === activeTab)
   const [query, setQuery] = useState("")
+  const clearQuery = useCallback(() => setQuery(""), [])
   const [folderError, setFolderError] = useState<string>()
   const [edit, setEdit] = useState<{ id?: string }>()
   const editOption = useCallback((id: string) => setEdit({ id }), [])
@@ -237,8 +239,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         preventScroll: true,
       })
   }, [api.state])
-  useEffect(() => setQuery(""), [activeTab])
-  const term = query.trim().toLowerCase()
+  useEffect(clearQuery, [activeTab, clearQuery])
+  const term = activeTab === "__presets" ? "" : query.trim().toLowerCase()
   const matches = (value: string) => value.toLowerCase().includes(term)
   const activeOnly = activeTab === activeViewId && !term
   const acrossGroups = activeOnly || !!term
@@ -328,7 +330,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
         if (!trees.length && !original) return null
         return (
           <Stack as="section" gap={optionGap} key={scope}>
-            <Heading {...(term ? searchResultTitle : { size: "sm" as const })}>
+            <Heading {...detailsSectionTitle}>
               {scope === "local" ? "Local" : "Global"}
             </Heading>
             {original}
@@ -434,6 +436,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
           disabled={disabled}
           onFolderError={setFolderError}
           onRenameGroup={setRename}
+          onClearSearch={clearQuery}
         />
         <Box
           key={activeTab}
@@ -454,6 +457,8 @@ function Details(props: EditorProps & { session: DesktopCore }) {
               <AppPresets
                 session={session}
                 disabled={disabled}
+                query={query}
+                setQuery={setQuery}
                 notices={notices}
                 openStores={() => state.select("recipeStores")}
                 reset={api.resetSelection}
@@ -571,7 +576,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                 )}
                 {!!hiddenRows.length && (
                   <Stack as="section" gap={optionGap}>
-                    <Heading {...searchResultTitle}>Hidden</Heading>
+                    <Heading {...detailsSectionTitle}>Hidden</Heading>
                     {hiddenRows}
                   </Stack>
                 )}
@@ -806,6 +811,7 @@ function AppPanel({
   onRun,
   onFolderError,
   onRenameGroup,
+  onClearSearch,
   disabled,
   api,
 }: EditorProps & {
@@ -813,11 +819,20 @@ function AppPanel({
   disabled: boolean
   onFolderError: (message?: string) => void
   onRenameGroup: (name: string) => void
+  onClearSearch: () => void
 }) {
   const panelGap = "2"
   const { game, locked } = state
   const group = api.activeTab
   const advanced = group === "__advanced"
+  const [groupsQuery, setGroupsQuery] = useState("")
+  // Reselecting a tab doesn't change activeTab. Keep the memoized actions
+  // independent of the current tab and both search values.
+  function selectTab(id: string) {
+    setGroupsQuery("")
+    onClearSearch()
+    api.selectTab(id)
+  }
   // The machine actions capture the immutable catalog, not checked values.
   const groups = useMemo(
     () =>
@@ -834,15 +849,15 @@ function AppPanel({
         { name: "Hidden", id: hiddenViewId, Icon: EyeOff },
       ].map((row) => ({
         ...row,
-        select: () => api.selectTab(row.id),
+        select: () => selectTab(row.id),
       })),
     [
+      onClearSearch,
       state.session,
       state.session?.settings.store.state.launchOptions,
       state.session?.settings.store.state.hiddenLaunchOptions,
     ],
   )
-  const [groupsQuery, setGroupsQuery] = useState("")
   const [openingFolder, setOpeningFolder] = useState(false)
   async function openFolder() {
     if (!game || openingFolder) return
@@ -997,7 +1012,7 @@ function AppPanel({
             color="fg"
             aria-pressed={group === "__presets"}
             _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
-            onClick={() => api.selectTab("__presets")}
+            onClick={() => selectTab("__presets")}
           >
             <ListChecks color={group === "__presets" ? undefined : muted} />{" "}
             Presets
@@ -1009,7 +1024,7 @@ function AppPanel({
             color="fg"
             aria-pressed={advanced}
             _pressed={{ bg: "bg.emphasized", color: "brand.emphasis" }}
-            onClick={() => api.selectTab("__advanced")}
+            onClick={() => selectTab("__advanced")}
           >
             <SlidersHorizontal color={advanced ? undefined : muted} />
             Advanced

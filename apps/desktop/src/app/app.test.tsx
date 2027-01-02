@@ -3278,6 +3278,79 @@ test("shows the find shortcut only on the empty main search and respects dialogs
   expect(document.activeElement).toBe(cancel)
 })
 
+test.each([
+  ["Active", "Windowed"],
+  ["Local", "Windowed"],
+  ["Global", "Overlay"],
+  ["Graphics", "Texture quality"],
+  ["Hidden", "Logging"],
+])(
+  "reselecting %s clears both searches and restores its rows",
+  async (tab, row) => {
+    localStorage.setItem(
+      "dlo.desktop.steam.1234",
+      JSON.stringify({
+        launchOptions: [
+          { id: "window", name: "Windowed", off: "-windowed" },
+          { id: "hud", name: "Overlay", enableGlobally: true, on: "-hud" },
+          { id: "texture", name: "Texture quality", group: "Graphics" },
+          { id: "log", name: "Logging" },
+        ],
+        hiddenLaunchOptions: ["option:log"],
+      }),
+    )
+    const api = start()
+    await openEditor()
+    const selected = await selectGroup(tab)
+    const groups = screen.getByLabelText<HTMLInputElement>("Search groups")
+    const search = screen.getByLabelText<HTMLInputElement>(
+      tab === "Hidden"
+        ? "Search launch options"
+        : "Search launch options and presets",
+    )
+    expect(screen.getByText(row)).toBeTruthy()
+    fireEvent.change(search, { target: { value: "absent" } })
+    expect(screen.queryByText(row)).toBeNull()
+    fireEvent.change(groups, { target: { value: tab } })
+    expect(search.value).toBe("absent")
+    expect(document.querySelectorAll("[data-group-tab]")).toHaveLength(1)
+    selected.focus()
+    fireEvent.click(selected)
+    expect(search.value).toBe("")
+    expect(groups.value).toBe("")
+    expect(screen.getByText(row)).toBeTruthy()
+    expect(groupButton("Active")).toBeTruthy()
+    expect(document.activeElement).toBe(selected)
+    document.documentElement.scrollTop = 90
+    fireEvent.click(selected)
+    expect(document.documentElement.scrollTop).toBe(90)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("reselecting Presets restores cached presets without remounting or refreshing", async () => {
+  const api = start()
+  mockQualityPreset(api)
+  await openEditor()
+  const selected = await selectGroup("Presets")
+  await screen.findByLabelText("Use Quality")
+  const reads = api.read_store_json.mock.calls.length
+  const search = screen.getByLabelText<HTMLInputElement>("Search presets")
+  const groups = screen.getByLabelText<HTMLInputElement>("Search groups")
+  fireEvent.change(search, { target: { value: "absent" } })
+  fireEvent.change(groups, { target: { value: "local" } })
+  expect(screen.getByText("No matching presets.")).toBeTruthy()
+  selected.focus()
+  fireEvent.click(selected)
+  expect(screen.getByLabelText("Search presets")).toBe(search)
+  expect(search.value).toBe("")
+  expect(groups.value).toBe("")
+  expect(button("Use Quality")).toBeTruthy()
+  expect(document.activeElement).toBe(selected)
+  expect(api.read_store_json).toHaveBeenCalledTimes(reads)
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
 test("keeps the document at the end as the anchored preview resizes and resets scrolling on tab changes", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
@@ -3578,6 +3651,46 @@ test.each(["Local", "Hidden"])(
   },
 )
 
+function expectSectionTitle(element: HTMLElement) {
+  const style = getComputedStyle(element)
+  expect(style.fontSize).toBe("var(--chakra-font-sizes-md)")
+  expect(style.fontWeight).toBe("var(--chakra-font-weights-semibold)")
+}
+
+test.each(["Active", "Graphics"])(
+  "keeps Local and Global headings consistent on %s before, during and after search",
+  async (tab) => {
+    localStorage.setItem(
+      "dlo.desktop.steam.1234",
+      JSON.stringify({
+        launchOptions: [
+          { id: "fps", name: "FPS limit", group: "Graphics", off: "-auto" },
+          {
+            id: "hud",
+            name: "FPS overlay",
+            group: "Graphics",
+            enableGlobally: true,
+            on: "-hud",
+          },
+        ],
+      }),
+    )
+    start()
+    await openEditor()
+    await selectGroup(tab)
+    const checkHeadings = () => {
+      for (const name of ["Local", "Global"]) {
+        expectSectionTitle(screen.getByRole("heading", { name }))
+      }
+    }
+    checkHeadings()
+    searchOptions("fps")
+    checkHeadings()
+    clearSearch(screen.getByLabelText("Search launch options and presets"))
+    checkHeadings()
+  },
+)
+
 test("combined search puts Hidden after game and global presets from every store", async () => {
   localStorage.setItem(
     "dlo.desktop.steam.1234",
@@ -3638,13 +3751,25 @@ test("combined search puts Hidden after game and global presets from every store
     "Quality mode",
   ])
   expect(section("Hidden").getByText("Quality mode")).toBeTruthy()
-  const store = getComputedStyle(screen.getByText("Extra"))
-  expect(store.fontSize).toBe("var(--chakra-font-sizes-md)")
   for (const name of ["Local", "Global", "Hidden"]) {
-    const heading = getComputedStyle(screen.getByRole("heading", { name }))
-    expect(heading.fontSize).toBe(store.fontSize)
-    expect(heading.fontWeight).toBe(store.fontWeight)
+    expectSectionTitle(screen.getByRole("heading", { name }))
   }
+  const checkStore = () => {
+    expectSectionTitle(screen.getByText("Extra"))
+    for (const label of screen.getAllByText(/^(Game|Global) presets$/)) {
+      expect(getComputedStyle(label).fontSize).toBe(
+        "var(--chakra-font-sizes-sm)",
+      )
+    }
+  }
+  checkStore()
+  await selectGroup("Presets")
+  checkStore()
+  const search = screen.getByLabelText("Search presets")
+  fireEvent.change(search, { target: { value: "extra" } })
+  checkStore()
+  clearSearch(search)
+  checkStore()
 })
 
 test("hidden hits remain available while presets load and prevent a false empty search", async () => {
@@ -4152,10 +4277,13 @@ test("places group actions beside named tabs and edits the clicked group during 
   const actions = button("Group actions for local")
   expect(target.parentElement).toBe(actions.parentElement)
   searchOptions("FPS")
+  const groups = screen.getByLabelText<HTMLInputElement>("Search groups")
+  fireEvent.change(groups, { target: { value: "a" } })
   fireEvent.click(actions)
   fireEvent.click(await screen.findByText("Edit"))
   const input = await screen.findByLabelText<HTMLInputElement>("Group")
   expect(input.value).toBe("local")
+  expect(groups.value).toBe("a")
   expect(selected.getAttribute("aria-pressed")).toBe("true")
   expect(target.getAttribute("aria-pressed")).toBe("false")
   expect(
