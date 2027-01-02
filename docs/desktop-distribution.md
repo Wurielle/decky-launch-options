@@ -32,8 +32,13 @@ work without Decky. The installed app provisions them at startup.
 
 Windows x64 uses WebView2. Both installers ship the same desktop executable
 with [bundled Python and launchers](windows-python.md). The app provisions
-them offline at startup. Managed Steam games switch to the launcher on a
-managed edit or **Apply**. Windows non-Steam shortcuts keep direct commands.
+them offline at startup. Windows non-Steam shortcuts keep direct commands.
+
+Installing or starting the desktop app leaves Steam launch options alone.
+With [automatic management](decky-desktop-parity.md#desktop-automatic-apply)
+enabled, opening or reloading app details, selecting launch options or
+choosing **Run** can install a missing launcher command for an eligible
+game or Linux shortcut. This can be the first save that migrates a library.
 
 Before the first [version 2 library migration](decky-desktop-parity.md#migration-and-recovery),
 back up the entire `.dlo` directory and update all clients that use it,

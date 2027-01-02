@@ -85,10 +85,17 @@ controls, responsive layouts and tighter spacing within fields.
   offline. Managed Steam games use the exact `windowsCommand` from
   `read_runner`. Only Windows non-Steam shortcuts write the composed command
   directly.
-- On Linux and Windows desktop, keep the composed preview separate from the launcher.
-  Preserve original commands. Only switch a game to the launcher on a managed
-  edit or explicit **Apply**. Opening a desktop page must never write launch
-  options. Never overwrite a running Steam client’s `shortcuts.vdf`.
+- On Linux and Windows desktop, keep the composed preview separate from the
+  launcher. Preserve Original and required backups. When the user opens or
+  reloads app details, chooses **Run** or edits launch options, apply a
+  missing launcher only to a verified, writable, unmanaged target with
+  automation enabled for the scope and app. Keep one-time **Apply**
+  independent. Before **Run** hands off to Steam, finish pending saves
+  and [automatic Apply](docs/decky-desktop-parity.md#desktop-automatic-apply).
+  Stop the launch on failure.
+  Installation, startup, other page views, previews and background reads
+  must never write Steam launch options. Never overwrite a running Steam
+  client’s `shortcuts.vdf`.
 - Run `pnpm dev:browser` from the root for browser testing. It reads the live
   library and keeps edits in memory. Use `pnpm dev:browser --fixtures` for
   sample data and temporary files. Never mutate real Steam, `~/.dlo`, `~/.dlor`

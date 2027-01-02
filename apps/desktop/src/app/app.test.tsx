@@ -1808,6 +1808,7 @@ test("reports scan failures, retries and handles an empty library", async () => 
 test("allows browsing without issuing commands for a missing account", async () => {
   const api = start({
     ...library,
+    usesRunner: true,
     activeUser: 0,
     canWrite: false,
     ipcStatus: "Sign in to the store client first.",
@@ -1820,6 +1821,9 @@ test("allows browsing without issuing commands for a missing account", async () 
   await screen.findByText("Sign in to the store client first.")
 
   expect(editor().readOnly).toBe(true)
+  expect(api.read_runner).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
   expect(api.get_live_launch_options).not.toHaveBeenCalled()
   expect(api.save_launch_options).not.toHaveBeenCalled()
   fireEvent.click(button("Settings"))
@@ -4549,10 +4553,12 @@ test("game presets recover missing recipes without selecting them and reset only
 test("Apply preset anyway only reports eligible choices after a confirmed save", async () => {
   const api = start({ ...library, usesRunner: true })
   mockQualityPreset(api, ["first", "second", "global", "renderer"])
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/fixture",
     ready: true,
     settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
       launchOptions: ["first", "second", "global"].map((id) =>
         launchOptionFactory({ id, name: id, enableGlobally: id === "global" }),
       ),
@@ -5121,9 +5127,12 @@ test("copies the raw backup, showing loading and restore states", async () => {
   })
   const command = "  HUD=1 %command%\r\n-x  "
   const entry = { id: "test.txt", command, date: "2026-03-10T12:01:00Z" }
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
     ready: false,
   })
   let resolveList!: (rows: (typeof entry)[]) => void
@@ -5219,8 +5228,668 @@ test("opens developer logs on demand, handles cancellation, truncation and read 
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 15000)
 
+const windowsRunner = {
+  home: "C:\\Test",
+  activeUser: library.activeUser,
+  windowsCommand:
+    '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c ""C:\\Test\\.dlo\\run.cmd" %command%"',
+  settings: JSON.stringify({ profiles: {} }),
+  ready: true,
+}
+
+test.each([
+  { name: "exact", value: windowsRunner.windowsCommand, writable: true },
+  {
+    name: "ambiguous",
+    value: windowsRunner.windowsCommand + " -flag",
+    writable: true,
+  },
+  { name: "read-only", value: "", writable: false },
+])(
+  "Windows $name game field does not offer Inactive Apply",
+  async ({ value, writable }) => {
+    const api = start(
+      { ...library, usesRunner: true, canWrite: writable },
+      true,
+    )
+    api.read_runner.mockResolvedValue(windowsRunner)
+    api.get_live_launch_options.mockResolvedValue(value)
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Edit launch options for Skylight",
+      }),
+    )
+    await waitForOptions("")
+    expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+      appId: game.appId,
+      activeUser: library.activeUser,
+      ...(writable && { requireAuthoritative: true }),
+    })
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Apply DLO command")).toBeNull()
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith({
+        appId: game.appId,
+        ...(writable && { activeUser: library.activeUser }),
+      }),
+    )
+    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("Windows direct shortcuts have no missing launcher warning with automation on", async () => {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({ autoManageByScope: { "steam-non-steam": true } }),
+  )
+  const api = start({ ...library, usesRunner: true, games: [shortcut] }, true)
+  api.read_runner.mockResolvedValue(windowsRunner)
+  api.get_live_launch_options.mockResolvedValue(shortcut.launchOptions)
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Orbit",
+    }),
+  )
+  await waitForOptions(shortcut.launchOptions)
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    appId: shortcut.appId,
+    shortcutId: shortcut.shortcutId,
+    activeUser: library.activeUser,
+  })
+  expect(screen.queryByText("Inactive")).toBeNull()
+  await selectGroup("Advanced")
+  expect(button("Apply").disabled).toBe(false)
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(shortcutIdentity),
+  )
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+// Rechecks must see only the last acknowledged Steam field and profile.
+const linuxRunner = { home: "/home/test", settings: null, ready: true }
+const gameIdentity = { appId: game.appId, activeUser: library.activeUser }
+const shortcutIdentity = {
+  appId: shortcut.appId,
+  activeUser: library.activeUser,
+  shortcutId: shortcut.shortcutId,
+}
+function startLauncher(
+  field: string,
+  runner: {
+    home: string
+    settings: string | null
+    ready: boolean
+    windowsCommand?: string
+  } = windowsRunner,
+  target: typeof game = game,
+) {
+  const api = start(
+    { ...library, usesRunner: true, ipcConnected: true, games: [target] },
+    true,
+  )
+  let settings = runner.settings
+  api.read_runner.mockImplementation(async () => ({
+    ...runner,
+    activeUser: library.activeUser,
+    settings,
+  }))
+  api.get_live_launch_options.mockImplementation(async () => field)
+  api.save_runner_settings.mockImplementation(async ({ change }) => {
+    settings = change.settings
+  })
+  api.save_launch_options.mockImplementation(
+    async ({ appId, launchOptions }) => {
+      field = launchOptions
+      return { appId, savedValue: field }
+    },
+  )
+  return api
+}
+
+function pauseWrite() {
+  let resume!: () => void
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  return { pending, resume }
+}
+
+function delaySteam(api: ReturnType<typeof start>) {
+  const { pending, resume } = pauseWrite()
+  const save = api.save_launch_options.getMockImplementation()!
+  api.save_launch_options.mockImplementationOnce(async (args) => {
+    await pending
+    return save(args)
+  })
+  return resume
+}
+
+async function visit(target: typeof game, original: string) {
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for " + target.name,
+    }),
+  )
+  await waitForOptions(original)
+}
+
+test("visiting Soul Hackers 2 silently installs the exact Windows launcher on an empty live field with no profile", async () => {
+  const target = {
+    ...game,
+    name: "Soul Hackers 2",
+    launchOptions: windowsRunner.windowsCommand,
+  }
+  const api = startLauncher("", windowsRunner, target)
+  await visit(target, "")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(api.get_live_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    requireAuthoritative: true,
+  })
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(change).toMatchObject({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: windowsRunner.settings,
+    managed: true,
+    originals: [],
+  })
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings.mock.invocationCallOrder[0]).toBeLessThan(
+    api.save_launch_options.mock.invocationCallOrder[0],
+  )
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(screen.queryByText("Applied DLO command")).toBeNull()
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+  await selectGroup("Advanced")
+  expect(screen.queryByRole("button", { name: "Apply" })).toBeNull()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+})
+
 test.each([game, shortcut])(
-  "Apply is one-shot on a writable unmanaged $name with automation on",
+  "Linux visit backs up $name before Apply and details Run joins the pending write",
+  async (target) => {
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({
+        autoManageByAccount: {
+          "steam.1234": { steam: true, "steam-non-steam": true },
+        },
+      }),
+    )
+    const original = '  LANG=en_US %command% --save "slot 2"  '
+    const api = startLauncher(original, linuxRunner, target)
+    const resume = delaySteam(api)
+    const identity = target === game ? gameIdentity : shortcutIdentity
+    await visit(target, original)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    expect(api.runner_history).toHaveBeenCalledExactlyOnceWith({
+      ...identity,
+      operation: { action: "save", command: original },
+    })
+    expect(api.runner_history.mock.invocationCallOrder[0]).toBeLessThan(
+      api.save_runner_settings.mock.invocationCallOrder[0],
+    )
+    const { change } = api.save_runner_settings.mock.calls[0][0]
+    expect(change).toMatchObject({
+      ...identity,
+      managed: true,
+      expectedValue: original,
+      expectedSettings: null,
+      originals: [original],
+    })
+    expect(
+      JSON.parse(change.settings).profiles[target.appId].originalLaunchOptions,
+    ).toBe(original)
+    expect(api.save_runner_settings.mock.invocationCallOrder[0]).toBeLessThan(
+      api.save_launch_options.mock.invocationCallOrder[0],
+    )
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...identity,
+      expectedValue: original,
+      expectedSettings: change.settings,
+      launchOptions: "~/.dlo/run %command%",
+    })
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => fireEvent.click(button("Run")))
+    expect(api.run_app).not.toHaveBeenCalled()
+    await act(async () => resume())
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(identity),
+    )
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test.each(["Grid view", "List view"])(
+  "%s Run waits for verified Windows Apply and launches only once for the current account",
+  async (view) => {
+    const api = startLauncher("")
+    await screen.findByText("Skylight")
+    fireEvent.click(button(view))
+    const resume = delaySteam(api)
+    const run = button("Run Skylight")
+    fireEvent.click(run)
+    fireEvent.click(run)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    expect(api.get_live_launch_options).toHaveBeenCalledWith({
+      ...gameIdentity,
+      requireAuthoritative: true,
+    })
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.save_launch_options).toHaveBeenCalledWith({
+      ...gameIdentity,
+      expectedValue: "",
+      expectedSettings:
+        api.save_runner_settings.mock.calls[0][0].change.settings,
+      launchOptions: windowsRunner.windowsCommand,
+    })
+    await act(async () => resume())
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test.each(["read", "settings", "Steam"])(
+  "grid Run stops on a failed %s check and allows a fresh attempt",
+  async (step) => {
+    const api = startLauncher("")
+    await screen.findByText("Skylight")
+    if (step === "read")
+      api.get_live_launch_options.mockRejectedValueOnce("Stale field")
+    if (step === "settings")
+      api.save_runner_settings.mockRejectedValueOnce("Stale catalog")
+    if (step === "Steam")
+      api.save_launch_options.mockRejectedValueOnce("Stale command")
+    fireEvent.click(button("Run Skylight"))
+    await screen.findByText(/Could not run Skylight.*Stale/)
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).toHaveBeenCalledTimes(
+      step === "read" ? 0 : 1,
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(
+      step === "Steam" ? 1 : 0,
+    )
+    fireEvent.click(button("Run Skylight"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.save_launch_options).toHaveBeenCalledTimes(
+      step === "Steam" ? 2 : 1,
+    )
+  },
+)
+
+test("Windows Reload retries a failed live read and only shows Inactive after automatic Apply fails", async () => {
+  const api = startLauncher("")
+  api.get_live_launch_options.mockRejectedValueOnce("Live read failed")
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await screen.findByText(/Live read failed/)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const { pending, resume } = pauseWrite()
+  api.save_launch_options.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Launch options changed")
+  })
+  fireEvent.click(button("Reload"))
+  await waitForOptions("")
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(
+    api.get_live_launch_options.mock.calls.map(
+      ([args]) => args.requireAuthoritative,
+    ),
+  ).toEqual([true, true])
+  expect(screen.queryByText("Inactive")).toBeNull()
+  fireEvent.click(button("Run"))
+  await act(async () => resume())
+  await screen.findByText(/Failed to apply DLO command.*Launch options changed/)
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(screen.getByText("Inactive")).toBeTruthy()
+  expect(
+    screen.getByText(
+      "The DLO command is missing from this app's launch options.",
+    ),
+  ).toBeTruthy()
+  const apply = button("Apply DLO command")
+  expect(apply.disabled).toBe(false)
+  fireEvent.click(apply)
+  fireEvent.click(apply)
+  await screen.findByText("Applied DLO command")
+  expect(api.save_launch_options).toHaveBeenCalledTimes(2)
+  expect(api.save_launch_options).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ...gameIdentity,
+      expectedValue: "",
+      launchOptions: windowsRunner.windowsCommand,
+    }),
+  )
+  expect(screen.queryByText("Inactive")).toBeNull()
+  expect(screen.queryByText("Apply DLO command")).toBeNull()
+})
+
+test("browsing a writable native library and opening settings and the catalog never prepares a launcher", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  fireEvent.focus(window)
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Sky" } })
+  fireEvent.click(button("Refresh library"))
+  await waitFor(() => expect(button("Refresh library").disabled).toBe(false))
+  fireEvent.click(button("Settings"))
+  await screen.findByRole("dialog")
+  fireEvent.click(button("Close settings"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(button(mergeNav))
+  await screen.findByText("New merge")
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_catalog).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test.each(["mangohud ~/.dlo/run %command%", '"$HOME"/.dlo/run %command%'])(
+  "Linux preserves %s on visit, preview and Run",
+  async (field) => {
+    const api = startLauncher(field, linuxRunner)
+    await visit(game, "")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    openInlineCommand()
+    await waitFor(() => expect(api.preview_command).toHaveBeenCalled())
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+    )
+    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.save_runner_settings).not.toHaveBeenCalled()
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
+test("a late native details read cannot prepare a launcher after leaving the page", async () => {
+  const api = startLauncher("")
+  const { pending, resume } = pauseWrite()
+  api.get_live_launch_options.mockReturnValueOnce(pending.then(() => "-stale"))
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Edit launch options for Skylight",
+    }),
+  )
+  await waitFor(() =>
+    expect(api.get_live_launch_options).toHaveBeenCalledOnce(),
+  )
+  fireEvent.click(button("All apps"))
+  await screen.findByRole("heading", { name: "All apps" })
+  await act(async () => resume())
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("grid Run honors a new per-app opt-out from the fresh native profile", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  api.read_runner.mockResolvedValueOnce({
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: { 100: { disableAutoManageLaunchOptions: true } },
+    }),
+  })
+  fireEvent.click(button("Run Skylight"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: game.appId }),
+  )
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test("grid Run checks the account again before preparing the command", async () => {
+  const api = startLauncher("")
+  await screen.findByText("Skylight")
+  api.read_runner.mockResolvedValueOnce({ ...windowsRunner, activeUser: 1235 })
+  fireEvent.click(button("Run Skylight"))
+  await screen.findByText(/Could not run Skylight.*Library changed/)
+  expect(api.get_live_launch_options).not.toHaveBeenCalled()
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("details Run reinstalls a removed launcher without erasing the saved Original", async () => {
+  const api = startLauncher(windowsRunner.windowsCommand, {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
+  })
+  await openEditor()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  api.get_live_launch_options.mockResolvedValueOnce("")
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+  )
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(
+    JSON.parse(change.settings).profiles[game.appId].originalLaunchOptions,
+  ).toBe("-current")
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.run_app.mock.invocationCallOrder[0],
+  )
+  await waitForOptions("-current")
+})
+
+test("details Run protects an outside edit after a successful visit", async () => {
+  const api = startLauncher("-current")
+  await openEditor()
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  api.get_live_launch_options.mockResolvedValueOnce("-outside")
+  fireEvent.click(button("Run"))
+  await screen.findByText(/App launch options changed/)
+  expect(api.get_live_launch_options).toHaveBeenCalledTimes(2)
+  expect(api.runner_history).toHaveBeenCalledOnce()
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.run_app).not.toHaveBeenCalled()
+  await waitForOptions("-current")
+})
+
+test.each(["Run", "close", "Run retry"])(
+  "%s drains the Original edit that supersedes automatic Apply and installs the launcher once",
+  async (action) => {
+    const api = startLauncher("-current", linuxRunner)
+    const { pending, resume } = pauseWrite()
+    const retry = action === "Run retry"
+    if (retry) api.runner_history.mockRejectedValueOnce("Backup unavailable")
+    api.runner_history.mockReturnValueOnce(pending)
+    await openEditor()
+    if (retry) {
+      await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
+      fireEvent.click(button("Run"))
+    }
+    await waitFor(() =>
+      expect(api.runner_history).toHaveBeenCalledTimes(retry ? 2 : 1),
+    )
+    expect(editor().readOnly).toBe(false)
+    change("-edited")
+    await waitForOptions("-edited")
+    if (action === "Run") fireEvent.click(button("Run"))
+    if (action === "close") await requestClose()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(api.finish_window_close).not.toHaveBeenCalled()
+    await act(async () => resume())
+    const finish = action === "close" ? api.finish_window_close : api.run_app
+    await waitFor(() => expect(finish).toHaveBeenCalledOnce())
+    if (action !== "close") {
+      expect(api.get_live_launch_options).toHaveBeenCalledTimes(retry ? 3 : 2)
+      expect(api.run_app).toHaveBeenCalledWith(gameIdentity)
+    } else expect(api.cancel_window_close).not.toHaveBeenCalled()
+    expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+      finish.mock.invocationCallOrder[0],
+    )
+    const { change: saved } = api.save_runner_settings.mock.lastCall![0]
+    expect(
+      JSON.parse(saved.settings).profiles[game.appId].originalLaunchOptions,
+    ).toBe("-edited")
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: "-current",
+      expectedSettings: saved.settings,
+      launchOptions: "~/.dlo/run %command%",
+    })
+    await waitForOptions("-edited")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText(/Failed to apply DLO command/)).toBeNull()
+  },
+)
+
+test("a real backup failure still stops Run when an edit supersedes the visit", async () => {
+  const api = startLauncher("-current", linuxRunner)
+  const { pending, resume } = pauseWrite()
+  api.runner_history.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Backup unavailable")
+  })
+  await openEditor()
+  await waitFor(() => expect(api.runner_history).toHaveBeenCalledOnce())
+  change("-edited")
+  await waitForOptions("-edited")
+  fireEvent.click(button("Run"))
+  await act(async () => resume())
+  await screen.findByText(/Failed to apply DLO command.*Backup unavailable/)
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("close waits for the automatic backup and checked writes but cancels a joined details Run", async () => {
+  const api = startLauncher("-current", linuxRunner)
+  const { pending, resume } = pauseWrite()
+  api.runner_history.mockReturnValueOnce(pending)
+  await openEditor()
+  await waitFor(() => expect(api.runner_history).toHaveBeenCalledOnce())
+  await selectGroup("Advanced")
+  expect(button("Apply").disabled).toBe(true)
+  expect(screen.queryByText("Inactive")).toBeNull()
+  fireEvent.click(button("Run"))
+  await requestClose()
+  expect(api.finish_window_close).not.toHaveBeenCalled()
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await waitFor(() => expect(api.finish_window_close).toHaveBeenCalledOnce())
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.finish_window_close.mock.invocationCallOrder[0],
+  )
+  expect(api.run_app).not.toHaveBeenCalled()
+})
+
+test("selecting a launch option after a failed visit retries management and details Run waits for the edit", async () => {
+  const api = startLauncher("-current", {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      launchOptions: [
+        launchOptionFactory({ id: "log", name: "Log", on: "-log" }),
+      ],
+      profiles: {},
+    }),
+  })
+  api.save_runner_settings.mockRejectedValueOnce("Profile unavailable")
+  await openEditor()
+  await screen.findByText(/Failed to apply DLO command.*Profile unavailable/)
+  expect(screen.getByText("Inactive")).toBeTruthy()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  const { pending, resume } = pauseWrite()
+  const save = api.save_runner_settings.getMockImplementation()!
+  api.save_runner_settings.mockImplementationOnce(async (args) => {
+    await pending
+    return save(args)
+  })
+  fireEvent.click(screen.getByLabelText("Log"))
+  await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledTimes(2))
+  const { change } = api.save_runner_settings.mock.calls[1][0]
+  expect(JSON.parse(change.settings).profiles[game.appId]).toMatchObject({
+    originalLaunchOptions: "-current",
+    state: { log: true },
+  })
+  await act(async () => fireEvent.click(button("Run")))
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith(gameIdentity),
+  )
+  expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+    ...gameIdentity,
+    expectedValue: "-current",
+    expectedSettings: change.settings,
+    launchOptions: windowsRunner.windowsCommand,
+  })
+  expect(api.save_launch_options.mock.invocationCallOrder[0]).toBeLessThan(
+    api.run_app.mock.invocationCallOrder[0],
+  )
+  expect(screen.queryByText("Inactive")).toBeNull()
+})
+
+test("details Run does not launch on a failed pending Original save or lose the draft", async () => {
+  const api = startLauncher("-current")
+  await openEditor()
+  await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+  const { pending, resume } = pauseWrite()
+  api.save_runner_settings.mockImplementationOnce(async () => {
+    await pending
+    throw new Error("Edit refused")
+  })
+  change("-draft")
+  await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledTimes(2))
+  await act(async () => fireEvent.click(button("Run")))
+  expect(api.run_app).not.toHaveBeenCalled()
+  await act(async () => resume())
+  await screen.findByText(/Edit refused/)
+  await waitForOptions("-draft")
+  expect(api.run_app).not.toHaveBeenCalled()
+  expect(api.save_launch_options).toHaveBeenCalledOnce()
+  expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+})
+
+test.each([game, shortcut])(
+  "Advanced Apply retries a failed automatic backup once on Linux for $name",
   async (target) => {
     localStorage.setItem(
       "dlo.desktop.preferences",
@@ -5240,23 +5909,28 @@ test.each([game, shortcut])(
       ready: false,
     })
     api.get_live_launch_options.mockResolvedValue(target.launchOptions)
+    api.runner_history.mockRejectedValueOnce("Backup unavailable.")
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Edit launch options for " + target.name,
       }),
     )
     await waitForOptions(target.launchOptions)
-    expect(screen.queryByText("Inactive")).toBeNull()
+    await screen.findByText("Failed to apply DLO command. Backup unavailable.")
+    expect(screen.getByText("Inactive")).toBeTruthy()
+    expect(button("Apply DLO command").disabled).toBe(false)
     await selectGroup("Advanced")
     expect(button("Revert").disabled).toBe(true)
     expect(api.save_runner_settings).not.toHaveBeenCalled()
     expect(api.save_launch_options).not.toHaveBeenCalled()
-    expect(api.runner_history).not.toHaveBeenCalled()
+    expect(api.runner_history).toHaveBeenCalledOnce()
     const apply = button("Apply")
     expect(apply.disabled).toBe(false)
     fireEvent.click(apply)
     fireEvent.click(apply)
     await screen.findByText("Applied DLO command")
+    expect(api.runner_history).toHaveBeenCalledTimes(2)
+    expect(api.save_runner_settings).toHaveBeenCalledOnce()
     expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         appId: target.appId,
@@ -5288,22 +5962,18 @@ test.each([game, shortcut])(
         autoManageByScope: { steam: false, "steam-non-steam": false },
       }),
     )
-    const api = start({ ...library, usesRunner: true, games: [target] })
-    api.read_runner.mockResolvedValue({
-      home: "/home/test",
-      settings: null,
-      ready: true,
-    })
-    api.get_live_launch_options.mockResolvedValue(target.launchOptions)
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Edit launch options for " + target.name,
-      }),
-    )
+    const api = startLauncher(target.launchOptions, linuxRunner, target)
+    await visit(target, target.launchOptions)
     const action = await screen.findByRole<HTMLButtonElement>("button", {
       name: "Apply DLO command",
     })
     expect(screen.getByText("Inactive")).toBeTruthy()
+    fireEvent.click(button("Run"))
+    await waitFor(() =>
+      expect(api.run_app).toHaveBeenCalledExactlyOnceWith(
+        target === game ? { appId: game.appId } : shortcutIdentity,
+      ),
+    )
     expect(api.runner_history).not.toHaveBeenCalled()
     expect(api.save_runner_settings).not.toHaveBeenCalled()
     expect(api.save_launch_options).not.toHaveBeenCalled()
@@ -5343,11 +6013,140 @@ test.each([game, shortcut])(
   },
 )
 
+async function windowsOptOut(field = "", original?: string, enabled = true) {
+  localStorage.setItem(
+    "dlo.desktop.preferences",
+    JSON.stringify({
+      autoManageByAccount: { "steam.1234": { steam: enabled } },
+    }),
+  )
+  const api = startLauncher(field, {
+    ...windowsRunner,
+    settings: JSON.stringify({
+      profiles: {
+        [game.appId]: {
+          state: {},
+          disableAutoManageLaunchOptions: true,
+          originalLaunchOptions: original,
+        },
+      },
+    }),
+  })
+  await visit(game, original ?? "")
+  await screen.findByText("Inactive")
+  await selectGroup("Advanced")
+  const toggle = screen.getByLabelText<HTMLInputElement>(
+    'Disable "Auto-manage launch options" for this app',
+  )
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+  expect(api.save_runner_settings).not.toHaveBeenCalled()
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+  return { api, toggle }
+}
+
+test.each([
+  { field: "", original: undefined },
+  { field: "", original: "" },
+  { field: "", original: "--saved" },
+  { field: "  LANG=C %command% --old  ", original: "" },
+])(
+  "Windows Advanced opt-in immediately installs the launcher once for field $field and Original $original",
+  async ({ field, original }) => {
+    const { api, toggle } = await windowsOptOut(field, original)
+    const resume = delaySteam(api)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_launch_options).toHaveBeenCalledOnce())
+    const { change } = api.save_runner_settings.mock.lastCall![0]
+    expect(change).toMatchObject({
+      ...gameIdentity,
+      expectedValue: field,
+      managed: true,
+    })
+    const profile = JSON.parse(change.settings).profiles[game.appId]
+    expect(profile?.disableAutoManageLaunchOptions).not.toBe(true)
+    expect(profile?.originalLaunchOptions ?? "").toBe(original || field)
+    if (field)
+      expect(
+        api.save_runner_settings.mock.calls[0][0].change.originals,
+      ).toContain(field)
+    expect(api.save_launch_options).toHaveBeenCalledExactlyOnceWith({
+      ...gameIdentity,
+      expectedValue: field,
+      expectedSettings: change.settings,
+      launchOptions: windowsRunner.windowsCommand,
+    })
+    expect(toggle.checked).toBe(false)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => resume())
+    await waitForOptions(original || field)
+    expect(api.save_launch_options).toHaveBeenCalledOnce()
+    expect(api.run_app).not.toHaveBeenCalled()
+    expect(screen.queryByText("Inactive")).toBeNull()
+    expect(screen.queryByText("Applied DLO command")).toBeNull()
+  },
+)
+
+test("Windows Advanced opt-in respects the disabled Steam scope", async () => {
+  const { api, toggle } = await windowsOptOut("-current", "--saved", false)
+  await act(async () => fireEvent.click(toggle))
+  expect(toggle.checked).toBe(false)
+  expect(api.save_runner_settings).toHaveBeenCalledOnce()
+  const { change } = api.save_runner_settings.mock.calls[0][0]
+  expect(change.managed).toBe(false)
+  const profile = JSON.parse(change.settings).profiles[game.appId]
+  expect(profile.disableAutoManageLaunchOptions).not.toBe(true)
+  expect(profile.originalLaunchOptions).toBe("--saved")
+  await selectGroup("Local")
+  await screen.findByText("Inactive")
+  expect(api.save_launch_options).not.toHaveBeenCalled()
+})
+
+test.each(["rejected", "switched back"])(
+  "Windows Advanced opt-in never installs the launcher if the pending save is %s",
+  async (reason) => {
+    const { api, toggle } = await windowsOptOut("", "--saved")
+    const { pending, resume } = pauseWrite()
+    const save = api.save_runner_settings.getMockImplementation()!
+    api.save_runner_settings.mockImplementationOnce(async (args) => {
+      await pending
+      if (reason === "rejected") throw new Error("Settings refused")
+      return save(args)
+    })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.save_runner_settings).toHaveBeenCalledOnce())
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(false)
+    expect(button("Apply").disabled).toBe(true)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+    if (reason === "switched back") fireEvent.click(toggle)
+    await selectGroup("Local")
+    expect(screen.queryByText("Inactive")).toBeNull()
+    await act(async () => resume())
+    if (reason === "rejected") await screen.findByText(/Settings refused/)
+    else {
+      expect(api.save_runner_settings).toHaveBeenCalledTimes(2)
+      const { change } = api.save_runner_settings.mock.lastCall![0]
+      expect(
+        JSON.parse(change.settings).profiles[game.appId]
+          .disableAutoManageLaunchOptions,
+      ).toBe(true)
+    }
+    await screen.findByText("Inactive")
+    await waitForOptions("--saved")
+    await selectGroup("Advanced")
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/Disable "Auto-manage/).checked,
+    ).toBe(true)
+    expect(button("Apply").disabled).toBe(false)
+    expect(api.save_launch_options).not.toHaveBeenCalled()
+  },
+)
+
 test("Inactive preserves per-app opt-out on backup failure and retry", async () => {
-  const api = start({ ...library, usesRunner: true })
-  api.read_runner.mockResolvedValue({
-    home: "/home/test",
-    ready: true,
+  const api = startLauncher("-current", {
+    ...linuxRunner,
     settings: JSON.stringify({
       profiles: {
         100: {
@@ -5359,6 +6158,16 @@ test("Inactive preserves per-app opt-out on backup failure and retry", async () 
   })
   api.runner_history.mockRejectedValueOnce("Backup unavailable.")
   await openEditor()
+  fireEvent.click(button("Run"))
+  await waitFor(() =>
+    expect(api.run_app).toHaveBeenCalledExactlyOnceWith({ appId: game.appId }),
+  )
+  expect(api.runner_history).not.toHaveBeenCalled()
+  expect(
+    screen.getByText(
+      "Auto-manage launch options is off and the DLO command is not present in the app's launch options.",
+    ),
+  ).toBeTruthy()
   const action = button("Apply DLO command")
   act(() => action.focus())
   fireEvent.click(action)
@@ -5385,20 +6194,39 @@ test("Inactive preserves per-app opt-out on backup failure and retry", async () 
 const flatpakRestart =
   "Flatpak Steam needs a restart to access ~/.dlo. Fully exit and restart Steam, then retry."
 
-async function openFlatpakEditor() {
+async function openFlatpakEditor(mode: "manual" | "managed" | "failed visit") {
+  if (mode === "manual")
+    localStorage.setItem(
+      "dlo.desktop.preferences",
+      JSON.stringify({ autoManageByScope: { steam: false } }),
+    )
   const api = start({ ...library, usesRunner: true })
+  if (mode === "managed")
+    api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
+  if (mode === "failed visit")
+    api.runner_history.mockRejectedValueOnce("Backup unavailable.")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings:
+      mode === "managed"
+        ? JSON.stringify({
+            profiles: {
+              100: { originalLaunchOptions: "-current" },
+              201: { originalLaunchOptions: "-other" },
+            },
+          })
+        : null,
     ready: true,
   })
-  api.save_runner_settings.mockRejectedValueOnce(flatpakRestart)
   await openEditor()
+  if (mode === "failed visit")
+    await screen.findByText("Failed to apply DLO command. Backup unavailable.")
+  api.save_runner_settings.mockRejectedValueOnce(flatpakRestart)
   return api
 }
 
 test("Flatpak Original retry preserves the draft and repeats the guarded save only once", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("failed visit")
   change("-edit")
   await screen.findByText(
     "Failed to save launch options. " +
@@ -5443,7 +6271,7 @@ test("Flatpak Original retry preserves the draft and repeats the guarded save on
 })
 
 test("a failed Flatpak draft stays on Back and Reload explicitly discards it", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("managed")
   change("-edit")
   await screen.findByText(/Reload discards/)
   fireEvent.click(button("Back to apps"))
@@ -5453,7 +6281,6 @@ test("a failed Flatpak draft stays on Back and Reload explicitly discards it", a
   await waitForOptions("-current")
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   fireEvent.click(button("Back to apps"))
-  api.get_live_launch_options.mockResolvedValue("-other")
   fireEvent.click(
     await screen.findByRole("button", {
       name: "Edit launch options for Lighthouse",
@@ -5465,7 +6292,7 @@ test("a failed Flatpak draft stays on Back and Reload explicitly discards it", a
 })
 
 test("Flatpak manual Apply reports the native reason and can be retried without an Original draft", async () => {
-  const api = await openFlatpakEditor()
+  const api = await openFlatpakEditor("manual")
   await selectGroup("Advanced")
   fireEvent.click(button("Apply"))
   await screen.findByText("Failed to apply DLO command. " + flatpakRestart)
@@ -5479,9 +6306,12 @@ test("Flatpak manual Apply reports the native reason and can be retried without 
 
 test("backup load failure stays in the dialog and Reload replaces the error with history", async () => {
   const api = start({ ...library, usesRunner: true })
+  api.get_live_launch_options.mockResolvedValue("~/.dlo/run %command%")
   api.read_runner.mockResolvedValue({
     home: "/home/test",
-    settings: null,
+    settings: JSON.stringify({
+      profiles: { 100: { originalLaunchOptions: "-current" } },
+    }),
     ready: true,
   })
   api.runner_history

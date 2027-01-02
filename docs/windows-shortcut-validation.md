@@ -14,8 +14,8 @@ temporary loopback socket. The Linux client fixture also needs a C compiler.
 ```sh
 node --test apps/desktop/src-tauri/tests/shortcut-details.cjs
 pnpm --filter desktop test --maxWorkers=1 tests/validation/windows-commands.test.ts src/app/desktop-core.test.ts src/app/options.test.ts src/app/runner.test.ts browser/overlay.test.mjs
-pnpm --filter desktop test --maxWorkers=1 src/app/app.test.tsx -t "shortcut|copies the .* DLO command|opens developer logs"
-cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- shortcut malformed_binary --test-threads=1
+pnpm --filter desktop test --maxWorkers=1 src/app/app.test.tsx -t "shortcut|copies the .* DLO command|opens developer logs|Inactive|automatic Apply|Windows launcher|Run "
+cargo test --locked -j1 --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- shortcut malformed_binary authoritative_windows_ --test-threads=1
 ```
 
 - The [Windows command tests](../apps/desktop/tests/validation/windows-commands.test.ts)
@@ -53,10 +53,16 @@ Check these outcomes separately from the installed window and tray tests.
 1. Both `.cmd` entry points use the private interpreter with an empty
    `PATH`. Check paths with spaces, import isolation, missing file repair
    and preservation of custom files.
-2. Opening an existing direct command leaves the Steam field alone. A
-   managed game edit or **Apply** preserves Original and writes the native
-   launcher. A subsequent edit can update settings alone. Verify the
-   copied command, composed preview, **Revert** and **Reset** separately.
+2. With automatic management on, test opening or reloading game details,
+   choosing **Run** from the grid, list and details, and changing a launch
+   option. Start with a verified empty field and no profile, then repeat
+   with a previous direct command. Require the exact native launcher,
+   preserved Original and required backups. Check silent success, failed
+   saves blocking launch and **Inactive** with **Apply DLO command** after
+   a verified failure. Check that opt-outs, managed wrappers and ambiguous
+   fields prevent automatic replacement. Library refresh and preview alone
+   must never change Steam. Verify one-time **Apply**, the copied command,
+   composed preview, **Revert** and **Reset** separately.
 3. Use distinct accounts with the same app ID. Check the [shared catalog
    and separate profiles and history](decky-desktop-parity.md#account-storage).
    Include conflicting legacy catalogs, interrupted saves, stale writes and
@@ -146,9 +152,9 @@ Original. Embedded text such as `--label=%command%` stays intact. Keep
 
 The [preview, Apply and automatic edits](../apps/desktop/src/app/desktop-core.ts)
 use the same composition. When it is blank, **Pretty** shows only **Default**,
-**Inline** is empty and **Copy to clipboard** is disabled. Viewing a shortcut
-leaves the Steam field alone. Backups and **Revert** retain the exact Original,
-including any placeholders.
+**Inline** is empty and **Copy to clipboard** is disabled. Opening Windows
+shortcut details or choosing **Run** does not install a launcher. Backups
+and **Revert** retain the exact Original, including any placeholders.
 
 After each exit, the saved shortcut showed the expected launch options
 and a recorded play time. Cleanup restored the original absence of

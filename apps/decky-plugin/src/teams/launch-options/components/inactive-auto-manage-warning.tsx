@@ -5,11 +5,11 @@ import {
 } from "../../../components/launch-option-focus"
 
 export function InactiveAutoManageWarning({
-  scopeLabel,
+  message,
   onApply,
   disabled,
 }: {
-  scopeLabel: string
+  message: string
   onApply?: () => void
   disabled: boolean
 }) {
@@ -31,10 +31,7 @@ export function InactiveAutoManageWarning({
       <div>
         <strong>Inactive</strong>
       </div>
-      <div>
-        {scopeLabel} is off and the DLO command is not present in the app's
-        launch options.
-      </div>
+      <div>{message}</div>
       {onApply && (
         <LaunchOptionControls>
           <LaunchOptionControl control="value" style={{ flex: 1 }}>

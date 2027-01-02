@@ -446,8 +446,7 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                     >
                       <Alert.Title>Inactive</Alert.Title>
                       <Alert.Description>
-                        {api.scopeLabel} is off and the DLO command is not
-                        present in the app&apos;s launch options.
+                        {api.inactiveMessage}
                       </Alert.Description>
                     </Alert.Content>
                     {api.showApply && (
@@ -455,7 +454,11 @@ function Details(props: EditorProps & { session: DesktopCore }) {
                         ref={inactiveApply}
                         size="xs"
                         ms="auto"
-                        disabled={disabled || !!prompt}
+                        disabled={
+                          disabled ||
+                          !!prompt ||
+                          session.sync.isAutomaticApplyPending(appId)
+                        }
                         onClick={(event) => {
                           restoreApplyFocus.current =
                             document.activeElement === event.currentTarget
@@ -853,7 +856,12 @@ function AppPanel({
         <DesktopTooltip label={`Run ${game.name}`}>
           <Button
             w="full"
-            disabled={locked || running || !!state.libraryError}
+            disabled={
+              locked ||
+              running ||
+              api.state === "applying" ||
+              !!state.libraryError
+            }
             loading={running}
             onClick={onRun}
           >
@@ -1268,7 +1276,10 @@ function Advanced({
                       />
                       <Button
                         alignSelf="end"
-                        disabled={disabled}
+                        disabled={
+                          disabled ||
+                          session.sync.isAutomaticApplyPending(session.appId)
+                        }
                         onClick={api.apply}
                       >
                         Apply
