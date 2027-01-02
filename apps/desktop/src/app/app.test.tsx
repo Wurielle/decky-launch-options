@@ -4375,14 +4375,13 @@ test("details and Presets search independently, clear on navigation and keep rec
   expect(editor().value).toBe("-current")
   searchOptions("Quality")
   await selectGroup("Presets")
-  const search = screen.getByRole<HTMLInputElement>("searchbox", {
-    name: "Search presets",
-  })
-  expect(search.value).toBe("")
+  const search = () =>
+    screen.getByRole<HTMLInputElement>("searchbox", { name: "Search presets" })
+  expect(search().value).toBe("")
   fireEvent.keyDown(window, { key: "f", metaKey: true })
-  expect(document.activeElement).toBe(search)
+  expect(document.activeElement).toBe(search())
   const filter = (value: string) =>
-    fireEvent.change(search, { target: { value } })
+    fireEvent.change(search(), { target: { value } })
   filter("limit")
   expect(screen.getByText("No matching presets.")).toBeTruthy()
   expect(screen.queryByLabelText("Quality limit")).toBeNull()
@@ -4399,6 +4398,8 @@ test("details and Presets search independently, clear on navigation and keep rec
   await selectGroup("Presets")
   expect(button("Use Quality")).toBeTruthy()
   filter("zzz")
+  expect(screen.queryByLabelText("Use Quality")).toBeNull()
+  expect(screen.getByText("No matching presets.")).toBeTruthy()
   fireEvent.click(button("Back to apps"))
   fireEvent.click(
     await screen.findByLabelText("Edit launch options for Lighthouse"),
@@ -4412,6 +4413,8 @@ test("details and Presets search independently, clear on navigation and keep rec
   expect(screen.getByLabelText("Quality limit")).toBeTruthy()
   expect(screen.queryByText(/No matching/)).toBeNull()
   expect(screen.queryByText("Use")).toBeNull()
+  await selectGroup("Presets")
+  expect(search().value).toBe("")
   expect(api.save_launch_options).not.toHaveBeenCalled()
 }, 20000)
 
