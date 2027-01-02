@@ -49,6 +49,12 @@ for Decky or a [desktop installer](docs/desktop-distribution.md#choose-an-instal
 for Windows x64 or Linux x86-64. The desktop packages are unsigned and require
 manual upgrades. The `v1.9.x` compatibility releases only include the plugin.
 
+By default, the desktop app starts in the system tray, including when an
+installer starts it for you. Choose **Open Launch Options** from the tray
+or launch the app again to open the window. If the tray is unavailable,
+use the taskbar or dock. You can change [how the app starts](#desktop-development)
+in Settings.
+
 ### Upgrading an existing library
 
 **Back up the entire `.dlo` folder in your home directory or Windows
@@ -95,8 +101,7 @@ was unavailable. The full managed game launcher still needs
 Run `launch-options-setup-<version>-windows-x64.exe`
 for a current-user installation or use `launch-options-setup-<version>-windows-x64.msi`
 for managed deployment. [Signed releases](docs/desktop-distribution.md#choose-an-installer)
-use shorter filenames. Open **Launch
-Options** from the taskbar or tray after it starts minimized. The app uses
+use shorter filenames. The app uses
 WebView2 and sets up its [bundled Python and launchers](docs/windows-python.md)
 in your Windows profile at startup. Launcher setup and local launch options
 work offline. You don't need to install Python, PowerShell, Bash or another shell.
@@ -781,17 +786,29 @@ select **All apps** or **Steam**, or bring the library window back into focus.
 **Run** uses the system's `steam://` handler. Steam can take time to update
 **Last played**, so the library checks again after a launch request.
 
-Launch Options starts minimized in the taskbar or dock. **Start at login**
-starts quietly in the tray when the icon is available and minimized otherwise.
-Click the taskbar or dock icon, launch the app again or choose
-**Open Launch Options** in the tray to restore the previous window size
-or maximized state.
-On Wayland, launching again without an activation token may only request
-attention. Use the dock or tray to bring the window forward.
+By default, Launch Options starts in the system tray without opening a
+window, appearing in the taskbar or dock, or taking focus. To open it,
+click the tray icon, choose **Open Launch Options** from its menu or launch
+the app again. The window returns to its saved size and position or opens
+maximized if you left it that way. On Wayland, launching again may only
+request attention. Use the tray or dock to bring the window forward.
 
-The installed app and development build share one window per desktop session.
-Choose **Quit** in the tray before switching builds. A repeat login launch
-leaves the existing window as it is.
+In **Settings**, the three switches after **Theme** work independently.
+
+- **Start minimized** applies the next time the app starts, whether you
+  launch it yourself, the installer starts it or you sign in. Turn it off
+  to open the window at startup. The tray icon stays available either way.
+- **Close to tray** keeps the app running when you close the window. Turn
+  it off to quit on close, or choose **Quit** in the tray menu to exit.
+- **Start at login** controls whether the installed app starts when you
+  sign in. If the app is already running, signing in leaves its window alone.
+
+If the tray is unavailable, you can still change **Start minimized**.
+When it’s on, the window starts minimized in the taskbar or dock instead.
+**Close to tray** is disabled until the tray returns, so closing the
+window quits the app.
+The installed app and development build share one window per desktop
+session. Quit the running app before switching builds.
 
 Select a card to edit its launch options. In **Settings → Home tab**, choose
 **Local** (the default) or **Active** for the next time you open an app.

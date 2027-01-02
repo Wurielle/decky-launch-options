@@ -113,7 +113,7 @@ test("preview file pickers stay local and read only the chosen log tail", async 
   }
 })
 
-test("tray and login switches simulate an installation per tab without calling the host", async () => {
+test("startup and close preferences persist per tab without changing tray availability or calling the host", async () => {
   vi.stubGlobal("EventSource", class {})
   const fetch = vi.fn()
   vi.stubGlobal("fetch", fetch)
@@ -121,7 +121,7 @@ test("tray and login switches simulate an installation per tab without calling t
   const read = () => invoke("get_desktop_preferences")
   const write = (key, value) => invoke("set_desktop_preference", { key, value })
   const defaults = {
-    showTrayIcon: true,
+    startMinimized: true,
     closeToTray: true,
     startAtLogin: true,
     trayAvailable: true,
@@ -130,12 +130,13 @@ test("tray and login switches simulate an installation per tab without calling t
     loginError: null,
   }
   expect(await read()).toEqual(defaults)
-  expect(await write("showTrayIcon", false)).toEqual({
+  sessionStorage.setItem("dlo.browser.showTrayIcon", "false")
+  expect(await read()).toEqual(defaults)
+  await expect(write("showTrayIcon", false)).rejects.toThrow()
+  expect(await write("startMinimized", false)).toEqual({
     ...defaults,
-    showTrayIcon: false,
-    trayAvailable: false,
+    startMinimized: false,
   })
-  expect(await write("showTrayIcon", true)).toEqual(defaults)
   await write("closeToTray", false)
   await write("startAtLogin", false)
   await expect(write("trayAvailable", false)).rejects.toThrow()
@@ -143,6 +144,12 @@ test("tray and login switches simulate an installation per tab without calling t
   vi.resetModules()
   const reload = await import("./core.mjs")
   expect(await reload.invoke("get_desktop_preferences")).toEqual({
+    ...defaults,
+    startMinimized: false,
+    closeToTray: false,
+    startAtLogin: false,
+  })
+  expect(await write("startMinimized", true)).toEqual({
     ...defaults,
     closeToTray: false,
     startAtLogin: false,
